@@ -44,6 +44,7 @@ void ng_c_env_get(void) {
     }
 }
 void frame_wait(void) { assert(++frames < 10000); ++frame_counter; }
+unsigned char input_poll(void) { return 0; } /* No physical pad in the network fixture. */
 void key_poll(void) {
     if(failure_shown && retry_once) {
         retry_once=listen_error=status_error=failure_shown=0;key_code=NET_UI_KEY_ENTER;return;

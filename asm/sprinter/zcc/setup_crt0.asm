@@ -1,0 +1,38 @@
+; Setup/input library page, loaded at HDR asset index 20.
+; Fixed JP entries are shared with gen_sprinter_cold_thunks.py.
+    MODULE  sprinter_setup_crt0
+
+    defc    crt0 = 1
+    INCLUDE "zcc_opt.def"
+
+IF !DEFINED_CRT_ORG_CODE
+    defc CRT_ORG_CODE = $C000
+ENDIF
+
+    ; SP is already STACK_TOP (WIN1 resident owns it) by the time anything
+    ; in this page could conceivably run; crt_init_sp.inc must not touch it.
+    defc TAR__register_sp = -1
+    defc TAR__clib_exit_stack_size = 32
+    INCLUDE "crt/classic/crt_rules.inc"
+
+    org     CRT_ORG_CODE
+
+    EXTERN _setup_init, _setup_open, _setup_key, _input_poll, _input_stop, _saveload_notify_failed
+    jp _setup_init
+    jp _setup_open
+    jp _setup_key
+    jp _input_poll
+    jp _input_stop
+    jp _saveload_notify_failed
+    EXTERN _exit_now
+    jp 0 ; reserved
+    jp _exit_now
+
+start:
+    call    crt0_init       ; defensive trap; entry table is the real API
+halt_forever:
+    halt
+    jr      halt_forever
+
+    INCLUDE "crt/classic/crt_runtime_selection.inc"
+    INCLUDE "crt/classic/crt_section.inc"

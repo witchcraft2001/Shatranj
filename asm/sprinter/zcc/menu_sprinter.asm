@@ -106,7 +106,7 @@ INCLUDE "piece_locations.inc"
 ASSERT PIECE_LOCATION_COUNT = PIECE_SET_COUNT
 MENU_COLOR EQU $01             ; bg=0 (screen bg), fg=1 (text) -- unfocused
 MENU_COLOR_FOCUS EQU $10       ; bg=1 (highlight fill), fg=0 -- focused text
-MENU_TAB_COUNT EQU 7
+MENU_TAB_COUNT EQU 8
 MENU_LABEL_X EQU 8
 MENU_LABEL_Y EQU MENU_Y+2      ; vertically centre an 8px glyph in the
                                 ; 12px-tall MENU band
@@ -130,6 +130,7 @@ menu_tab_x_table:
     defw MENU_LABEL_X+4*MENU_TAB_PITCH
     defw MENU_LABEL_X+5*MENU_TAB_PITCH
     defw MENU_LABEL_X+6*MENU_TAB_PITCH
+    defw MENU_LABEL_X+7*MENU_TAB_PITCH
 
 ; Per-tab absolute text X (S5-finish plan F2, the cosmetic fix fix #3's own
 ; MAME confirmation deferred): box_left(tab) + a centring offset, so the
@@ -153,15 +154,17 @@ menu_label_x_table:
     defw MENU_LABEL_X+5*MENU_TAB_PITCH-MENU_BOX_X_PAD+((MENU_BOX_W-32)/4)*2 ; PIECES
 
     defw MENU_LABEL_X+6*MENU_TAB_PITCH-MENU_BOX_X_PAD+((MENU_BOX_W-30)/4)*2
+    defw MENU_LABEL_X+7*MENU_TAB_PITCH-MENU_BOX_X_PAD+((MENU_BOX_W-30)/4)*2
 
 menu_tab_names:
-    defw @file_msg, @discc_msg, @rest_msg, @flip_msg, @theme_msg, @pieces_msg, @about_msg
+    defw @file_msg, @discc_msg, @rest_msg, @flip_msg, @theme_msg, @pieces_msg, @setup_msg, @about_msg
 @file_msg: defb "FILE",0
 @discc_msg: defb "DISCC",0
 @rest_msg: defb "RESET",0
 @flip_msg: defb "FLIP",0
 @theme_msg: defb "THEME",0
 @pieces_msg: defb "PIECES",0
+@setup_msg: defb "SETUP",0
 @about_msg: defb "ABOUT",0
 
 ; A=focus index in (0-6 highlighted; MENU_TAB_COUNT or higher = none, i.e.

@@ -127,6 +127,14 @@ PYCODE
 python3 "$repo_root/tools/gen_sprinter_render_aux_defs.py" --sym "$repo_root/build/sprinter/platform_primitives.sym" --prefix ra_ --out "$generated_dir/render_aux_test_defs.inc"
 cp "$repo_root/build/sprinter/generated/glyph_layout.inc" "$generated_dir/glyph_layout.inc"
 
+python3 - "$repo_root/build/sprinter/setup_image.map" "$generated_dir/setup_test_defs.inc" <<'PYSETUP'
+import re, sys
+from pathlib import Path
+symbols = dict((m[1], int(m[2],16)) for m in re.finditer(r"^(\S+)\s*=\s*\$([0-9a-fA-F]+)", Path(sys.argv[1]).read_text(), re.M))
+names = ["decode", "phases", "_active", "_held", "_repeat", "_armed", "_last_frame", "_input_poll", "_pad_read", "_frame_counter", "_pad_isa_read"]
+Path(sys.argv[2]).write_text("\n".join("setup"+n+" EQU $%04X" % symbols[n] for n in names)+"\n")
+PYSETUP
+
 for src in "$repo_root"/tests/sprinter/z80/t_*.asm; do
   ran=$((ran + 1))
   name="$(basename "$src" .asm)"

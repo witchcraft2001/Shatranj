@@ -711,7 +711,7 @@ render_status_clock:
 ;
 ; S14 menu painting lives in MENU_CONFIG. WIN3 is restored by dispatch
 ; before this cold-page caller resumes.
-MENU_TAB_COUNT EQU 7
+MENU_TAB_COUNT EQU 8
     EXTERN spectrum_overlay_exec_cached
     EXTERN LOWRAM_OVERLAY_CONTEXT_ADDR
 render_menu_tabs:

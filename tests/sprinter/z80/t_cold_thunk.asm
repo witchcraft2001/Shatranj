@@ -193,8 +193,14 @@ start:
         ld      bc,#0102
         ld      de,#0304
         ld      hl,#0506
-        ld      a,#5A
+        ld a,#42
+        ld (#401C),a
+        ld a,#5A
         call    cold_stub_2
+        ld a,(cold_page_operand+1)
+        cp #42
+        ld a,31
+        call t_expect_z
         ld      hl,(t_regs_bc)
         ld      de,#0102
         or      a

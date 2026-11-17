@@ -1598,7 +1598,7 @@ sprinter-cold-page-check: tools/gen_sprinter_cold_thunks.py tools/gen_sprinter_c
 # string constants; every future overlay that touches the wire protocol
 # needs the same functions. SPRINTER_OVERLAY_DEFS_ASM (below) is what lets
 # overlay C sources EXTERN this resident copy instead of re-linking it.
-SPRINTER_RESIDENT_C_SRC := src/sprinter/main.c \
+SPRINTER_RESIDENT_C_SRC := src/sprinter/main.c asm/sprinter/zcc/setup_isa.asm \
                            src/sprinter/gui_log_sprinter.c \
                            src/common/protocol/game_protocol_extra.c \
                            src/spectrum/board/board.c \
@@ -2057,7 +2057,7 @@ $(SPRINTER_GENERATED_DIR)/render_aux_defs.inc: tools/gen_sprinter_render_aux_def
 $(SPRINTER_BUILD_DIR)/render_aux.bin: $(SPRINTER_ASM_DIR)/render_aux.asm $(SPRINTER_GENERATED_DIR)/render_aux_defs.inc $(SPRINTER_GENERATED_DIR)/cell_locations.inc $(SPRINTER_GENERATED_DIR)/glyph_locations.inc $(SPRINTER_GENERATED_DIR)/glyph_biases.inc
 	$(SJASMPLUS) --nologo $(SJASMPLUS_INCLUDES) --raw=$@ --sym=$(SPRINTER_BUILD_DIR)/render_aux.sym $(SPRINTER_ASM_DIR)/render_aux.asm
 
-$(SPRINTER_EXE): $(SPRINTER_RENDER_PAGES) $(SPRINTER_LOADER_BIN) $(SPRINTER_RESIDENT_BIN) $(SPRINTER_ASSETS_PAGE) \
+$(SPRINTER_EXE): $(SPRINTER_BUILD_DIR)/setup_page.bin $(SPRINTER_RENDER_PAGES) $(SPRINTER_LOADER_BIN) $(SPRINTER_RESIDENT_BIN) $(SPRINTER_ASSETS_PAGE) \
                  $(SPRINTER_PIECE_PAGE1) $(SPRINTER_PIECE_PAGE2) $(SPRINTER_OVL_WIN3_PAGE) \
                  $(SPRINTER_COLD_WIN3_PAGE) $(SPRINTER_OVL_WIN3_PAGE2) \
                  $(SPRINTER_ABOUT_PAGE0) $(SPRINTER_ABOUT_PAGE1) \
@@ -2073,7 +2073,7 @@ $(SPRINTER_EXE): $(SPRINTER_RENDER_PAGES) $(SPRINTER_LOADER_BIN) $(SPRINTER_RESI
 		--assets $(SPRINTER_ABOUT_PAGE0) --assets $(SPRINTER_ABOUT_PAGE1) \
 		--assets $(SPRINTER_ABOUT_PAGE2) --assets $(SPRINTER_ABOUT_PAGE3) \
 		--assets $(SPRINTER_PIECE_PAGE3) --assets $(SPRINTER_PIECE_PAGE4) \
-		$(foreach page,$(SPRINTER_RENDER_PAGES),--assets $(page)) \
+		$(foreach page,$(SPRINTER_RENDER_PAGES),--assets $(page)) --assets $(SPRINTER_BUILD_DIR)/setup_page.bin \
 		--layout $(SPRINTER_LAYOUT_JSON) \
 		--version-file VERSION --output $(SPRINTER_EXE)
 	cp $(SPRINTER_DLLS) $(SPRINTER_RELEASE_DIR)/
@@ -2316,3 +2316,36 @@ sprinter-render-archive: sprinter-smoke-image
 sprinter-render-package-check: exe tools/check_sprinter_render_package.py
 	$(PYTHON) tools/check_sprinter_render_package.py
 sprinter-check: sprinter-render-package-check
+
+# Appended Setup/input page: existing twenty HDR asset indices stay fixed.
+SPRINTER_SETUP_IMAGE := $(SPRINTER_BUILD_DIR)/setup_image.bin
+SPRINTER_SETUP_PAGE := $(SPRINTER_BUILD_DIR)/setup_page.bin
+SPRINTER_SETUP_DEFS := $(SPRINTER_GENERATED_DIR)/setup_defs.asm
+$(SPRINTER_SETUP_DEFS): tools/gen_sprinter_setup_defs.py $(SPRINTER_RESIDENT_C_BIN)
+	$(PYTHON) tools/gen_sprinter_setup_defs.py $(SPRINTER_RESIDENT_C_MAP) $@
+$(SPRINTER_SETUP_IMAGE): $(SPRINTER_C_HEADERS) src/sprinter/setup_sprinter.c src/sprinter/setup_model.c src/sprinter/setup_moved.c src/sprinter/setup_sprinter.h src/sprinter/setup_model.h asm/sprinter/zcc/setup_crt0.asm asm/sprinter/zcc/setup_input.asm $(SPRINTER_SETUP_DEFS) $(SPRINTER_PLATFORM_DEFS_ASM)
+	$(ZCC) +pps -clib=default -SO3 -Isrc -I$(SPRINTER_GENERATED_DIR) -Ca-I$(SPRINTER_GENERATED_DIR) \
+		-DNETCHESSZX_SPRINTER -DNETCHESSZX_FIXED_LOW_RAM -pragma-define:CRT_ORG_CODE=0xC000 \
+		-crt0=asm/sprinter/zcc/setup_crt0 -m -o $@ src/sprinter/setup_sprinter.c \
+		src/sprinter/setup_model.c src/sprinter/setup_moved.c asm/sprinter/zcc/setup_input.asm \
+		$(SPRINTER_SETUP_DEFS) $(SPRINTER_PLATFORM_DEFS_ASM)
+$(SPRINTER_SETUP_PAGE): $(SPRINTER_SETUP_IMAGE) tools/make_sprinter_cold_page.py
+	$(PYTHON) tools/make_sprinter_cold_page.py --image $< --output $@
+
+$(SPRINTER_BUILD_DIR)/test_setup: tests/sprinter/host/test_setup.c src/sprinter/setup_sprinter.c src/sprinter/setup_model.c src/sprinter/setup_model.h src/sprinter/setup_sprinter.h | $(SPRINTER_BUILD_DIR)
+	$(CC) $(CFLAGS) -DNETCHESSZX_SPRINTER -D__z88dk_fastcall= -I$(SPRINTER_GENERATED_DIR) tests/sprinter/host/test_setup.c src/sprinter/setup_model.c -o $@
+sprinter-setup-test: $(SPRINTER_BUILD_DIR)/test_setup
+	$(SPRINTER_BUILD_DIR)/test_setup
+sprinter-host-test: sprinter-setup-test
+sprinter-z80-test: $(SPRINTER_BUILD_DIR)/setup_page.bin
+
+.PHONY: sprinter-setup-test sprinter-setup-mame
+sprinter-setup-mame: sprinter-smoke-image
+	$(PYTHON) tools/test_sprinter_setup_mame.py
+	bash tools/run_sprinter_render_mame.sh setup-mame
+	@rg -q 'SETUP ACCEPTANCE PASS' $(SPRINTER_BUILD_DIR)/setup-mame/run.log
+
+.PHONY: sprinter-setup-page-check
+sprinter-setup-page-check: $(SPRINTER_BUILD_DIR)/setup_page.bin tools/check_sprinter_setup_page.py
+	$(PYTHON) tools/check_sprinter_setup_page.py
+sprinter-check: sprinter-setup-page-check

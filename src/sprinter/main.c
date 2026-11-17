@@ -104,6 +104,7 @@
 #include "spectrum/fileui/fileui.h"
 
 #include <string.h>
+#include "sprinter/setup_sprinter.h"
 
 /* gui.c (S5-finish, plan D8) is linked in unmodified -- both render.h
    above's spectrum_render_* declarations and gui.h's own spectrum_gui_*
@@ -588,53 +589,7 @@ static unsigned char saveload_flags(void) {
  * already read directly elsewhere in this file) and turns the next
  * screenshot into an answer instead of another guess.
  */
-static const char *saveload_result_code_text(unsigned char code) {
-    if (code == SPECTRUM_OVL_SAVELOAD_ERR_NAME) {
-        return "NAME";
-    }
-    if (code == SPECTRUM_OVL_SAVELOAD_ERR_OPEN) {
-        return "OPEN";
-    }
-    if (code == SPECTRUM_OVL_SAVELOAD_ERR_IO) {
-        return "IO";
-    }
-    if (code == SPECTRUM_OVL_SAVELOAD_ERR_DATA) {
-        return "DATA";
-    }
-    return "?";
-}
-
-static void saveload_notify_failed(const char *prefix, unsigned char code) {
-    static char msg[24];
-    char *q = msg;
-    const char *p;
-    const char *reason = saveload_result_code_text(code);
-
-    for (p = prefix; *p; ++p) {
-        *q++ = *p;
-    }
-    *q++ = ':';
-    for (p = reason; *p; ++p) {
-        *q++ = *p;
-    }
-    /* S6 round 5: NAME/OPEN/IO come from an esx_* call that could have hit
-       dfio_dss's RST -- append the raw DSS error number too
-       (dss_errors.z80's own numbering, e.g. 24 = write protected, 10 = no
-       free space) so a code alone doesn't force yet another guessing
-       round. NAME/DATA never reach dfio_dss (local checks only), so the
-       number would be stale there -- skip it. Formatting itself lives in
-       dss_fileio.asm (spectrum_platform_last_dss_error_text's own
-       comment) -- this is a plain char copy, no arithmetic here. */
-    if (code == SPECTRUM_OVL_SAVELOAD_ERR_OPEN ||
-        code == SPECTRUM_OVL_SAVELOAD_ERR_IO) {
-        *q++ = ':';
-        for (p = spectrum_platform_last_dss_error_text(); *p; ++p) {
-            *q++ = *p;
-        }
-    }
-    *q = '\0';
-    spectrum_gui_notify(msg, 1u);
-}
+extern void saveload_notify_failed(const char *, unsigned char);
 
 static void local_save_game(const char *name) {
     netchesszx_save_meta_t meta;
@@ -997,35 +952,7 @@ static unsigned char exit_confirm;
 /* One copy, two call sites (arm + re-paint, both in the frame loop). */
 static const char exit_prompt_msg[] = "Exit to DSS? Y/N";
 
-static const char exit_going_msg[] = "Exiting to DSS...";
-
-static void exit_now(void) {
-    /* Acknowledge the Y on screen BEFORE the teardown, and give it two
-       frames to get there. Every painter in this port writes the BACK
-       buffer and frame_wait is what flips it, so one frame_wait makes the
-       message visible and the second leaves both buffers holding it.
-       Without this the tester presses Y and watches an unchanged board
-       with the prompt still up for as long as the teardown takes -- a live
-       session's BYE/offline presence goes through the busy-retry ladder,
-       ng_shutdown unloads the DLL, and DSS itself reloads its shell from
-       disk after DSS_EXIT ("по подтверждении ничего не происходит долгое
-       время", S9 MAME run 2026-08-16). The status band gets it too: it is
-       the widest, most obvious text cell on screen, and nothing repaints
-       it again before the video mode is restored. */
-    spectrum_gui_set_status("EXITING");
-    spectrum_gui_notify(exit_going_msg, 0u);
-    frame_wait();
-    frame_wait();
-    if (net_active) {
-        /* Same teardown menu DISCC already does while connected (BYE, MQTT
-           offline presence, net_drop) -- handle_menu_action's own DISCC
-           branch (session_sprinter.c's menu_network) returns immediately
-           after net_drop when net_active, it does not open the NET
-           screen. */
-        handle_menu_action(SPECTRUM_GUI_KEY_MENU_DISCC);
-    }
-    exit_stand();          /* does not return */
-}
+extern void exit_now(void);
 
 void main(void) {
     unsigned char pass;
@@ -1182,6 +1109,7 @@ void main(void) {
        same reasoning as the LOWRAM_RENDER_SHARED seeding at the top of
        this function. */
     spectrum_gui_reset_chat();
+    setup_init();
 
     /* The overlay probe's verdict, now that there is somewhere to say it.
        It used to be a green/red repaint of palette index 0 (ovl_test_signal
@@ -1274,12 +1202,18 @@ void main(void) {
            consumer here ever wanted and which only existed for a
            debug echo that is long gone. */
         unsigned char keys_left = KEY_BURST_MAX;
-        unsigned char key;
+        unsigned char key, pad_cancel;
 
         frame_wait();
         for (;;) {
             key_poll();
+            if (!key_code) {
+                key_code = input_poll();
+                if (exit_confirm && key_code == KEY_SELECT) key_code = 'y';
+            }
             key = key_code;
+            pad_cancel = key == SPRINTER_PAD_CANCEL;
+            if (pad_cancel) key_code = key = exit_confirm ? 'n' : KEY_CANCEL;
             if (key != 0u) {
                 if (exit_confirm) {
                     /* Highest-priority layer, same as app.c's own confirm_
@@ -1327,7 +1261,12 @@ void main(void) {
                     }
                 } else if (spectrum_gui_fileui_visible()) {
                     key_code = 0u;
-                    if (about_screen) {
+                    if (about_screen == 2u) {
+                        if (setup_key(key)) {
+                            about_screen = 0u;
+                            fileui_close();
+                        }
+                    } else if (about_screen) {
                         /* About is a picture, not a UI: ANY key dismisses
                            it. Both screens share gui.c's modal gate (see
                            about_open above), so this flag is what tells
@@ -1356,7 +1295,12 @@ void main(void) {
                             key_code = 0u;      /* menu consumed/transformed it --
                                                     don't let the cursor also see it */
                             if (handled != 0u) {
-                                handle_menu_action(handled);
+                                if (handled == SPECTRUM_GUI_KEY_MENU_SETUP) {
+                                    spectrum_gui_clear_cursor_coords();
+                                    spectrum_gui_show_fileui();
+                                    about_screen = 2u;
+                                    setup_open();
+                                } else handle_menu_action(handled);
                             }
                         } else if (chat_input_mode) {
                             /* The line is open -- every key that reaches
@@ -1450,8 +1394,13 @@ void main(void) {
                                which re-paints the prompt rather than
                                answering it (see there for why). */
                             key_code = 0u;
-                            exit_confirm = 1u;
-                            spectrum_gui_notify(exit_prompt_msg, 1u);
+                            if (pad_cancel) {
+                                if (selected_row != NO_SQUARE) selection_clear();
+                                else spectrum_gui_handle_menu_key(SPECTRUM_GUI_KEY_MENU);
+                            } else {
+                                exit_confirm = 1u;
+                                spectrum_gui_notify(exit_prompt_msg, 1u);
+                            }
                         } else {
                             /* S8 step 4: not a menu key -- gui.c returned it
                                unchanged (menu closed or not one of its keys).

@@ -31,6 +31,7 @@ from pathlib import Path
 # C sources. Adding a new cross-boundary call means adding its name here --
 # same discipline as PLATFORM_SYMBOLS/REQUIRED_SYMBOLS elsewhere.
 OVERLAY_RESIDENT_SYMBOLS = [
+    "input_poll",
     "net_session_begin",
     "netchess_direct_is_hello",
     "netchess_direct_parse_start_white_owner",
@@ -333,6 +334,7 @@ def _clean_fixture() -> str:
         "_netchesszx_session_direct_send_hello = $5000 ; addr, public, , fixture, code_user, fixture:1\n"
         "_netchesszx_session_peer_mark_ready = $5000 ; addr, public, , fixture, code_user, fixture:1\n"
         "_spectrum_net_direct_peer_mark_valid = $5000 ; addr, public, , fixture, code_user, fixture:1\n"
+        "_input_poll = $5100 ; addr, public, , fixture, code_user, fixture:1\n"
         "_net_session_begin = $5000 ; addr, public, , fixture, code_user, fixture:1\n"
 
         "_spectrum_net_read_payload      = $6D67 ; addr, public, , "

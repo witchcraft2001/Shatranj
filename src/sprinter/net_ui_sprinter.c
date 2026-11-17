@@ -1,3 +1,4 @@
+#include "sprinter/setup_sprinter.h"
 /* Sprinter NETWORK editor and Direct listener/handshake, resident in NET. */
 #include "spectrum/ui/render.h"
 #include "spectrum/ui/gui.h"
@@ -515,6 +516,11 @@ static unsigned char net_ui_wait_retry(void)
     for (;;) {
         frame_wait();
         key_poll();
+        if (!key_code) {
+            key_code = input_poll();
+            if (key_code == 32) key_code = 13;
+            if (key_code == SPRINTER_PAD_CANCEL) key_code = 0x8a;
+        }
         if (key_code == NET_UI_KEY_ENTER) {
             key_code = 0u;
             return 1u;
@@ -652,6 +658,11 @@ unsigned char net_host_wait_ovl(void)
         key_code = 0u;
         for (;;) {
             key_poll();
+        if (!key_code) {
+            key_code = input_poll();
+            if (key_code == 32) key_code = 13;
+            if (key_code == SPRINTER_PAD_CANCEL) key_code = 0x8a;
+        }
             if (key_code == NET_UI_KEY_CANCEL) {
                 key_code = 0u;
                 net_host_close_ovl();
@@ -949,6 +960,11 @@ unsigned char net_join_ui_ovl(void)
     for (;;) {
         frame_wait();
         key_poll();
+        if (!key_code) {
+            key_code = input_poll();
+            if (key_code == 32) key_code = 13;
+            if (key_code == SPRINTER_PAD_CANCEL) key_code = 0x8a;
+        }
         if (key_code == 0u) {
             continue;
         }

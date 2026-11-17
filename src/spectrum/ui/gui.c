@@ -19,7 +19,7 @@
 #define GUI_KEY_LEFT 0x83u
 #define GUI_KEY_RIGHT 0x84u
 #ifdef NETCHESSZX_SPRINTER
-#define MENU_OPTION_COUNT 7u
+#define MENU_OPTION_COUNT 8u
 #else
 #define MENU_OPTION_COUNT 6u
 #endif
@@ -889,6 +889,9 @@ uint8_t spectrum_gui_handle_menu_key(uint8_t key) NETCHESSZX_FASTCALL
     if (!menu_visible) {
         return key;
     }
+#ifdef NETCHESSZX_SPRINTER
+    if (key == 0x8au) { toggle_menu_bar(); return 0u; }
+#endif
     if (key == GUI_KEY_LEFT || key == '5' || key == 'o') {
         uint8_t old_focus = menu_focus;
         menu_focus = menu_focus == 0u ? (MENU_OPTION_COUNT - 1u) : (uint8_t)(menu_focus - 1u);
@@ -901,6 +904,15 @@ uint8_t spectrum_gui_handle_menu_key(uint8_t key) NETCHESSZX_FASTCALL
         }
         render_menu_focus(old_focus);
     } else if (key == 13u || key == 32u) {
+#ifdef NETCHESSZX_SPRINTER
+        static const uint8_t actions[] = {
+            SPECTRUM_GUI_KEY_MENU_FILE, SPECTRUM_GUI_KEY_MENU_DISCC,
+            SPECTRUM_GUI_KEY_MENU_REST, SPECTRUM_GUI_KEY_MENU_FLIP,
+            SPECTRUM_GUI_KEY_MENU_THEME, SPECTRUM_GUI_KEY_MENU_PIECES,
+            SPECTRUM_GUI_KEY_MENU_SETUP, SPECTRUM_GUI_KEY_MENU_ABOUT
+        };
+        return menu_action_key(actions[menu_focus]);
+#else
         if (menu_focus == 0u) {
             return menu_action_key(SPECTRUM_GUI_KEY_MENU_FILE);
         }
@@ -916,16 +928,10 @@ uint8_t spectrum_gui_handle_menu_key(uint8_t key) NETCHESSZX_FASTCALL
         if (menu_focus == 4u) {
             return menu_action_key(SPECTRUM_GUI_KEY_MENU_THEME);
         }
-#ifdef NETCHESSZX_SPRINTER
         if (menu_focus == 5u) {
-            return menu_action_key(SPECTRUM_GUI_KEY_MENU_PIECES);
-        }
-        if (menu_focus == 6u) {
-#else
-        if (menu_focus == 5u) {
-#endif
             return menu_action_key(SPECTRUM_GUI_KEY_MENU_ABOUT);
         }
+#endif
     }
     return 0u;
 }

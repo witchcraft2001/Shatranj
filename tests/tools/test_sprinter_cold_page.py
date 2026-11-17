@@ -101,7 +101,7 @@ class ColdThunkGenerationTest(unittest.TestCase):
         self.assertEqual(self.thunks.count("    jp cold_call"),
                          len(thunks.COLD_THUNK_SYMBOLS))
         self.assertEqual(self.table.count("    jp _"),
-                         len(thunks.COLD_THUNK_SYMBOLS)-len(thunks.SECOND_PAGE_ENTRIES))
+                         len(thunks.COLD_THUNK_SYMBOLS)-len(thunks.SECOND_PAGE_ENTRIES)-len(thunks.SETUP_PAGE_ENTRIES))
 
     def test_the_two_halves_agree_slot_for_slot(self):
         # The one failure mode neither the linker nor the runtime can
@@ -111,6 +111,8 @@ class ColdThunkGenerationTest(unittest.TestCase):
             target = thunks.SECOND_PAGE_ENTRIES.get(name, addr)
             if name in thunks.SECOND_PAGE_ENTRIES:
                 target -= 0x4000
+            if name in thunks.SETUP_PAGE_ENTRIES:
+                target = thunks.SETUP_PAGE_ENTRIES[name] - 0x8000
             self.assertIn(f"ld hl,${target:04X}   ; cold entry {index}", self.thunks)
             self.assertIn(f"_cold_e_{name}:            ; ${addr:04X}", self.table)
 
@@ -268,6 +270,10 @@ class ColdPageSourceAgreementTest(unittest.TestCase):
             name for name in thunks.COLD_THUNK_SYMBOLS
             if name.startswith(("spectrum_gui_", "spectrum_net_"))
         } | (set(thunks.COLD_THUNK_SYMBOLS) & self.SESSION_SPRINTER_C_SIDE)
+        for source in ("setup_sprinter.c", "setup_moved.c"):
+            setup_source = (ROOT / "src/sprinter" / source).read_text()
+            c_side.update(re.findall(r"^void\s+(\w+)\s*\(", setup_source, re.M))
+            c_side.update(re.findall(r"^uint8_t\s+(\w+)\s*\(", setup_source, re.M))
         missing = sorted(set(thunks.COLD_THUNK_SYMBOLS) - asm - c_side - set(thunks.SECOND_PAGE_ENTRIES))
         self.assertEqual(missing, [],
                          "COLD_THUNK_SYMBOLS names an entry no cold-page "

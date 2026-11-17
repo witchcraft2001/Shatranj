@@ -241,6 +241,10 @@ COLD_THUNK_SYMBOLS = [
     "net_session_begin",
 ]
 
+SETUP_PAGE_ENTRIES = {"setup_init": 0xC000, "setup_open": 0xC003, "setup_key": 0xC006, "input_poll": 0xC009, "input_stop": 0xC00C, "saveload_notify_failed": 0xC00F, "exit_now": 0xC015}
+
+COLD_THUNK_SYMBOLS += [n for n in SETUP_PAGE_ENTRIES if n not in COLD_THUNK_SYMBOLS]
+
 SECOND_PAGE_ENTRIES = {"render_board_full": 0xC00C}
 
 GENERATED_BANNER = (
@@ -313,6 +317,12 @@ TRAMPOLINE = """; --- shared trampoline ----------------------------------------
     defc COLD_SAVE_DEPTH = 6
 
 cold_call:
+    bit 7,h
+    jr nz,cold_existing_page
+    ld a,($401C)             ; HDR asset index 20, appended Setup page
+    set 7,h
+    jr cold_page_selected
+cold_existing_page:
     ld a,(cold_win3_page)
     bit 6,h                     ; 8000..BFFF encodes the second code page
     jr nz,cold_page_selected
@@ -449,13 +459,13 @@ def render_entry_table(names: list[str]) -> str:
         "",
     ]
     for name in names:
-        if name not in SECOND_PAGE_ENTRIES:
+        if name not in (SECOND_PAGE_ENTRIES | SETUP_PAGE_ENTRIES):
             lines.append(f"    EXTERN _{name}")
     lines.append("")
     for index, name in enumerate(names):
         lines.append(f"    PUBLIC _cold_e_{name}")
         lines.append(f"_cold_e_{name}:            ; ${entry_addr(index):04X}")
-        lines.append("    jp 0" if name in SECOND_PAGE_ENTRIES else f"    jp _{name}")
+        lines.append("    jp 0" if name in (SECOND_PAGE_ENTRIES | SETUP_PAGE_ENTRIES) else f"    jp _{name}")
     lines.append("")
     return "\n".join(lines)
 
@@ -483,7 +493,7 @@ def render_thunks(names: list[str]) -> str:
         lines.append(f"_{name}:")
         lines.append("    push af")
         lines.append("    push hl")
-        lines.append(f"    ld hl,${SECOND_PAGE_ENTRIES.get(name, entry_addr(index)) - (0x4000 if name in SECOND_PAGE_ENTRIES else 0):04X}   ; cold entry {index}")
+        lines.append(f"    ld hl,${SETUP_PAGE_ENTRIES[name] - 0x8000 if name in SETUP_PAGE_ENTRIES else SECOND_PAGE_ENTRIES.get(name, entry_addr(index)) - (0x4000 if name in SECOND_PAGE_ENTRIES else 0):04X}   ; cold entry {index}")
         lines.append("    jp cold_call")
         lines.append("")
     return "\n".join(lines)
@@ -527,7 +537,7 @@ def render_thunks_sjasmplus() -> str:
         lines.append(f"cold_stub_{index}:")
         lines.append("    push af")
         lines.append("    push hl")
-        lines.append(f"    ld hl,${entry_addr(index) - (0x4000 if index in (1, 2) else 0):04X}   ; cold entry {index}")
+        lines.append(f"    ld hl,${entry_addr(index) - (0x8000 if index == 2 else 0x4000 if index == 1 else 0):04X}   ; cold entry {index}")
         lines.append("    jp cold_call")
         lines.append("")
     return "\n".join(lines)
@@ -555,7 +565,7 @@ def verify(symbols: dict[str, int], names: list[str]) -> None:
         )
     bodies = [
         name for name in names
-        if name not in SECOND_PAGE_ENTRIES and name in symbols and not 0xC000 <= symbols[name] <= 0xFFFF
+        if name not in (SECOND_PAGE_ENTRIES | SETUP_PAGE_ENTRIES) and name in symbols and not 0xC000 <= symbols[name] <= 0xFFFF
     ]
     if bodies:
         raise ColdThunksError(
@@ -601,7 +611,7 @@ def self_test() -> None:
         raise SystemExit("[ERR] cold-thunks self-test: rendering is not deterministic")
     if thunks.count("    jp cold_call") != len(COLD_THUNK_SYMBOLS):
         raise SystemExit("[ERR] cold-thunks self-test: wrong stub count")
-    if table.count("    jp _") != len(COLD_THUNK_SYMBOLS) - len(SECOND_PAGE_ENTRIES):
+    if table.count("    jp _") != len(COLD_THUNK_SYMBOLS) - len(SECOND_PAGE_ENTRIES) - len(SETUP_PAGE_ENTRIES):
         raise SystemExit("[ERR] cold-thunks self-test: wrong entry-table count")
     if "PUBLIC _render_board_full" not in thunks:
         raise SystemExit("[ERR] cold-thunks self-test: underscored name missing")

@@ -163,11 +163,11 @@ unavailable:
     ld hl,(#FA01)
     call invoke
     ld a,(text_count)
-    cp 7
+    cp 8
     ld a,4
     call t_expect_z
     ld hl,(last_x)
-    ld de,292
+    ld de,340
     or a
     sbc hl,de
     ld a,5
