@@ -49,6 +49,7 @@ PLATFORM_SYMBOLS = [
     "text_print",
     # buffers.asm (production subset of bench_s2.asm)
     "bench_init",
+    "HDR_BOOT_BEGIN", "HDR_BOOT_STEP", "HDR_BOOT_FINISH",
     "resolve_buffers",
     # S5-finish plan D11 (buffer flip): main() calls this once, right
     # after resolve_buffers(), to start the dirty-rect ring clean before

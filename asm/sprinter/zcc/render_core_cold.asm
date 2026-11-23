@@ -70,11 +70,8 @@ PIXEL_COL_X_TABLE:
 
     SECTION code_user
 
-; No arguments. Pixel-clears both VRAM buffers to colour 0 (black).
-; Boot-only, called once from main() before any other painting. See
-; render_core.asm's git history (this function moved from there verbatim,
-; S7 step 4) for the original S5-finish plan D11 fix note. Clobbers
-; everything.
+; No arguments. Clear both buffers under black during full-screen rebuilds.
+; Boot has its own raw back-buffer clear, keeping the 8bpp splash intact.
     PUBLIC video_clear_both_buffers
 video_clear_both_buffers:
     PUBLIC _video_clear_both_buffers
@@ -105,16 +102,14 @@ LOGO_MARGIN_PX EQU 8
 LOGO_X_BYTE EQU (640-LOGO_WIDTH_PX-LOGO_MARGIN_PX)/2
 
 ; No arguments. Paints the banner title and the right-aligned Sprinter
-; logo into both VRAM buffers, boot-time-paint. Skips the logo draw
+; logo into the back buffer, synchronized on presentation. Skips the logo draw
 ; (title still paints) if bench_asset_page reads #FF -- no asset page
 ; published. Clobbers everything.
     PUBLIC render_banner
 render_banner:
     PUBLIC _render_banner
     defc _render_banner = render_banner
-    ld hl,VRAM_BUF0
-    call @paint
-    ld hl,VRAM_BUF1
+    ld hl,(back_base)
     jp @paint
 @paint:
     ld (@dest_base),hl

@@ -1,0 +1,84 @@
+; Execute the shipped boot page: real progress endpoints, saturation and
+; track bounds. Stub only window mapping; flat ticks has no VRAM banking.
+        DEVICE NOSLOT64K
+        ORG 0
+        jp start
+        INCLUDE "harness.inc"
+        INCLUDE "boot_test_defs.inc"
+start:
+        ld sp,#BFFE
+        call t_begin
+        ld a,#C9
+        ld (boot_map_vram),a
+        ld (boot_unmap),a
+        ld a,27
+        ld (boot_total),a
+        xor a
+        ld (boot_completed),a
+        ld a,#A5
+        ld (#4010),a
+        ld (#412F),a
+        call #C003
+        ld a,(boot_completed)
+        cp 1
+        ld a,1
+        call t_expect_z
+        ld hl,(boot_width)
+        ld de,10
+        or a
+        sbc hl,de
+        ld a,2
+        call t_expect_z
+        ld hl,#4011
+        ld b,10
+.first: ld a,(hl)
+        cp 255
+        jr nz,.bad_first
+        inc hl
+        djnz .first
+        xor a
+.bad_first:
+        ld a,3
+        call t_expect_z
+        ld a,(#401B)
+        cp 253
+        ld a,4
+        call t_expect_z
+        ld b,26
+.complete:
+        push bc
+        call #C003
+        pop bc
+        djnz .complete
+        ld hl,(boot_width)
+        ld de,286
+        or a
+        sbc hl,de
+        ld a,5
+        call t_expect_z
+        ld a,(boot_completed)
+        cp 27
+        ld a,6
+        call t_expect_z
+        call #C003                 ; repeated completion must saturate
+        ld a,(boot_completed)
+        cp 27
+        ld a,7
+        call t_expect_z
+        ld a,(#412E)
+        cp 255
+        ld a,8
+        call t_expect_z
+        ld a,(#4010)
+        cp #A5
+        ld a,9
+        call t_expect_z
+        ld a,(#412F)
+        cp #A5
+        ld a,10
+        call t_expect_z
+        call t_end
+.halt: halt
+        jr .halt
+        DS #C000-$,0
+        INCBIN "../../../build/sprinter/boot_loading.bin"

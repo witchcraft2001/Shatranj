@@ -665,9 +665,7 @@ render_status_clock:
     ld (@label_buf+5),a
 
 @paint_setup:
-    ld hl,VRAM_BUF0
-    call @paint
-    ld hl,VRAM_BUF1
+    ld hl,(back_base)
     jp @paint
 @paint:
     ld (@dest_base),hl
@@ -786,14 +784,12 @@ hint_msg:
     defb "TAB menu  ENTER chat  ESC exit",0
 
 ; No arguments. Paints the connection-status placeholder and the static
-; keybinding hint into both VRAM buffers. Clobbers everything.
+; keybinding hint into the back buffer. Clobbers everything.
     PUBLIC render_status_text
 render_status_text:
     PUBLIC _render_status_text
     defc _render_status_text = render_status_text
-    ld hl,VRAM_BUF0
-    call @paint
-    ld hl,VRAM_BUF1
+    ld hl,(back_base)
     jp @paint
 @paint:
     ld (@dest_base),hl
@@ -825,15 +821,13 @@ INPUT_PROMPT_Y EQU INPUT_Y+2
 input_prompt_msg:
     defb "> ",0
 
-; No arguments. Paints the input-line prompt into both VRAM buffers.
+; No arguments. Paints the input-line prompt into the back buffer.
 ; Clobbers everything.
     PUBLIC render_input_line
 render_input_line:
     PUBLIC _render_input_line
     defc _render_input_line = render_input_line
-    ld hl,VRAM_BUF0
-    call @paint
-    ld hl,VRAM_BUF1
+    ld hl,(back_base)
     jp @paint
 @paint:
     ld (@dest_base),hl
@@ -2407,15 +2401,12 @@ PANEL_RULE_COLOR EQU 13           ; hud_muted
 ; dividers (header/moves and moves/chat) -- the chat panel's own content
 ; is INPUT_EDIT's (SPECTRUM_OVL_INPUT_EDIT=9u, src/sprinter/chat_
 ; sprinter.c): a boot-time RESET_CHAT/RENDER_CHAT paints the (empty)
-; panel itself, this routine only owns the static chrome around it, same
-; as it always did for the move-list headers. Boot-only, two-pass on
-; purpose: nothing repaints this again after boot (S5-finish plan D12).
+; panel itself; this routine only owns the static chrome around it. The
+; back-buffer paint is propagated by the ordinary dirty-rectangle sync.
 ; Clobbers everything.
     PUBLIC _spectrum_info_show_game
 _spectrum_info_show_game:
-    ld hl,VRAM_BUF0
-    call @paint
-    ld hl,VRAM_BUF1
+    ld hl,(back_base)
     jp @paint
 @paint:
     ld (@dest_base),hl

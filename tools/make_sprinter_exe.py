@@ -21,7 +21,9 @@ The file layout beyond the header is: loader body (exactly LOADER@8
 bytes; this is all DSS itself reads) + a 32-byte STM1 manifest + the raw
 resident payload (resident_page_count * 16 KiB) + zero or more raw asset
 pages (16 KiB each). preload_loader.asm streams all of those pages
-uniformly through WIN1 (port.md section 3.2) and only tells resident and
+through WIN1 (port.md section 3.2). The production loader first seeks to
+the appended startup pages and returns to the payload start; their physical
+indices and this file format are unchanged. It tells resident and
 asset pages apart via the manifest's asset-page-count field: resident
 pages stream first, asset pages follow. asm/sprinter/manifest.inc defines
 the exact same 32-byte v2 layout so the loader and

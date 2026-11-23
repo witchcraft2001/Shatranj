@@ -6,6 +6,9 @@
 ; proven pattern in sources/weather-forecast/src/weather_loader.asm (strict-
 ; equality reads, DSS-error-is-carry convention); adapted for a flat 2-page
 ; resident with no compression, streamed via WIN1 instead of WIN3.
+; The six appended boot assets are read first via Move_FP, preserving all
+; existing asset indices and the STM1 v2 file layout. The approved splash
+; stays on screen while the resident prepares its hidden game framebuffer.
 ;
 ; This file assembles to pure code starting at LD_ADDR, with no embedded
 ; EXE header: tools/make_sprinter_exe.py builds the 512-byte header itself
@@ -39,17 +42,23 @@ LOADER_START:
         in      a,(WIN3_PORT)
         ld      (l_saved_win3),a
 
-        ; Two calls rather than one string: sprinter_banner_msg is generated
-        ; from VERSION (rule 5 -- no version literal of our own), and
-        ; sjasmplus has no way to splice a label's own bytes into a DB
-        ; literal at assemble time, so the ": loading..." tail is a second,
-        ; ordinary string printed right after it.
-        ld      hl,sprinter_banner_msg
-        ld      c,DSS_PCHARS
-        rst     RST_DSS
-        ld      hl,l_banner_tail
-        ld      c,DSS_PCHARS
-        rst     RST_DSS
+        ; Always announce loading on a text screen before any asset I/O.
+        ; Keep an existing DSS text screen and its palette/buffer selection.
+        ld a,(l_saved_mode)
+        and #80
+        jr z,.banner
+        ld a,DSS_VMOD_T80
+        push af
+        ld a,(l_saved_screen)
+        ld b,a
+        pop af
+        ld c,DSS_SETVMOD
+        rst RST_DSS
+        jp c,l_fail
+.banner:
+        ld hl,l_banner
+        ld c,DSS_PCHARS
+        rst RST_DSS
 
         ; Step 2: read and validate the 32-byte STM1 manifest, which
         ; immediately follows this loader body in the file.
@@ -88,25 +97,78 @@ LOADER_START:
         rst     RST_BIOS
         jp      c,l_fail
 
-        ; Step 4: stream each page through WIN1, 16 KiB at a time.
+        ; The appended startup assets retain all existing HDR indices.
+        ; Read them first via Move_FP, then return to the resident payload.
+        ; The STM1 v2 format and physical page order are unchanged.
+        ld a,(l_asset_pages)
+        cp BOOT_ASSET_INDEX+BOOT_ASSET_PAGES
+        jp nz,l_fail
+        ld a,(l_page_count)
+        sub BOOT_ASSET_PAGES
+        ld (l_main_pages),a
+        ld (l_page_index),a
+        ; Move_FP uses HL:IX (high:low), B=1 relative to current position.
+        ; One page is 0x4000: high word = pages/4, low = (pages&3)<<14.
+        ld a,(l_main_pages)
+        and 3
+        rrca
+        rrca
+        ld h,a
+        ld l,0
+        push hl
+        pop ix
+        ld a,(l_main_pages)
+        srl a
+        srl a
+        ld l,a
+        ld h,0
+        ld a,(l_file_handle)
+        ld bc,#0115
+        rst RST_DSS
+        jp c,l_fail
+.boot_pages:
+        call l_read_page
+        jp c,l_fail
+        ld hl,l_page_index
+        inc (hl)
+        ld a,(l_page_count)
+        cp (hl)
+        jr nz,.boot_pages
+        call l_map_boot
+        call #C00C                  ; black both palettes before SetVMod
+        ld a,DSS_VMOD_G320
+        ld b,0
+        ld c,DSS_SETVMOD
+        rst RST_DSS
+        jp c,l_fail
+        call l_map_boot
+        ld a,(l_main_pages)
+        inc a
+        ld e,a
+        ld d,0
+        ld hl,l_physical_pages
+        add hl,de
+        ld a,(l_main_pages)
+        ld b,a
+        call #C000                  ; blit and fade in, progress starts empty
+        ld a,1
+        ld (l_splash_started),a
+        ld ix,512+LOADER_SIZE+MANIFEST_SIZE
+        ld hl,0
+        ld a,(l_file_handle)
+        ld bc,#0015
+        rst RST_DSS
+        jp c,l_fail
+
+        ; Stream the remaining resident and ordinary assets, counting only
+        ; successfully completed exact reads. Startup pages are already loaded.
         xor     a
         ld      (l_page_index),a
 .page_loop:
-        ld      a,(l_page_index)
-        ld      hl,l_physical_pages
-        ld      e,a
-        ld      d,0
-        add     hl,de
-        ld      a,(hl)
-        cp      #FF
-        jp      z,l_fail                ; fewer physical pages than page_count
-        di
-        out     (WIN1_PORT),a
-        ei
-        ld      hl,#4000
-        ld      de,MANIFEST_PAGE_SIZE
-        call    l_read_exact
-        jp      c,l_fail
+        call l_read_page
+        jp c,l_fail
+        call l_map_boot
+        call #C003                  ; one real page completed
 
         ; The last page becomes WIN2 at runtime; land the PSP there so
         ; AppInfo keeps working once this page replaces the loader's own
@@ -123,12 +185,12 @@ LOADER_START:
         ld      hl,l_page_index
         inc     (hl)
         ld      a,(hl)
-        ld      hl,l_page_count
+        ld      hl,l_main_pages
         cp      (hl)
         jp      c,.page_loop
 
         ; Publish the boot header into page 0 (the WIN1 half) before the
-        ; irreversible SetVMod call (port.md section 3.2 step 6), while
+        ; resident handoff, while
         ; WIN0/SP are still canonical.
         ld      a,(l_physical_pages)
         di
@@ -172,17 +234,15 @@ LOADER_START:
         ldir
 .no_asset_pages:
 
-        ; Step 6 (R10): program both screens before handoff.
-        ld      b,1
-        ld      a,DSS_VMOD_G640
-        ld      c,DSS_SETVMOD
-        rst     RST_DSS
-        jp      c,l_fail
-        ld      b,0
-        ld      a,DSS_VMOD_G640
-        ld      c,DSS_SETVMOD
-        rst     RST_DSS
-        jp      c,l_fail
+        ; Install the always-mapped gateway after all resident bytes land.
+        ld hl,l_boot_gate
+        ld de,HDR_BOOT_BEGIN
+        ld bc,l_boot_gate_end-l_boot_gate
+        ldir
+        ld a,1
+        ld (HDR_BOOT_ACTIVE),a
+        ; Keep the 320x256 splash visible. The resident builds buffer 1
+        ; unseen; only boot_finish changes both modes after fading to black.
 
         ; Step 7: close the file, map WIN1 to page 0, hand off to the
         ; resident's trampoline. DSS pushes RETFAR on entry, so this code
@@ -204,6 +264,35 @@ LOADER_START:
         ; bytes end up at address 0 instead of inside this loader body.
         INCLUDE "manifest.inc"
 
+l_map_boot:
+        ld a,(l_main_pages)
+        ld e,a
+        ld d,0
+        ld hl,l_physical_pages
+        add hl,de
+        ld a,(hl)
+        di
+        out (WIN3_PORT),a
+        ei
+        ret
+
+l_read_page:
+        ld a,(l_page_index)
+        ld e,a
+        ld d,0
+        ld hl,l_physical_pages
+        add hl,de
+        ld a,(hl)
+        cp #FF
+        scf
+        ret z
+        di
+        out (WIN1_PORT),a
+        ei
+        ld hl,#4000
+        ld de,MANIFEST_PAGE_SIZE
+        jp l_read_exact
+
 ; HL=destination, DE=expected bytes. Carry on DSS error or any size
 ; mismatch (weather_loader.asm's strict-equality contract, not a retry
 ; loop: a short read is treated as fatal).
@@ -222,6 +311,12 @@ l_read_exact:
 
 l_fail:
         ei
+        ld a,(l_splash_started)
+        or a
+        jr z,.no_splash_clock
+        call l_map_boot
+        call #C00F                  ; restore CBL on failed payload reads too
+.no_splash_clock:
         ld      a,(l_saved_screen)
         ld      b,a
         ld      a,(l_saved_mode)
@@ -259,22 +354,10 @@ l_fail:
         ld      c,DSS_EXIT
         rst     RST_DSS
 
-; sprinter_banner_msg (gen_sprinter_version.py, CLAUDE.md rule 5: VERSION is
-; the only source of the version string). INCLUDEd HERE, not up in the file
-; header with dss.inc/fixed_layout.inc: those two are constants only and
-; emit no bytes, but this one does (a labeled DB), and everything in this
-; file that emits bytes must come after "ORG LD_ADDR" above -- a first
-; attempt put it before that ORG, which put sprinter_banner_msg at address
-; 0 instead of inside the loader's own #8100 blob. sjasmplus's --raw output
-; then silently dropped the unaddressed gap ("bytes skipped", not padded),
-; shifting every byte emitted after it forward by the string's own length --
-; every absolute address the assembler computed for the rest of the loader
-; was wrong by that amount. Reported as garbled banner text (the pointer to
-; the string was wrong) immediately followed by a hang (the very next branch
-; target was wrong too), human tester, 2026-08-18.
-        INCLUDE "sprinter_version.inc"
-
-l_banner_tail: DB ": loading...",13,10,0
+l_boot_gate:
+        INCBIN "../../build/sprinter/boot_gate.bin"
+l_boot_gate_end:
+l_banner: DB "Shatranj is loading...",13,10,0
 l_fail_msg: DB 13,10,"Sprinter S1 loader: boot failed.",13,10,0
 l_hdr_magic: DB "SHS1"
 
@@ -290,6 +373,8 @@ l_asset_pages:      DB 0
 l_resident_pages:   DB 0
 l_page_index:       DB 0
 l_last_page_index:  DB 0
+l_main_pages:       DB 0
+l_splash_started:   DB 0
 l_expected:         DW 0
 l_manifest:         DS MANIFEST_SIZE, 0
 ; BIOS GetMemBlkPages documents a 256-byte buffer (FUNC_RAM_ROM_DRV.ASM):

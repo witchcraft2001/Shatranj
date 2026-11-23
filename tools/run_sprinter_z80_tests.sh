@@ -135,6 +135,11 @@ names = ["decode", "phases", "_active", "_held", "_repeat", "_armed", "_last_fra
 Path(sys.argv[2]).write_text("\n".join("setup"+n+" EQU $%04X" % symbols[n] for n in names)+"\n")
 PYSETUP
 
+# The boot test executes the exact new WIN3 page, not an assembly mock.
+python3 "$repo_root/tools/gen_sprinter_boot_test_defs.py" \
+  --sym "$repo_root/build/sprinter/boot_loading.sym" \
+  --out "$generated_dir/boot_test_defs.inc"
+
 for src in "$repo_root"/tests/sprinter/z80/t_*.asm; do
   ran=$((ran + 1))
   name="$(basename "$src" .asm)"

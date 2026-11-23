@@ -954,10 +954,13 @@ static const char exit_prompt_msg[] = "Exit to DSS? Y/N";
 
 extern void exit_now(void);
 
+/* PRELOAD installs these gateways in the always-mapped HDR tail. */
+extern void HDR_BOOT_BEGIN(void), HDR_BOOT_STEP(void), HDR_BOOT_FINISH(void);
+
 void main(void) {
     unsigned char pass;
 
-    bench_init();
+    HDR_BOOT_BEGIN();
     spectrum_overlay_exec_cached(SPECTRUM_OVL_MENU_CONFIG, SPRINTER_MENU_INIT_PIECES);
 
     /* LOWRAM_RENDER_SHARED is a fixed address block, so nothing zero-fills
@@ -991,7 +994,6 @@ void main(void) {
        SPECTRUM_OVL_HINTS_SHOW zeroes it before setting any bit). */
 
     video_init();
-    video_clear_both_buffers();
     resolve_buffers();
     flip_ring_reset();
 
@@ -1022,6 +1024,7 @@ void main(void) {
        reported below -- only its side effect is undone. */
     spectrum_board_reset();
 
+    HDR_BOOT_STEP();
     render_board_full();
     render_coord_labels();
     render_status_clock();
@@ -1031,22 +1034,9 @@ void main(void) {
     render_input_line();
     render_cursor_marker();
 
-    /* S5-finish plan D11: render_cursor_marker() is the first migrated
-       (single-pass, back_base-only) paint in this port's life, called
-       before the frame loop below has ever flipped -- the cursor frame
-       therefore sits only in the currently-hidden buffer until the
-       loop's first frame_wait() call requests and confirms a flip. This
-       is deliberately NOT special-cased with an extra flip_ring_reset()
-       here: the boot painters above (still two-pass, but routed through
-       the same shared VRAM-writing primitives) already log far more than
-       the 16-entry ring holds, so flip_dirty_all is already set by this
-       point, and dropping it here would strand the cursor's paint in the
-       hidden buffer with nothing left to trigger the flip that reveals
-       it. Letting the first frame_wait() do the one-time sync (~one
-       frame, imperceptible) is simpler and correct; see buffers.asm's
-       flip_ring_reset comment for the two places state IS legitimately
-       dropped (right after resolve_buffers() above, and at the end of a
-       completed flip_sync). */
+    /* All boot painters target the hidden buffer. The loading gateway
+       forces a full-frame first sync before revealing it, including blank
+       rows outside the interface rectangles. */
 
     /* render_cursor_marker() must run after render_board_full() so the cell
        it overlays already has real content. Nothing else in the group above
@@ -1073,6 +1063,7 @@ void main(void) {
        back accelerated draws" risk from the one part of main() that is
        new and unproven, at zero cost -- nothing here needs a frame tick
        yet. */
+    HDR_BOOT_STEP();
     im2_install();
 
     /* S5-finish step 1: gui.c integration (plan D8) -- the hot-seat
@@ -1129,13 +1120,11 @@ void main(void) {
         spectrum_gui_notify_persistent("Overlay probe failed");
     }
 
-    /* Everything painted so far went onto a screen whose palette is still
-       all black (video.asm's fade_level starts at 0), so none of it has been
-       seen: no flash of a half-built screen, no diagnostic tint, no board
-       appearing cell by cell. This is what reveals it. It has to come after
-       im2_install above -- a fade is one palette step per frame, and
-       frame_wait waits on a flag only the IM2 tick sets. */
-    fade_in();
+    /* The complete game is in the hidden buffer behind its black palette.
+       Finish the real progress, fade out the visible 8bpp splash, switch
+       video modes under black, then present and fade in the game. IM2 must
+       already be installed for the ordinary game fade/frame synchronization. */
+    HDR_BOOT_FINISH();
 
     /* First slice of real input handling (S5 substep 3): key_poll()
        (im2_s1.asm) does a non-blocking DSS keyboard poll every frame,

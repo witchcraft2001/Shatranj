@@ -25,7 +25,7 @@ local function controller()
  return value
 end
 print(string.format("BOOT PC=%04x HDR=%02x%02x%02x%02x assets=%d",cpu.state["PC"].value,mem:read_u8(0x4000),mem:read_u8(0x4001),mem:read_u8(0x4002),mem:read_u8(0x4003),mem:read_u8(0x4007)))
-assert(mem:read_u8(0x4007)==21,"wrong EXE asset count")
+assert(mem:read_u8(0x4007)==27,"wrong EXE asset count")
 assert(controller()==0,"fresh image must default to Keyboard")
 menu(6)
 screen:snapshot("01-setup-keyboard.png")

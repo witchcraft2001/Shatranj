@@ -921,6 +921,12 @@ SPRINTER_RELEASE_DIR := $(RELEASE_DIR)/Sprinter
 SPRINTER_EXE := $(SPRINTER_RELEASE_DIR)/SHATRANJ.EXE
 SPRINTER_SMOKE_IMG := $(SPRINTER_BUILD_DIR)/SHATRANJ-SMOKE.IMG
 SPRINTER_HW_ZIP := $(SPRINTER_BUILD_DIR)/SHATRANJ-HW.zip
+# Interactive MAME launch, matching the neighboring Sprinter games. Keep
+# the existing acceptance-run overrides usable as well as their short names.
+MAME_DIR ?= $(if $(SPRINTER_MAME_RELEASE),$(SPRINTER_MAME_RELEASE),/Users/dmitry/dev/zx/sprinter/mame_images/mame_release_v306_25.05.2025)
+MAME ?= $(if $(SPRINTER_MAME),$(SPRINTER_MAME),/Users/dmitry/dev/zx/sprinter/mame_esp/mame_kiselev_3com_ne1000)
+DSS_IMAGE ?= $(if $(SPRINTER_MAME_SYSTEM_DISK),$(SPRINTER_MAME_SYSTEM_DISK),$(firstword $(wildcard $(MAME_DIR)/IMG/sp_hdd_sys_0726.chd) $(MAME_DIR)/IMG/sp_hdd_sys.chd))
+MAME_EXTRA ?=
 SPRINTER_ASM_DIR := asm/sprinter
 SPRINTER_LOADER_BIN := $(SPRINTER_BUILD_DIR)/preload_loader.bin
 # Three independently-assembled blobs, spliced by tools/make_sprinter_resident.py
@@ -1181,6 +1187,7 @@ sprinter-tools-test: tests/tools/test_sprinter_exe.py tools/make_sprinter_exe.py
                      tests/tools/test_sprinter_ui_assets.py tools/build_sprinter_ui_assets.py \
                      tests/tools/test_sprinter_about.py tools/build_sprinter_about.py \
                      tests/tools/test_sprinter_version.py tools/gen_sprinter_version.py \
+                     tests/tools/test_sprinter_loading.py tools/build_sprinter_loading.py \
                      tools/sprinter_echo_server.py
 	$(PYTHON) tests/tools/test_sprinter_exe.py
 	$(PYTHON) tests/tools/test_sprinter_assets_page.py
@@ -1194,6 +1201,8 @@ sprinter-tools-test: tests/tools/test_sprinter_exe.py tools/make_sprinter_exe.py
 	$(PYTHON) tests/tools/test_sprinter_ui_assets.py
 	$(PYTHON) tests/tools/test_sprinter_about.py
 	$(PYTHON) tests/tools/test_sprinter_version.py
+	$(PYTHON) tests/tools/test_sprinter_loading.py
+	$(PYTHON) tests/tools/test_sprinter_smoke_image.py
 	$(PYTHON) tools/sprinter_echo_server.py --self-test
 
 sprinter-layout-check: tools/gen_sprinter_layout.py tests/tools/test_sprinter_layout.py $(SPRINTER_LAYOUT_JSON) \
@@ -1302,10 +1311,8 @@ $(SPRINTER_THEME_BIN): tools/gen_sprinter_palette.py $(SPRINTER_PALETTE_JSON) | 
 		--piece-sets-inc-out $(SPRINTER_GENERATED_DIR)/piece_set_palettes.inc
 
 # VERSION is the single source of truth (CLAUDE.md rule 5: no version
-# literals in code); preload_loader.asm's boot banner reads sprinter_banner_
-# msg instead of embedding a string of its own. The template lives in the
-# generator, not here: tools/run_sprinter_z80_tests.sh needs the same file
-# in its own private generated dir, and two inline copies would drift.
+# literals in code). Keep the shared stand/tooling template in the generator;
+# the startup announcement itself is the requested version-free message.
 $(SPRINTER_VERSION_INC): tools/gen_sprinter_version.py VERSION | $(SPRINTER_GENERATED_DIR)
 	$(PYTHON) tools/gen_sprinter_version.py --version-file VERSION \
 		--inc-out $(SPRINTER_VERSION_INC)
@@ -1320,9 +1327,9 @@ $(SPRINTER_VERSION_INC_Z80ASM): tools/gen_sprinter_version.py VERSION | $(SPRINT
 
 $(SPRINTER_LOADER_BIN): $(SPRINTER_ASM_DIR)/preload_loader.asm $(SPRINTER_ASM_DIR)/dss.inc \
                         $(SPRINTER_ASM_DIR)/manifest.inc $(SPRINTER_ASM_DIR)/hdr.inc \
-                        $(SPRINTER_LAYOUT_INC) $(SPRINTER_VERSION_INC) | $(SPRINTER_BUILD_DIR)
+                        $(SPRINTER_LAYOUT_INC) $(SPRINTER_BUILD_DIR)/boot_gate.bin | $(SPRINTER_BUILD_DIR)
 	$(SJASMPLUS) --nologo --fullpath $(SJASMPLUS_INCLUDES) \
-		--raw=$(SPRINTER_LOADER_BIN) $(SPRINTER_ASM_DIR)/preload_loader.asm
+		--raw=$(SPRINTER_LOADER_BIN) --sym=$(SPRINTER_BUILD_DIR)/preload_loader.sym $(SPRINTER_ASM_DIR)/preload_loader.asm
 
 SPRINTER_UI_ASSETS_DEPS := tools/build_sprinter_ui_assets.py $(SPRINTER_PALETTE_JSON) \
                            $(SPRINTER_LOGO_PNG) $(SPRINTER_MARKER_DOT_PNG) $(SPRINTER_MARKER_RING_PNG) \
@@ -2057,7 +2064,26 @@ $(SPRINTER_GENERATED_DIR)/render_aux_defs.inc: tools/gen_sprinter_render_aux_def
 $(SPRINTER_BUILD_DIR)/render_aux.bin: $(SPRINTER_ASM_DIR)/render_aux.asm $(SPRINTER_GENERATED_DIR)/render_aux_defs.inc $(SPRINTER_GENERATED_DIR)/cell_locations.inc $(SPRINTER_GENERATED_DIR)/glyph_locations.inc $(SPRINTER_GENERATED_DIR)/glyph_biases.inc
 	$(SJASMPLUS) --nologo $(SJASMPLUS_INCLUDES) --raw=$@ --sym=$(SPRINTER_BUILD_DIR)/render_aux.sym $(SPRINTER_ASM_DIR)/render_aux.asm
 
-$(SPRINTER_EXE): $(SPRINTER_BUILD_DIR)/setup_page.bin $(SPRINTER_RENDER_PAGES) $(SPRINTER_LOADER_BIN) $(SPRINTER_RESIDENT_BIN) $(SPRINTER_ASSETS_PAGE) \
+# The startup page and pixels are appended, preserving asset indices 0..20.
+SPRINTER_LOADING_PAGES := $(addprefix $(SPRINTER_BUILD_DIR)/loading_page,0.bin 1.bin 2.bin 3.bin 4.bin)
+SPRINTER_LOADING_PALETTES := $(SPRINTER_BUILD_DIR)/loading_palettes.bin
+
+$(SPRINTER_LOADING_PALETTES): tools/build_sprinter_loading.py assets/sprinter/loading320.png | $(SPRINTER_BUILD_DIR)
+	$(PYTHON) tools/build_sprinter_loading.py
+
+$(SPRINTER_LOADING_PAGES): $(SPRINTER_LOADING_PALETTES)
+	@test -f $@ || $(PYTHON) tools/build_sprinter_loading.py
+
+$(SPRINTER_GENERATED_DIR)/boot_defs.inc: tools/gen_sprinter_boot_defs.py $(SPRINTER_PLATFORM_PRIMITIVES_SYM)
+	$(PYTHON) tools/gen_sprinter_boot_defs.py --sym $(SPRINTER_PLATFORM_PRIMITIVES_SYM) --out $@
+
+$(SPRINTER_BUILD_DIR)/boot_gate.bin: $(SPRINTER_ASM_DIR)/boot_gate.asm $(SPRINTER_ASM_DIR)/hdr.inc $(SPRINTER_ASM_DIR)/dss.inc $(SPRINTER_GENERATED_DIR)/boot_defs.inc
+	$(SJASMPLUS) --nologo $(SJASMPLUS_INCLUDES) --raw=$@ $(SPRINTER_ASM_DIR)/boot_gate.asm
+
+$(SPRINTER_BUILD_DIR)/boot_loading.bin: $(SPRINTER_ASM_DIR)/boot_loading.asm $(SPRINTER_ASM_DIR)/hdr.inc $(SPRINTER_ASM_DIR)/dss.inc $(SPRINTER_LAYOUT_INC) $(SPRINTER_GENERATED_DIR)/boot_defs.inc $(SPRINTER_LOADING_PALETTES)
+	$(SJASMPLUS) --nologo $(SJASMPLUS_INCLUDES) --raw=$@ --sym=$(SPRINTER_BUILD_DIR)/boot_loading.sym $(SPRINTER_ASM_DIR)/boot_loading.asm
+
+$(SPRINTER_EXE): $(SPRINTER_LOADING_PAGES) $(SPRINTER_BUILD_DIR)/boot_loading.bin $(SPRINTER_BUILD_DIR)/setup_page.bin $(SPRINTER_RENDER_PAGES) $(SPRINTER_LOADER_BIN) $(SPRINTER_RESIDENT_BIN) $(SPRINTER_ASSETS_PAGE) \
                  $(SPRINTER_PIECE_PAGE1) $(SPRINTER_PIECE_PAGE2) $(SPRINTER_OVL_WIN3_PAGE) \
                  $(SPRINTER_COLD_WIN3_PAGE) $(SPRINTER_OVL_WIN3_PAGE2) \
                  $(SPRINTER_ABOUT_PAGE0) $(SPRINTER_ABOUT_PAGE1) \
@@ -2074,6 +2100,7 @@ $(SPRINTER_EXE): $(SPRINTER_BUILD_DIR)/setup_page.bin $(SPRINTER_RENDER_PAGES) $
 		--assets $(SPRINTER_ABOUT_PAGE2) --assets $(SPRINTER_ABOUT_PAGE3) \
 		--assets $(SPRINTER_PIECE_PAGE3) --assets $(SPRINTER_PIECE_PAGE4) \
 		$(foreach page,$(SPRINTER_RENDER_PAGES),--assets $(page)) --assets $(SPRINTER_BUILD_DIR)/setup_page.bin \
+		--assets $(SPRINTER_BUILD_DIR)/boot_loading.bin $(foreach page,$(SPRINTER_LOADING_PAGES),--assets $(page)) \
 		--layout $(SPRINTER_LAYOUT_JSON) \
 		--version-file VERSION --output $(SPRINTER_EXE)
 	cp $(SPRINTER_DLLS) $(SPRINTER_RELEASE_DIR)/
@@ -2202,6 +2229,11 @@ sprinter-smoke-image: exe tools/make_sprinter_smoke_image.py
 	$(PYTHON) tools/make_sprinter_smoke_image.py --exe $(SPRINTER_EXE) \
 		$(foreach dll,$(SPRINTER_DLLS),--dll $(dll)) \
 		--output $(SPRINTER_SMOKE_IMG)
+
+.PHONY: run
+run: sprinter-smoke-image tools/run_sprinter_mame.sh tools/sprinter_mame_interactive.lua
+	MAME="$(MAME)" MAME_DIR="$(MAME_DIR)" DSS_IMAGE="$(DSS_IMAGE)" \
+		bash tools/run_sprinter_mame.sh "$(SPRINTER_SMOKE_IMG)" $(MAME_EXTRA)
 
 sprinter-hw-zip: exe tools/make_sprinter_hw_zip.py
 	$(PYTHON) tools/make_sprinter_hw_zip.py --exe $(SPRINTER_EXE) \
@@ -2349,3 +2381,15 @@ sprinter-setup-mame: sprinter-smoke-image
 sprinter-setup-page-check: $(SPRINTER_BUILD_DIR)/setup_page.bin tools/check_sprinter_setup_page.py
 	$(PYTHON) tools/check_sprinter_setup_page.py
 sprinter-check: sprinter-setup-page-check
+
+
+.PHONY: sprinter-loading-mame
+$(SPRINTER_BUILD_DIR)/preload_loader.sym: $(SPRINTER_LOADER_BIN)
+	@test -f $@ || $(SJASMPLUS) --nologo --fullpath $(SJASMPLUS_INCLUDES) --raw=$(SPRINTER_LOADER_BIN) --sym=$@ $(SPRINTER_ASM_DIR)/preload_loader.asm
+
+sprinter-loading-mame: sprinter-smoke-image $(SPRINTER_BUILD_DIR)/preload_loader.sym tools/test_sprinter_loading_mame.py
+	$(PYTHON) tools/test_sprinter_loading_mame.py
+	SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy bash tools/run_sprinter_render_mame.sh loading-mame
+	@grep -q 'LOADING ACCEPTANCE PASS' $(SPRINTER_BUILD_DIR)/loading-mame/run.log
+
+sprinter-z80-test: $(SPRINTER_BUILD_DIR)/boot_loading.bin

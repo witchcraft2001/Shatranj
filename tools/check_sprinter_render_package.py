@@ -23,12 +23,12 @@ def main():
     pages,assets=manifest[5],manifest[10]
     resident=pages-assets
     assert resident==2,'resident allocation changed'
-    assert assets==len(BASE)+len(EXTRA)+1==21,'unexpected asset-page count'
+    assert assets==len(BASE)+len(EXTRA)+1+6==27,'unexpected asset-page count'
     assert len(EXTRA)*PAGE==128*1024,'additional render allocation exceeds budget'
     payload=start+32
     assert len(exe)==payload+pages*PAGE,'unexpected payload length'
     records=[]
-    for index,name in enumerate(BASE+EXTRA+("setup_page.bin",)):
+    for index,name in enumerate(BASE+EXTRA+("setup_page.bin", "boot_loading.bin")+tuple(f"loading_page{i}.bin" for i in range(5))):
         data=(BUILD/name).read_bytes()
         assert len(data)==PAGE,(name,len(data))
         off=payload+(resident+index)*PAGE
@@ -39,9 +39,10 @@ def main():
     assert 0<used<=PAGE,'second code page overflow'
     report={'resident_pages':resident,'base_asset_pages':len(BASE),
             'additional_pages':len(EXTRA),'additional_bytes':len(EXTRA)*PAGE,
+            'startup_pages':6,'startup_bytes':6*PAGE,
             'second_code_bytes_including_tables_and_metadata':used,
             'exe_sha256':hashlib.sha256(exe).hexdigest(),'assets':records}
     (BUILD/'render_memory_report.json').write_text(json.dumps(report,indent=2)+'\n')
-    print(f'[OK] render package: 21 correctly placed assets, exactly +128 KiB; second code page {used}/{PAGE} bytes')
+    print(f'[OK] render package: 27 correctly placed assets, exactly +128 KiB; second code page {used}/{PAGE} bytes')
 
 if __name__=='__main__': main()

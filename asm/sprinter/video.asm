@@ -103,7 +103,8 @@ write_palette_entry:
         ld      a,(hl)
         inc     hl
         call    fade_scale
-        ld      (de),a                  ; bank 0
+.bank0_store:                           ; boot temporarily patches to NOP
+        ld      (de),a                  ; bank 0 (splash owns it during boot)
         ld      c,a
         ld      a,e
         add     a,4

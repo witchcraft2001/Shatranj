@@ -18,10 +18,13 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 
 VOLUME_LABEL = "SHATRANJ"
 VOLUME_SERIAL = "53483031"  # 'SH01'
 # FAT timestamps must be >= 1980; keep a fixed, obviously-artificial date.
+MTOOL_TIMEOUT_SECONDS = 30
+
 FILE_TIMESTAMP = 1_735_689_600  # 2025-01-01 00:00:00 UTC
 
 
@@ -38,11 +41,15 @@ def run_mtool(*args: str) -> str:
     # as the staged files; without it two rebuilds straddling a FAT
     # two-second tick produce byte-different images.
     env["SOURCE_DATE_EPOCH"] = str(FILE_TIMESTAMP)
+    print(f"[image] {' '.join(args)}", flush=True)
     try:
         result = subprocess.run(
             args, check=True, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True, env=env,
+            stdin=subprocess.DEVNULL, timeout=MTOOL_TIMEOUT_SECONDS,
         )
+    except subprocess.TimeoutExpired:
+        fail(f"{' '.join(args)} timed out after {MTOOL_TIMEOUT_SECONDS}s")
     except FileNotFoundError:
         fail(f"{args[0]} is not installed or not in PATH (install mtools)")
     except subprocess.CalledProcessError as exc:
@@ -71,48 +78,53 @@ def main() -> int:
     if len(expected_names) != len(sources):
         fail("duplicate input filenames")
 
-    stage = args.output.parent / "image-stage"
-    shutil.rmtree(stage, ignore_errors=True)
-    stage.mkdir(parents=True)
-    staged = []
-    for src in sources:
-        dst = stage / src.name.upper()
-        shutil.copyfile(src, dst)
-        os.utime(dst, (FILE_TIMESTAMP, FILE_TIMESTAMP))
-        staged.append(dst)
-
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    if args.output.exists():
-        args.output.unlink()
-    run_mtool("mformat", "-C", "-f", "1440", "-v", VOLUME_LABEL,
-              "-N", VOLUME_SERIAL, "-i", str(args.output), "::")
-    for dst in staged:
-        # -m: preserve the staged file's mtime (pinned to FILE_TIMESTAMP
-        # above). Without it mcopy stamps the FAT directory entry with
-        # wall-clock "now" -- the image was silently non-deterministic
-        # across rebuilds at different times of day, and a rebuilt image
-        # could look like a stale one to a human inspecting it with mdir.
-        run_mtool("mcopy", "-m", "-o", "-i", str(args.output),
-                  str(dst), f"::{dst.name}")
+    with tempfile.TemporaryDirectory(prefix="smoke-image-", dir=args.output.parent) as directory:
+        stage = Path(directory)
+        image = stage / args.output.name
+        staged = []
+        for src in sources:
+            dst = stage / src.name.upper()
+            shutil.copyfile(src, dst)
+            os.utime(dst, (FILE_TIMESTAMP, FILE_TIMESTAMP))
+            staged.append(dst)
 
-    listing = run_mtool("mdir", "-b", "-i", str(args.output), "::")
-    actual_names = {Path(line).name for line in listing.splitlines()}
-    if actual_names != expected_names:
-        fail(f"FAT12 members {sorted(actual_names)}, expected {sorted(expected_names)}")
+        run_mtool("mformat", "-C", "-f", "1440", "-v", VOLUME_LABEL,
+                  "-N", VOLUME_SERIAL, "-i", str(image), "::")
+        for dst in staged:
+            # -m: preserve the staged file's mtime (pinned to FILE_TIMESTAMP
+            # above). Without it mcopy stamps the FAT directory entry with
+            # wall-clock "now" -- the image was silently non-deterministic
+            # across rebuilds at different times of day, and a rebuilt image
+            # could look like a stale one to a human inspecting it with mdir.
+            run_mtool("mcopy", "-m", "-o", "-i", str(image),
+                      str(dst), f"::{dst.name}")
 
-    # Prove that both the EXE and all pinned DLLs survived packaging.
-    readback = stage / "READBACK.BIN"
-    digests = []
-    for src in sources:
-        run_mtool("mcopy", "-o", "-i", str(args.output),
-                  f"::{src.name.upper()}", str(readback))
-        digest = sha256(src)
-        image_digest = sha256(readback)
-        if digest != image_digest:
-            fail(f"{src.name} inside image differs from {src}: "
-                 f"{image_digest} != {digest}")
-        digests.append((src.name.upper(), digest))
-    shutil.rmtree(stage)
+        listing = run_mtool("mdir", "-b", "-i", str(image), "::")
+        actual_names = {Path(line).name for line in listing.splitlines()}
+        if actual_names != expected_names:
+            fail(f"FAT12 members {sorted(actual_names)}, expected {sorted(expected_names)}")
+
+        # Prove that both the EXE and all pinned DLLs survived packaging.
+        # Always extract to a fresh path. Reusing READBACK.BIN exercises
+        # mcopy's host-file overwrite path, which can hang even with -o
+        # and stdin disconnected (observed on the developer's machine).
+        readback_dir = stage / "readback"
+        readback_dir.mkdir()
+        digests = []
+        for src in sources:
+            readback = readback_dir / src.name.upper()
+            run_mtool("mcopy", "-i", str(image),
+                      f"::{src.name.upper()}", str(readback))
+            digest = sha256(src)
+            image_digest = sha256(readback)
+            if digest != image_digest:
+                fail(f"{src.name} inside image differs from {src}: "
+                     f"{image_digest} != {digest}")
+            digests.append((src.name.upper(), digest))
+        # Never format or lock the live disk mounted in MAME. Publish only a
+        # completely verified image; an error leaves the previous image intact.
+        os.replace(image, args.output)
 
     print(f"[OK] {args.output}: FAT12 1.44M, "
           f"{', '.join(dst.name for dst in staged)}")
