@@ -23,6 +23,7 @@ static unsigned call_count, pumps, sends, drops, listen_calls, sessions, pauses,
 static int cancel, listen_error, status_error, recv_error, split, recv_lost, failure_shown, retry_once;
 static unsigned cancel_after_listens;
 static const char *env_port;
+static const uint8_t *editor_keys;
 static unsigned frames;
 static void trace(char c) { assert(call_count < 255); calls[call_count++]=c; calls[call_count]=0; }
 void host_rx_pause(void) {++pauses;}
@@ -46,6 +47,10 @@ void ng_c_env_get(void) {
 void frame_wait(void) { assert(++frames < 10000); ++frame_counter; }
 unsigned char input_poll(void) { return 0; } /* No physical pad in the network fixture. */
 void key_poll(void) {
+    if (editor_keys && *editor_keys) {
+        key_code = *editor_keys++;
+        return;
+    }
     if(failure_shown && retry_once) {
         retry_once=listen_error=status_error=failure_shown=0;key_code=NET_UI_KEY_ENTER;return;
     }
@@ -93,6 +98,7 @@ static void reset(void) {
     ng_caps=32;ng_up_reason=0;ng_v_call_cf=ng_v_call_status=0;
     frames=call_count=pumps=sends=drops=listen_calls=sessions=pauses=resumes=0;calls[0]=0;
     cancel=listen_error=status_error=recv_error=split=recv_lost=failure_shown=retry_once=0;env_port=0;cancel_after_listens=0;
+    editor_keys=0;
     net_ui_fields_seeded=0; net_ui_transport=0;net_ui_role=0;net_ui_color=0;
     net_ui_seed_fields();
 }
@@ -131,6 +137,20 @@ static void check_reference_handshake(unsigned color, unsigned host) {
 }
 int main(void) {
     char *field; uint8_t cap; char (*filter)(char);unsigned color,i;
+    const uint8_t edit_then_cancel[] = {
+        NET_UI_KEY_ENTER, NET_UI_KEY_DOWN, NET_UI_KEY_DOWN, NET_UI_KEY_ENTER,
+        NET_UI_KEY_CANCEL, 0u
+    };
+    const uint8_t select_connect[] = {NET_UI_KEY_UP, NET_UI_KEY_ENTER, 0u};
+
+    reset();net_ui_role=NETCHESSZX_SESSION_ROLE_JOIN;net_ui_focus=0u;
+    editor_keys=edit_then_cancel;
+    assert(!net_join_ui_ovl());assert(!call_count);
+    reset();net_ui_role=NETCHESSZX_SESSION_ROLE_JOIN;net_ui_focus=0u;
+    editor_keys=select_connect;
+    assert(net_join_ui_ovl());assert(net_ui_focus==NET_UI_FOCUS_CONNECT);
+    assert(strstr(calls,"IJ"));
+
     reset();assert(!strcmp(net_ui_field_dport,"5000"));
     env_port="1a";net_ui_fields_seeded=0;net_ui_seed_fields();assert(!net_ui_port_value(net_ui_field_dport,&direct_host.port));
     env_port="65536";net_ui_fields_seeded=0;net_ui_seed_fields();assert(!net_ui_port_value(net_ui_field_dport,&direct_host.port));

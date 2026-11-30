@@ -105,15 +105,24 @@ extern unsigned char frame_counter;
 #define NET_UI_ROW_TITLE 5u
 #define NET_UI_ROW_TRANSPORT 7u
 #define NET_UI_ROW_ROLE 8u
-#define NET_UI_ROW_FIELD0 10u     /* DIRECT: HOST; MQTT: BROKER */
-#define NET_UI_ROW_FIELD1 11u     /* DIRECT: PORT; MQTT: PORT */
-#define NET_UI_ROW_FIELD2 12u     /* MQTT only: ROOM */
-#define NET_UI_ROW_BACKEND 14u
-#define NET_UI_ROW_STATE 16u
-#define NET_UI_ROW_DETAIL 17u
-#define NET_UI_ROW_DETAIL2 18u
+#define NET_UI_ROW_FIELD0 9u      /* DIRECT: HOST; MQTT: BROKER */
+#define NET_UI_ROW_FIELD1 10u    /* Port */
+#define NET_UI_ROW_FIELD2 11u    /* MQTT room */
+#define NET_UI_ROW_GAME 12u
+#define NET_UI_ROW_COLOR 13u
+#define NET_UI_ROW_PIECES 14u
+#define NET_UI_ROW_HINTS 15u
+#define NET_UI_ROW_BACKEND 16u
+#define NET_UI_ROW_STATE 17u
+#define NET_UI_ROW_CONNECT NET_UI_ROW_STATE
+#define NET_UI_ROW_DETAIL 18u
+#define NET_UI_ROW_DETAIL2 19u
 #define NET_UI_ROW_FOOTER 20u
 #define NET_UI_COL 2u
+#define NET_UI_FOCUS_COLOR 5u
+#define NET_UI_FOCUS_PIECES 6u
+#define NET_UI_FOCUS_HINTS 7u
+#define NET_UI_FOCUS_CONNECT 8u
 
 /* spectrum_render_ikkle_at's spec: [0]=row, [1]=col, [2]=attr, [3..]=text.
    One shared builder rather than one buffer per row -- every row is
@@ -200,7 +209,7 @@ static void net_ui_field_row(unsigned char row,
 
     net_ui_spec[0] = (char)row;
     net_ui_spec[1] = (char)NET_UI_COL;
-    net_ui_spec[2] = (char)(focused ? SPRINTER_UI_ATTR_FOCUS : NET_UI_ATTR_DIM);
+    net_ui_spec[2] = (char)(focused ? SPRINTER_UI_ATTR_FOCUS : NET_UI_ATTR_BRIGHT);
     at = net_ui_append(3u, label);
     if (label == net_ui_broker_label) {
         at = net_ui_append_broker(at, value);
@@ -226,6 +235,11 @@ static uint8_t net_ui_transport;
 static uint8_t net_ui_role = NETCHESSZX_SESSION_ROLE_JOIN;
 static uint8_t net_ui_focus;
 static uint8_t net_ui_color;
+static uint8_t net_ui_pieces;
+static uint8_t net_ui_hints;
+static const char *const net_ui_piece_names[] = {
+    "< CALIFORNIA >", "< MPCHESS >", "< TOTOY >"
+};
 static uint8_t net_ui_caret_frame;
 static uint8_t net_ui_caret_visible;
 static char net_ui_field_broker[NETCHESSZX_MQTT_HOST_MAX + 1u];
@@ -393,15 +407,27 @@ static void net_ui_show_mqtt_failure(void)
     spectrum_render_ikkle_at(net_ui_spec);
 }
 
-static uint8_t net_ui_max_focus(void)
+static uint8_t net_ui_focus_available(uint8_t index)
 {
-    return net_ui_transport == NETCHESSZX_TRANSPORT_MQTT ? 4u : 3u;
+    if (index == NET_UI_FOCUS_COLOR) return net_ui_role == NETCHESSZX_SESSION_ROLE_HOST;
+    if (net_ui_transport == NETCHESSZX_TRANSPORT_MQTT) return 1u;
+    if (index == 2u) return net_ui_role == NETCHESSZX_SESSION_ROLE_JOIN;
+    return index != 4u;
+}
+
+static void net_ui_step_focus(signed char dir)
+{
+    net_ui_focus += dir;
+    if (net_ui_focus > NET_UI_FOCUS_CONNECT) {
+        net_ui_focus = dir > 0 ? 0u : NET_UI_FOCUS_CONNECT;
+    }
 }
 
 static void net_ui_focus_normalize(signed char dir)
 {
-    (void)dir;
-    if (net_ui_focus > net_ui_max_focus()) net_ui_focus = net_ui_max_focus();
+    while (!net_ui_focus_available(net_ui_focus)) {
+        net_ui_step_focus(dir);
+    }
 }
 
 /* Resolves which text field (if any) net_ui_focus currently names, for
@@ -448,16 +474,7 @@ static uint8_t net_ui_focused_field(char **field, uint8_t *cap, char (**filter)(
     return 0u;
 }
 
-/* Repaints exactly one focus row (TRANSPORT/ROLE/one field), not the whole
-   screen. net_ui_frame() calls spectrum_render_fileui_frame() (redraws the
-   whole panel border) plus every row -- fine once per screen entry or
-   layout change, but MAME testing showed it visibly lagging when called on
-   every single keystroke while typing BROKER/ROOM (2026-08-14 finding). The
-   high-frequency inputs (UP/DOWN, ROLE toggle, one character typed/deleted)
-   only ever change ONE row's text/attr/caret, so they repaint just that row
-   through this helper instead. net_ui_frame() itself is still used whenever
-   the row SET changes -- TRANSPORT toggle adds/removes/relabels rows and
-   changes what the backend row means. */
+/* Keypresses and caret ticks repaint only the affected rows. */
 static void net_ui_paint_focus_row(uint8_t idx, uint8_t focused)
 {
     if (idx == 0u) {
@@ -466,25 +483,39 @@ static void net_ui_paint_focus_row(uint8_t idx, uint8_t focused)
     } else if (idx == 1u) {
         net_ui_field_row(NET_UI_ROW_ROLE, focused, "ROLE: ",
                          net_ui_role == NETCHESSZX_SESSION_ROLE_HOST ? "< HOST >" : "< JOIN >", 0u);
-    } else if (net_ui_transport == NETCHESSZX_TRANSPORT_DIRECT) {
-        if (idx == 2u) {
-            if (net_ui_role == NETCHESSZX_SESSION_ROLE_HOST) {
-                net_ui_field_row(NET_UI_ROW_FIELD0, focused, "COLOR: ",
-                                 net_ui_color ? "< BLACK >" : "< WHITE >", 0u);
-            } else {
-                net_ui_field_row(NET_UI_ROW_FIELD0, focused, "HOST: ", net_ui_field_host, net_ui_caret_visible);
-            }
-        } else if (idx == 3u) {
-            net_ui_field_row(NET_UI_ROW_FIELD1, focused, "PORT: ", net_ui_field_dport, net_ui_caret_visible);
+    } else if (idx == 2u) {
+        if (net_ui_transport == NETCHESSZX_TRANSPORT_MQTT) {
+            net_ui_field_row(NET_UI_ROW_FIELD0, focused, net_ui_broker_label,
+                             net_ui_field_broker, net_ui_caret_visible);
+        } else if (net_ui_role == NETCHESSZX_SESSION_ROLE_JOIN) {
+            net_ui_field_row(NET_UI_ROW_FIELD0, focused, "HOST: ",
+                             net_ui_field_host, net_ui_caret_visible);
         }
+    } else if (idx == 3u) {
+        net_ui_field_row(NET_UI_ROW_FIELD1, focused, "PORT: ",
+                         net_ui_transport == NETCHESSZX_TRANSPORT_MQTT
+                             ? net_ui_field_port : net_ui_field_dport, net_ui_caret_visible);
+    } else if (idx == 4u) {
+        if (net_ui_transport == NETCHESSZX_TRANSPORT_MQTT) {
+            net_ui_field_row(NET_UI_ROW_FIELD2, focused, "ROOM: ",
+                             net_ui_field_room, net_ui_caret_visible);
+        }
+    } else if (idx == NET_UI_FOCUS_COLOR) {
+        if (net_ui_role == NETCHESSZX_SESSION_ROLE_HOST) {
+            net_ui_field_row(NET_UI_ROW_COLOR, focused, "COLOR: ",
+                             net_ui_color ? "< BLACK >" : "< WHITE >", 0u);
+        } else {
+            net_ui_row(NET_UI_ROW_COLOR, NET_UI_ATTR_DIM, "COLOR: ASSIGNED BY HOST");
+        }
+    } else if (idx == NET_UI_FOCUS_PIECES) {
+        net_ui_field_row(NET_UI_ROW_PIECES, focused, "PIECES: ",
+                         net_ui_piece_names[net_ui_pieces], 0u);
+    } else if (idx == NET_UI_FOCUS_HINTS) {
+        net_ui_field_row(NET_UI_ROW_HINTS, focused, "MOVE HINTS: ",
+                         net_ui_hints ? "< ON >" : "< OFF >", 0u);
     } else {
-        if (idx == 2u) {
-            net_ui_field_row(NET_UI_ROW_FIELD0, focused, net_ui_broker_label, net_ui_field_broker, net_ui_caret_visible);
-        } else if (idx == 3u) {
-            net_ui_field_row(NET_UI_ROW_FIELD1, focused, "PORT: ", net_ui_field_port, net_ui_caret_visible);
-        } else if (idx == 4u) {
-            net_ui_field_row(NET_UI_ROW_FIELD2, focused, "ROOM: ", net_ui_field_room, net_ui_caret_visible);
-        }
+        net_ui_row(NET_UI_ROW_CONNECT,
+                   focused ? SPRINTER_UI_ATTR_FOCUS : NET_UI_ATTR_BRIGHT, "Connect");
     }
 }
 
@@ -506,41 +537,26 @@ static void net_ui_update_caret(uint8_t visible)
     }
 }
 
-/* Full repaint: title, the two switcher rows, the field rows (DIRECT's own
-   HOST/PORT are editable exactly like MQTT's BROKER/PORT/ROOM, S9 --
-   net_ui_paint_focus_row is the single source of truth for both), and the
-   backend line. */
 static void net_ui_frame(void)
 {
+    uint8_t idx;
+
     spectrum_render_fileui_frame();
     net_ui_row(NET_UI_ROW_TITLE, NET_UI_ATTR_BRIGHT, "NETWORK SETUP");
+    net_ui_row(NET_UI_ROW_GAME, SPRINTER_UI_ATTR_SECTION, "GAME SETUP");
     net_ui_seed_fields();
-    net_ui_paint_focus_row(0u, net_ui_focus == 0u);
-    net_ui_paint_focus_row(1u, net_ui_focus == 1u);
-    net_ui_paint_focus_row(2u, net_ui_focus == 2u);
-    net_ui_paint_focus_row(3u, net_ui_focus == 3u);
-
-    if (net_ui_transport == NETCHESSZX_TRANSPORT_MQTT) {
-        net_ui_paint_focus_row(4u, net_ui_focus == 4u);
-        /* Same backend line DIRECT shows -- the DLL name is set by ng_up(),
-           which the MQTT connect flow also calls (net_mqtt_ui_sprinter.c's
-           net_mqtt_connect_start_ovl). Leaving this blank was the source of
-           a 2026-08-14 MAME finding: "unclear whether the backend is loaded
-           and which one" after a failed connect attempt. */
-        net_ui_row(NET_UI_ROW_BACKEND, NET_UI_ATTR_DIM, net_ui_backend_name());
-    } else {
-        /* No fifth row under DIRECT -- blank it out so a ROOM value left
-           over from a prior MQTT visit does not linger on screen. */
-        net_ui_row(NET_UI_ROW_FIELD2, NET_UI_ATTR_DIM, "");
-        net_ui_row(NET_UI_ROW_BACKEND, NET_UI_ATTR_DIM, net_ui_backend_name());
+    for (idx = 0u; idx <= NET_UI_FOCUS_HINTS; ++idx) {
+        net_ui_paint_focus_row(idx, net_ui_focus == idx);
     }
+    net_ui_row(NET_UI_ROW_BACKEND, NET_UI_ATTR_DIM, net_ui_backend_name());
 }
 
 static void net_ui_editor_frame(void)
 {
     net_ui_frame();
+    net_ui_paint_focus_row(NET_UI_FOCUS_CONNECT, net_ui_focus == NET_UI_FOCUS_CONNECT);
     net_ui_row(NET_UI_ROW_FOOTER, NET_UI_ATTR_DIM,
-              "UP/DN SELECT  L/R CHANGE  ENTER CONNECT  ESC CANCEL");
+              "UP/DN SELECT  L/R CHANGE  ENTER ACTIVATE  ESC CANCEL");
 }
 
 /* Paint, then let one frame actually reach the screen. Every painter here
@@ -955,9 +971,7 @@ static unsigned char net_ui_try_connect(void)
         direct_host.color = net_ui_color;
     }
 
-    netchesszx_session_configure(role,
-                                 net_ui_transport,
-                                 net_ui_transport == NETCHESSZX_TRANSPORT_DIRECT ? net_ui_color : NETCHESSZX_COLOR_WHITE);
+    netchesszx_session_configure(role, net_ui_transport, net_ui_color);
     if (role == NETCHESSZX_SESSION_ROLE_JOIN) {
         netchesszx_host_color_ready = 0u;
     }
@@ -1027,9 +1041,9 @@ unsigned char net_join_ui_ovl(void)
             key_code = 0u;
             return 0u;
         }
-        if (key_code == NET_UI_KEY_ENTER) {
+        if (key_code == NET_UI_KEY_ENTER || key_code == ' ') {
             key_code = 0u;
-            net_ui_update_caret(0u);
+            if (net_ui_focus != NET_UI_FOCUS_CONNECT) continue;
             if (net_ui_try_connect()) {
                 return 1u;
             }
@@ -1037,22 +1051,12 @@ unsigned char net_join_ui_ovl(void)
             net_ui_editor_frame();
             continue;
         }
-        if (key_code == NET_UI_KEY_UP) {
+        if (key_code == NET_UI_KEY_UP || key_code == NET_UI_KEY_DOWN) {
             uint8_t old_focus = net_ui_focus;
+            signed char dir = key_code == NET_UI_KEY_UP ? -1 : 1;
 
-            net_ui_focus = net_ui_focus == 0u ? net_ui_max_focus() : (uint8_t)(net_ui_focus - 1u);
-            net_ui_focus_normalize(-1);
-            key_code = 0u;
-            net_ui_paint_focus_row(old_focus, 0u);
-            net_ui_show_caret();
-            net_ui_paint_focus_row(net_ui_focus, 1u);
-            continue;
-        }
-        if (key_code == NET_UI_KEY_DOWN) {
-            uint8_t old_focus = net_ui_focus;
-
-            net_ui_focus = net_ui_focus == net_ui_max_focus() ? 0u : (uint8_t)(net_ui_focus + 1u);
-            net_ui_focus_normalize(1);
+            net_ui_step_focus(dir);
+            net_ui_focus_normalize(dir);
             key_code = 0u;
             net_ui_paint_focus_row(old_focus, 0u);
             net_ui_show_caret();
@@ -1067,27 +1071,31 @@ unsigned char net_join_ui_ovl(void)
                 net_ui_transport = net_ui_transport == NETCHESSZX_TRANSPORT_MQTT
                     ? NETCHESSZX_TRANSPORT_DIRECT
                     : NETCHESSZX_TRANSPORT_MQTT;
-                if (net_ui_focus > net_ui_max_focus()) {
-                    net_ui_focus = net_ui_max_focus();
-                }
-                net_ui_focus_normalize(1);
                 key_code = 0u;
                 net_ui_editor_frame();
             } else if (net_ui_focus == 1u) {
-                /* HOST changes the DIRECT address row into a colour switch. */
+                /* HOST owns the color and needs no Direct address field. */
                 net_ui_role = net_ui_role == NETCHESSZX_SESSION_ROLE_HOST
                     ? NETCHESSZX_SESSION_ROLE_JOIN
                     : NETCHESSZX_SESSION_ROLE_HOST;
                 key_code = 0u;
                 net_ui_editor_frame();
-            } else if (net_ui_transport == NETCHESSZX_TRANSPORT_DIRECT &&
-                       net_ui_role == NETCHESSZX_SESSION_ROLE_HOST && net_ui_focus == 2u) {
-                net_ui_color ^= 1u;
-                key_code = 0u;
-                net_ui_paint_focus_row(2u, 1u);
-            } else {
-                key_code = 0u;
+            } else if (net_ui_focus >= NET_UI_FOCUS_COLOR &&
+                       net_ui_focus <= NET_UI_FOCUS_HINTS) {
+                if (net_ui_focus == NET_UI_FOCUS_COLOR) {
+                    net_ui_color ^= 1u;
+                } else if (net_ui_focus == NET_UI_FOCUS_PIECES) {
+                    uint8_t step = key_code == NET_UI_KEY_LEFT ? NETCHESSZX_PIECE_SET_COUNT - 1u : 1u;
+                    net_ui_pieces += step;
+                    if (net_ui_pieces >= NETCHESSZX_PIECE_SET_COUNT) {
+                        net_ui_pieces -= NETCHESSZX_PIECE_SET_COUNT;
+                    }
+                } else {
+                    net_ui_hints ^= 1u;
+                }
+                net_ui_paint_focus_row(net_ui_focus, 1u);
             }
+            key_code = 0u;
             continue;
         }
 
@@ -1111,26 +1119,23 @@ unsigned char net_join_ui_ovl(void)
 
 /* NETWORK application entry. Renderer arguments are staged in WIN2 because
  * each painter maps the cold page over this NET page. */
-extern void saveload_full_redraw(void);
-unsigned char net_network_ovl(void)
+unsigned char net_network_ovl(uint8_t *ctx) __z88dk_fastcall
 {
     unsigned char joined;
     char *text = spectrum_link_payload_scratch();
+    net_ui_pieces = ctx[SPRINTER_NET_CTX_PIECES];
+    net_ui_hints = ctx[SPRINTER_NET_CTX_HINTS];
     spectrum_gui_clear_cursor_coords();
     joined = net_join_ui_ovl();
     spectrum_gui_restore_board_area();
-    saveload_full_redraw();
-    if (!joined) {
-        strcpy(text, "Not connected");
-        spectrum_gui_notify(text, 1u);
-        return 0u;
-    }
-    net_prepare_ovl();
+    if (!joined) return 0u;
     spectrum_gui_set_connected(netchesszx_transport_is_mqtt() ? 1u : 2u);
     strcpy(text, "WAITING");
     spectrum_gui_set_status(text);
     strcpy(text, "Waiting for opponent");
     spectrum_gui_notify_persistent(text);
+    ctx[SPRINTER_NET_CTX_PIECES] = net_ui_pieces;
+    ctx[SPRINTER_NET_CTX_HINTS] = net_ui_hints;
     return 1u;
 }
 

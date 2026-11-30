@@ -6,8 +6,8 @@ EXTERN gfx_fill_rect, text_print, back_base
 EXTERN HDR_ADDR, HDR_ASSET_PAGES_OFFSET, HDR_ASSET_PAGE0_OFFSET
 EXTERN palette_rgb, palette_apply_from
 EXTERN MENU_Y, PANEL_X
-    defb 4
-    defw menu_render, pieces_init, theme_apply, pieces_next
+    defb 5
+    defw menu_render, pieces_init, theme_apply, pieces_next, pieces_chosen
 menu_render:
     ld a,(hl)
     jp render_menu_tabs
@@ -17,6 +17,9 @@ pieces_init:
 pieces_next:
     ld a,(LOWRAM_PIECE_STATE_ADDR)
     inc a
+    jr pieces_select
+pieces_chosen:
+    ld a,(hl)
 pieces_select:
 @mod:
     cp PIECE_LOCATION_COUNT

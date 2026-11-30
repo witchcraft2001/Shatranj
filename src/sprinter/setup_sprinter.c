@@ -31,7 +31,7 @@ static char stage[160];
 #define stage ((char *)NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR)
 #endif
 static sprinter_settings active, draft;
-static uint8_t focus, last_frame, held, repeat, armed;
+static uint8_t focus, last_frame, held, repeat, armed, startup;
 static char path[84];
 static const char *labels[] = {"Keyboard", "Sega / Kempston port", "Sega / LPT", "ISA SprinterJoy"};
 static void row(uint8_t n, const char *text, uint8_t selected) {
@@ -41,7 +41,7 @@ static void row(uint8_t n, const char *text, uint8_t selected) {
 }
 static void paint(void) {
     spectrum_render_fileui_frame();
-    row(0, "SETUP", 0);
+    row(0, startup ? "SELECT CONTROLLER" : "SETUP", 0);
     row(2, "Controller", 0);
     strcpy(stage+64, "< "); strcat(stage+64, labels[draft.controller]); strcat(stage+64, " >");
     row(3, stage+64, focus == 0);
@@ -78,6 +78,31 @@ void setup_init(void) {
     spectrum_gui_notify(stage, 1);
 }
 void setup_open(void) { draft = active; focus = 0; paint(); }
+#ifndef SPRINTER_HOST_TEST
+extern void frame_wait(void);
+extern void key_poll(void);
+extern uint8_t key_code;
+
+void setup_startup(void)
+{
+    uint8_t key;
+
+    startup = 1u;
+    key_code = 0u;
+    setup_open();
+    for (;;) {
+        frame_wait();
+        key_poll();
+        key = key_code;
+        key_code = 0u;
+        if (!key) key = input_poll();
+        if (key == SPRINTER_PAD_CANCEL) key = 0x8au;
+        if (key && setup_key(key)) break;
+    }
+    startup = 0u;
+}
+#endif
+
 uint8_t setup_key(uint8_t key) __z88dk_fastcall {
     uint8_t failed;
     uint16_t count;
@@ -91,6 +116,7 @@ uint8_t setup_key(uint8_t key) __z88dk_fastcall {
         else if (focus == 2) draft.port ^= 1;
     } else if (key == 13 || key == 32) {
         if (focus == 5) return 1;
+        if (startup && focus < 3u) { apply(); return 1; }
         if (focus == 3) {
             settings_format(stage, &draft); count = strlen(stage);
             esx_fcreate(path);

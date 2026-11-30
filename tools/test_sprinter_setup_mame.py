@@ -14,7 +14,7 @@ source = (root / 'tools/test_sprinter_piece_mame.py').read_text()
 prefix = source.split("    lua = '''", 1)[1].split("'''", 1)[0]
 prefix = ast.literal_eval("'''" + prefix + "'''")
 prefix = prefix.replace('pieces40_review', 'setup_review')
-# This prefix opens the actual shipped EXE, then waits for its boot paint.
+# This prefix opens the actual shipped EXE, then waits for controller setup.
 lua = prefix + '''
 local io=cpu.spaces["io"]
 local function controller()
@@ -27,6 +27,7 @@ end
 print(string.format("BOOT PC=%04x HDR=%02x%02x%02x%02x assets=%d",cpu.state["PC"].value,mem:read_u8(0x4000),mem:read_u8(0x4001),mem:read_u8(0x4002),mem:read_u8(0x4003),mem:read_u8(0x4007)))
 assert(mem:read_u8(0x4007)==27,"wrong EXE asset count")
 assert(controller()==0,"fresh image must default to Keyboard")
+press("Enter"); frames(25); press("Esc"); frames(100)
 menu(6)
 screen:snapshot("01-setup-keyboard.png")
 press("Left"); frames(30)
@@ -46,6 +47,7 @@ screen:snapshot("04-saved-board.png")
 press("Esc"); press("Y"); frames(1600)
 line("b:\\\\shatranj.exe"); frames(3500)
 assert(controller()==3,"saved controller did not survive restart")
+press("Enter"); frames(25); press("Esc"); frames(100)
 press("Tab"); for _=1,6 do press("P") end; press("Enter"); frames(80)
 screen:snapshot("05-restored-setup.png")
 print("SETUP ACCEPTANCE PASS: Cancel, Apply, Save, ISA fields, restart")

@@ -1863,11 +1863,11 @@ _spectrum_render_menu_timer_char:
 ; documented rather than silently invented.
 TURN_LABEL_X EQU PANEL_X
 TURN_LABEL_Y EQU MENU_Y+2
-TURN_LABEL_W_BYTES EQU 24        ; 6 chars * 8px / 2
+TURN_LABEL_W_BYTES EQU 48         ; room for "Opponent turn"
 
 ; L=mode (__z88dk_fastcall, single byte). 0=WHITE,1=BLACK,2=WHITE+check,
-; 3=BLACK+check,4=CLEAR (src/spectrum/ui/gui.h's SPECTRUM_GUI_TURN_*
-; values). Erases the label cell, then draws the matching fixed string
+; 3=BLACK+check,4=CLEAR,5=Your turn,6=Opponent turn.
+; Erases the label cell, then draws the matching fixed string
 ; (blank for CLEAR/unrecognised).
 ;
 ; F1 (2026-08-12, S5-finish plan D11): single-pass (back_base only) --
@@ -1888,21 +1888,19 @@ _spectrum_render_turn_label:
     call gfx_fill_rect
 
     ld a,(@mode)
-    ld hl,@white_msg
-    or a
-    jr z,@have_msg
-    dec a
-    ld hl,@black_msg
-    jr z,@have_msg
-    dec a
-    ld hl,@white_chk_msg
-    jr z,@have_msg
-    dec a
-    ld hl,@black_chk_msg
-    jr z,@have_msg
-    ret                         ; CLEAR (4) or unrecognised -- erase only
-@have_msg:
-    ex de,hl
+    cp 7
+    ret nc
+    add a,a
+    ld e,a
+    ld d,0
+    ld hl,@messages
+    add hl,de
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
+    ld a,d
+    or e
+    ret z                       ; CLEAR -- erase only
     ld ix,TURN_LABEL_X
     ld c,TURN_LABEL_Y
     ld a,STATUS_COLOR
@@ -1910,10 +1908,14 @@ _spectrum_render_turn_label:
     jp text_print
 @dest_base: dw 0
 @mode: defb 0
+@messages:
+    defw @white_msg,@black_msg,@white_chk_msg,@black_chk_msg,0,@your_msg,@opponent_msg
 @white_msg: defb "WHITE",0
 @black_msg: defb "BLACK",0
 @white_chk_msg: defb "WHITE!",0
 @black_chk_msg: defb "BLACK!",0
+@your_msg: defb "Your turn",0
+@opponent_msg: defb "Opponent turn",0
 
 ; --- status bar (S5-finish step 1) ------------------------------------------
 ;
@@ -2126,7 +2128,7 @@ MOVE_SLOT_SIZE EQU 32               ; layout.h NETCHESSZX_MOVE_SLOT_SIZE
 MOVE_BLACK_OFFSET EQU 18            ; layout.h NETCHESSZX_MOVE_BLACK_OFFSET
 MOVE_ROW_H EQU 12                   ; same 12px rhythm as every other row band
 MOVE_WHITE_X EQU PANEL_X+8          ; matches PANEL_HEADER_WHITE_X below
-MOVE_BLACK_X EQU PANEL_X+120        ; matches PANEL_HEADER_BLACK_X below
+MOVE_BLACK_X EQU PANEL_HEADER_BLACK_X
 MOVE_ERASE_X_BYTE EQU PANEL_X/2
 MOVE_ERASE_W_BYTES EQU 116          ; PANEL_W(232)/2 -- the whole row width,
                                      ; one erase covers both columns
@@ -2389,7 +2391,7 @@ _spectrum_render_chat_scroll:
 ; is a plain rule with no "Chat" label, a Sprinter-specific simplification
 ; forced by the pixel budget, not a ported ZX behaviour.
 PANEL_HEADER_WHITE_X EQU PANEL_X+8
-PANEL_HEADER_BLACK_X EQU PANEL_X+120
+PANEL_HEADER_BLACK_X EQU PANEL_X+104
 PANEL_HEADER_TEXT_Y EQU PANEL_HEADER_Y+2
 PANEL_HEADER_RULE_Y EQU PANEL_HEADER_Y+11
 PANEL_DIVIDER_RULE_Y EQU PANEL_DIVIDER_Y+3
@@ -2397,7 +2399,8 @@ PANEL_RULE_X_BYTE EQU PANEL_X/2
 PANEL_RULE_W_BYTES EQU 108        ; ~216px, inside the panel's 232px width
 PANEL_RULE_COLOR EQU 13           ; hud_muted
 
-; No arguments. Paints the move-list column headers and the two panel
+; No arguments. Paints the move-list headers with chat-style side bars
+; and the two panel
 ; dividers (header/moves and moves/chat) -- the chat panel's own content
 ; is INPUT_EDIT's (SPECTRUM_OVL_INPUT_EDIT=9u, src/sprinter/chat_
 ; sprinter.c): a boot-time RESET_CHAT/RENDER_CHAT paints the (empty)
@@ -2410,6 +2413,13 @@ _spectrum_info_show_game:
     jp @paint
 @paint:
     ld (@dest_base),hl
+    ld b,PANEL_X/2
+    ld a,CHAT_COLOR_WHITE
+    call @side_bar
+    ld b,(PANEL_HEADER_BLACK_X-8)/2
+    ld a,CHAT_COLOR_BLACK
+    call @side_bar
+
     ld de,@white_msg
     ld ix,PANEL_HEADER_WHITE_X
     ld c,PANEL_HEADER_TEXT_Y
@@ -2437,6 +2447,12 @@ _spectrum_info_show_game:
     ld d,PANEL_RULE_W_BYTES
     ld e,1
     ld a,PANEL_RULE_COLOR
+    ld hl,(@dest_base)
+    jp gfx_fill_rect
+@side_bar:
+    ld c,PANEL_HEADER_TEXT_Y
+    ld d,CHAT_MARKER_W_BYTES
+    ld e,CHAT_ROW_H
     ld hl,(@dest_base)
     jp gfx_fill_rect
 @dest_base: dw 0

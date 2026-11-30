@@ -106,6 +106,8 @@ local co=coroutine.create(function()
  line("b:\\\\shatranj.exe"); frames(3500)
  screen:snapshot("00-start.png")
 '''
+    if phase == 'final':
+        lua += 'press("Enter"); frames(25); press("Esc"); frames(100)\n'
     lua += f'local probe_base={probe_base}\nlocal saved={{}}\nfor i=0,767 do saved[i]=mem:read_u8(probe_base+i) end\n'
     lua += 'local code={' + ','.join(map(str, code)) + '}\n'
     for i, pos in enumerate(patches):

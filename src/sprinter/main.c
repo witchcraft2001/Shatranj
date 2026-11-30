@@ -1125,6 +1125,8 @@ void main(void) {
        video modes under black, then present and fade in the game. IM2 must
        already be installed for the ordinary game fade/frame synchronization. */
     HDR_BOOT_FINISH();
+    setup_startup();
+    handle_menu_action(SPECTRUM_GUI_KEY_MENU_DISCC);
 
     /* First slice of real input handling (S5 substep 3): key_poll()
        (im2_s1.asm) does a non-blocking DSS keyboard poll every frame,

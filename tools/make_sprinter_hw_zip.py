@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Package the Sprinter real-hardware test kit: EXE + three uNet DLLs.
+"""Package the Sprinter executable, uNet DLLs and player guides.
 
 Real Sprinter hardware does not consume the FAT12 smoke image the way MAME
 mounts it, so hardware testing gets the same bytes in a different container:
-the four files flat in one archive, to be unpacked into a single directory
+the files flat in one archive, to be unpacked into a single directory
 (l_load resolves the DLL next to the EXE through DSS APPINFO, not PATH and
 not the current directory).
 
@@ -23,6 +23,7 @@ import zipfile
 
 # Same instant as the smoke image's staged files, for the same reason.
 ZIP_TIMESTAMP = (2025, 1, 1, 0, 0, 0)
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 def fail(message: str) -> None:
@@ -37,35 +38,38 @@ def main() -> int:
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
 
-    members = [args.exe, *args.dll]
-    for src in members:
+    members = []
+    for src in [args.exe, *args.dll]:
         if not src.is_file():
             fail(f"missing input: {src}")
-    expected_names = [src.name.upper() for src in members]
-    if len(set(expected_names)) != len(members):
+        members.append((src.name.upper(), src.read_bytes()))
+    for name, encoding in (("readme.txt", "ascii"), ("readmeru.txt", "cp866")):
+        text = (PROJECT_ROOT / name).read_text(encoding="utf-8")
+        members.append((name, text.replace("\n", "\r\n").encode(encoding)))
+    names = [name for name, _ in members]
+    if len({name.upper() for name in names}) != len(names):
         fail("duplicate input filenames")
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     if args.output.exists():
         args.output.unlink()
     with zipfile.ZipFile(args.output, "w", zipfile.ZIP_DEFLATED) as archive:
-        for src in members:
-            info = zipfile.ZipInfo(src.name.upper(), date_time=ZIP_TIMESTAMP)
+        for name, data in members:
+            info = zipfile.ZipInfo(name, date_time=ZIP_TIMESTAMP)
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o644 << 16
-            archive.writestr(info, src.read_bytes())
+            archive.writestr(info, data)
 
     with zipfile.ZipFile(args.output) as archive:
-        if archive.namelist() != expected_names:
+        if archive.namelist() != names:
             fail("ZIP member list differs from the inputs")
-        for src in members:
-            if archive.read(src.name.upper()) != src.read_bytes():
-                fail(f"{src.name} inside ZIP differs from {src}")
+        for name, data in members:
+            if archive.read(name) != data:
+                fail(f"{name} inside ZIP differs from its input")
 
-    print(f"[OK] {args.output}: {', '.join(m.name.upper() for m in members)}")
-    for src in members:
-        digest = hashlib.sha256(src.read_bytes()).hexdigest()
-        print(f"[OK] {src.name.upper()} sha256 {digest}")
+    print(f"[OK] {args.output}: {', '.join(names)}")
+    for name, data in members:
+        print(f"[OK] {name} sha256 {hashlib.sha256(data).hexdigest()}")
     return 0
 
 

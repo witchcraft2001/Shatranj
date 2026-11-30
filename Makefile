@@ -2250,7 +2250,7 @@ run: sprinter-smoke-image tools/run_sprinter_mame.sh tools/sprinter_mame_interac
 	MAME="$(MAME)" MAME_DIR="$(MAME_DIR)" DSS_IMAGE="$(DSS_IMAGE)" \
 		bash tools/run_sprinter_mame.sh "$(SPRINTER_SMOKE_IMG)" $(MAME_EXTRA)
 
-sprinter-hw-zip: exe tools/make_sprinter_hw_zip.py
+sprinter-hw-zip: exe tools/make_sprinter_hw_zip.py readme.txt readmeru.txt
 	$(PYTHON) tools/make_sprinter_hw_zip.py --exe $(SPRINTER_EXE) \
 		$(foreach dll,$(SPRINTER_DLLS),--dll $(dll)) \
 		--output $(SPRINTER_HW_ZIP)

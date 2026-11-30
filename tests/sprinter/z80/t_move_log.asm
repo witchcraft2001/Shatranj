@@ -62,6 +62,7 @@
 ; src/spectrum/ui/layout.h's move-log geometry.
 MOVE_SLOT_SIZE    EQU 32
 MOVE_BLACK_OFFSET EQU 18
+MOVE_CLOCK_SIZE   EQU 6
 
 ; The 5th row (0-based 4) -- where nine half-moves put the ninth.
 ROW4 EQU LOWRAM_MOVE_LOG_ADDR + 4*MOVE_SLOT_SIZE
@@ -80,6 +81,10 @@ start:
         ld      (plat_cold_win3_page),a
 
         call    res_spectrum_gui_reset_move_log
+        ld      hl,clock_text
+        ld      de,LOWRAM_CLOCK_SAVE_ADDR
+        ld      bc,6
+        ldir
 
         ; --- 1. Nine half-moves: the ninth is white's and claims the white
         ; half of row 4. Establishes the state every assertion below reads.
@@ -91,7 +96,7 @@ start:
         sbc     hl,de
         ld      a,1
         call    t_expect_z
-        ld      a,(ROW4)
+        ld      a,(ROW4+MOVE_CLOCK_SIZE)
         cp      'i'                     ; 9th move text is "i9"
         ld      a,2
         call    t_expect_z
@@ -99,7 +104,7 @@ start:
         ; --- 2. A tenth: black's, into the same row's black half.
         ld      b,1
         call    add_moves
-        ld      a,(ROW4+MOVE_BLACK_OFFSET)
+        ld      a,(ROW4+MOVE_BLACK_OFFSET+MOVE_CLOCK_SIZE)
         cp      'j'
         ld      a,3
         call    t_expect_z
@@ -135,7 +140,7 @@ start:
         ; --- 4. ...and it must have cleared the BLACK half only. The
         ; shipped version read the wrong parity and wiped the whole row,
         ; taking white's ninth move off the panel with it.
-        ld      a,(ROW4)
+        ld      a,(ROW4+MOVE_CLOCK_SIZE)
         cp      'i'
         ld      a,5
         call    t_expect_z
@@ -155,7 +160,7 @@ start:
         sbc     hl,de
         ld      a,7
         call    t_expect_z
-        ld      a,(ROW4)
+        ld      a,(ROW4+MOVE_CLOCK_SIZE)
         cp      'i'
         ld      a,8
         call    t_expect_z
@@ -208,8 +213,48 @@ start:
         ld      a,13
         call    t_expect_nz
 
+        ld      hl,ROW4
+        ld      de,clock_text
+        call    compare_clock
+        ld      a,14
+        call    t_expect_z
+
+        ; Start a restored game with Black and no clock sample yet.
+        call    res_spectrum_gui_reset_move_log
+        xor     a
+        ld      (LOWRAM_CLOCK_SAVE_ADDR),a
+        ld      hl,1
+        push    hl
+        call    res_spectrum_gui_log_ply_set
+        pop     de
+        ld      b,1
+        call    add_moves
+        ld      a,(LOWRAM_MOVE_LOG_ADDR)
+        or      a
+        ld      a,15
+        call    t_expect_z
+        ld      hl,LOWRAM_MOVE_LOG_ADDR+MOVE_BLACK_OFFSET
+        ld      de,missing_clock
+        call    compare_clock
+        ld      a,16
+        call    t_expect_z
+        ld      a,(LOWRAM_MOVE_LOG_ADDR+MOVE_BLACK_OFFSET+MOVE_CLOCK_SIZE)
+        cp      'm'
+        ld      a,17
+        call    t_expect_z
+
         call    t_end
         halt
+
+compare_clock:
+        ld      b,MOVE_CLOCK_SIZE
+.byte:  ld      a,(de)
+        cp      (hl)
+        ret     nz
+        inc     de
+        inc     hl
+        djnz    .byte
+        ret
 
 ; Appends B moves, taking the next text from move_ptr: "a1", "b2", ... The
 ; first character is unique per call so an assertion can name which move it
@@ -238,6 +283,8 @@ add_moves:
 
 move_ptr:  dw move_texts
 empty_ply: db 0
+clock_text: db "20:28 "
+missing_clock: db "--:-- "
 ; Three bytes each (two characters and a terminator), so add_moves can step
 ; through them with a fixed stride.
 move_texts:

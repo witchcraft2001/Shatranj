@@ -37,4 +37,9 @@ typedef char direct_host_state_fits_lowram[
 /* Dispatch result: defer cleanup to the application after NET has returned.
  * The overlay dispatcher has one saved WIN3 page and cannot nest. */
 #define SPRINTER_NET_FAILED 2u
+
+/* NETWORK's in/out context. The caller applies the returned local choices
+ * after the NET page has returned to avoid nested overlay dispatch. */
+#define SPRINTER_NET_CTX_PIECES 0u
+#define SPRINTER_NET_CTX_HINTS 1u
 #endif

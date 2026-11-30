@@ -310,6 +310,7 @@ FILEUI_COLOR_FOCUS EQU $10         ; bg=1, fg=0 -- same as the menu tabs
 FILEUI_COLOR_NORMAL EQU $01        ; bg=0, fg=1 -- header/saved-game rows
 FILEUI_MUTED_INK EQU 13             ; hud_muted, used for dim text and the rule
 FILEUI_ATTR_FOCUS EQU $15          ; SPRINTER_UI_ATTR_FOCUS in ui_sprinter.h
+FILEUI_ATTR_SECTION EQU $16        ; SPRINTER_UI_ATTR_SECTION in ui_sprinter.h
 FILEUI_ATTR_SAVED EQU $05          ; FILEUI_ATTR_SAVED in fileui_ovl.c
 
 FILEUI_BORDER_COLOR EQU 1
@@ -329,6 +330,7 @@ FILEUI_CONTENT_W_BYTES EQU FILEUI_FRAME_W_BYTES-2
 FILEUI_ROW_FILL_H EQU 10
 FILEUI_CONTENT_Y_BASE EQU BOARD_Y+2
 FILEUI_HEADER_RULE_Y EQU FILEUI_CONTENT_Y_BASE+FILEUI_HEADER_Y_PAD+8+3
+FILEUI_SECTION_RULE_OFFSET EQU 9   ; between the row fill and the next item
 
 ; void spectrum_render_fileui_frame(void). Paints the panel background,
 ; 2px border and header rule. FILEUI skips it on list-only refresh.
@@ -378,12 +380,16 @@ _spectrum_render_fileui_frame:
     ld hl,(@dest_base)
     call gfx_fill_rect
 
+    ld c,FILEUI_HEADER_RULE_Y
+    ld hl,(@dest_base)
+
+; C = rule Y, HL = buffer base. Used by the frame and section headings.
+@rule:
+    defc fileui_draw_rule = @rule
     ld a,FILEUI_MUTED_INK
     ld b,FILEUI_HEADER_TEXT_X/2
-    ld c,FILEUI_HEADER_RULE_Y
     ld d,FILEUI_FRAME_W_BYTES-FILEUI_HEADER_X_PAD
     ld e,1
-    ld hl,(@dest_base)
     jp gfx_fill_rect
 @dest_base: dw 0
 
@@ -453,6 +459,15 @@ _spectrum_render_ikkle_at:
     ld (@x),a
 
     ld a,(@attr)
+    cp FILEUI_ATTR_SECTION
+    jr nz,@item
+    ld a,(@y)
+    add a,FILEUI_SECTION_RULE_OFFSET
+    ld c,a
+    ld hl,(@dest_base)
+    call fileui_draw_rule
+    jr @normal
+@item:
     cp FILEUI_ATTR_FOCUS
     ld a,FILEUI_COLOR_FOCUS
     jr z,@color_done

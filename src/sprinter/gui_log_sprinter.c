@@ -48,6 +48,7 @@
 #include <string.h>
 
 #define move_lines ((char *)NETCHESSZX_LOWRAM_MOVE_LOG_ADDR)
+#define MOVE_CLOCK_SIZE 6u      /* "HH:MM " */
 #define MOVE_TEXT_MAX 7u        /* same field width ZX's own gui_log_ovl.c
                                     copies a move into (gui_log_copy_move) */
 
@@ -77,6 +78,8 @@ void spectrum_gui_reset_move_log(void)
 
 void spectrum_gui_add_move(const char *ply, const char *move)
 {
+    const char *clock = (const char *)NETCHESSZX_LOWRAM_CLOCK_SAVE_ADDR;
+    uint8_t is_black;
     char *row_base;
     char *out;
     uint8_t i;
@@ -87,12 +90,10 @@ void spectrum_gui_add_move(const char *ply, const char *move)
        plain counter already knows white/black from its own parity. */
     (void)ply;
     ++gui_log_ply;
+    is_black = (gui_log_ply & 1u) == 0u;
 
-    if ((gui_log_ply & 1u) == 0u) {
-        /* black half-move: same row the white half-move just claimed */
-        row_base = move_row_at((uint8_t)(gui_log_row - 1u));
-        out = row_base + NETCHESSZX_MOVE_BLACK_OFFSET;
-    } else {
+    /* A restored position may start with Black and an empty log. */
+    if (!is_black || gui_log_row == 0u) {
         if (gui_log_row >= NETCHESSZX_MOVE_ROWS) {
             memmove(move_lines, move_lines + NETCHESSZX_MOVE_SLOT_SIZE,
                     (uint16_t)(NETCHESSZX_MOVE_ROWS - 1u) * NETCHESSZX_MOVE_SLOT_SIZE);
@@ -101,11 +102,14 @@ void spectrum_gui_add_move(const char *ply, const char *move)
             --gui_log_row;
             spectrum_render_moves(move_lines);
         }
-        row_base = move_row_at(gui_log_row);
         ++gui_log_row;
-        out = row_base;
     }
+    row_base = move_row_at((uint8_t)(gui_log_row - 1u));
+    out = row_base + (is_black ? NETCHESSZX_MOVE_BLACK_OFFSET : 0u);
 
+    if (clock[0] == '\0') clock = "--:-- ";
+    memcpy(out, clock, MOVE_CLOCK_SIZE);
+    out += MOVE_CLOCK_SIZE;
     for (i = 0u; move[i] != '\0' && i < MOVE_TEXT_MAX; ++i) {
         out[i] = move[i];
     }
@@ -170,6 +174,7 @@ void spectrum_gui_remove_last_move(uint16_t ply)
         char *row_base = move_row_at((uint8_t)(gui_log_row - 1u));
 
         row_base[NETCHESSZX_MOVE_BLACK_OFFSET] = '\0';
+        if (row_base[0] == '\0') --gui_log_row;
         spectrum_render_move_at(row_base);
     } else {
         /* a white half-move: the row it claimed goes away */

@@ -62,6 +62,7 @@
 #include "spectrum/board/board.h"
 #include "spectrum/overlay/overlay_context.h"
 #include "sprinter/menu_sprinter.h"
+#include "sprinter/ui_sprinter.h"
 #include "common/chess/rules_compact.h"
 #include "spectrum/ui/gui.h"
 #include "spectrum/ui/info_panel.h"
@@ -442,9 +443,14 @@ unsigned char net_chat_blocked(void) {
    3/5/6) -- one shared call instead of the same three-line ternary each
    time. */
 void net_set_turn_label_from_side(void) {
-    spectrum_gui_set_turn_label(side_to_move == NETCHESSZX_RULE_WHITE
-                                     ? SPECTRUM_GUI_TURN_WHITE
-                                     : SPECTRUM_GUI_TURN_BLACK);
+    if (!net_active) {
+        spectrum_gui_set_turn_label(side_to_move);
+    } else if (!net_peer_known) {
+        spectrum_gui_set_turn_label(SPECTRUM_GUI_TURN_CLEAR);
+    } else {
+        spectrum_gui_set_turn_label(side_to_move == netchesszx_local_color
+            ? SPRINTER_TURN_YOURS : SPRINTER_TURN_OPPONENT);
+    }
 }
 
 static unsigned char piece_is_side_to_move(char piece) {
@@ -948,7 +954,7 @@ static void net_apply_reset(void) {
     render_cursor_marker();
     spectrum_gui_reset_move_log();
     spectrum_gui_game_timer_start();
-    spectrum_gui_set_turn_label(SPECTRUM_GUI_TURN_WHITE);
+    net_set_turn_label_from_side();
     spectrum_gui_notify_persistent("New game");
 }
 
@@ -2412,7 +2418,6 @@ static void menu_reset_game(void) {
    board area is repainted on the way back either way -- the same "close"
    fileui_close already does, for the same reason. */
 static void menu_network(void) {
-
     if (net_active) {
         direct_host.enabled = 0u;
         (void)spectrum_link_send_text(NETCHESS_PROTO_BYE);
@@ -2429,8 +2434,21 @@ static void menu_network(void) {
     }
 
     mqtt_seat_probed = 0u;
-    (void)net_dispatch(SPRINTER_NET_NETWORK);
-
+    spectrum_overlay_context[SPRINTER_NET_CTX_PIECES] =
+        *(const uint8_t *)SHATRANJ_SPRINTER_LOWRAM_PIECE_STATE_ADDR;
+    spectrum_overlay_context[SPRINTER_NET_CTX_HINTS] = netchesszx_movement_hints;
+    if (net_dispatch(SPRINTER_NET_NETWORK)) {
+        /* sccz80 requires explicit dereference for fixed-address reads. */
+        netchesszx_movement_hints =
+            *(spectrum_overlay_context + SPRINTER_NET_CTX_HINTS);
+        menu_palette_action(SPRINTER_MENU_SELECT_PIECES,
+            *(spectrum_overlay_context + SPRINTER_NET_CTX_PIECES));
+        saveload_full_redraw();
+        (void)net_dispatch(SPRINTER_NET_PREPARE);
+        net_set_turn_label_from_side();
+    } else {
+        saveload_full_redraw();
+    }
 }
 
 /* The status band's left cell and the panel's turn label are the two HUD

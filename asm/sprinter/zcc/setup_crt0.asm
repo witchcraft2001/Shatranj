@@ -24,8 +24,8 @@ ENDIF
     jp _input_poll
     jp _input_stop
     jp _saveload_notify_failed
-    EXTERN _exit_now
-    jp 0 ; reserved
+    EXTERN _exit_now, _setup_startup
+    jp _setup_startup
     jp _exit_now
 
 start:

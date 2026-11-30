@@ -87,6 +87,8 @@ lua = prefix + '''
       frames(1)
      end
      assert(mem:read_u8(GAME_FADE)==16,"game fade did not reach full brightness")
+     screen:snapshot("04-controller-setup.png")
+     press("Enter"); frames(25); press("Esc"); frames(100)
      screen:snapshot("04-game-ready.png")
      local function turn_seconds()
       local chars={}
