@@ -229,6 +229,7 @@ The repository Makefile is the supported entry point:
 ```sh
 make tap              # classic TAP + OVL + DAT
 make nex              # self-contained Spectrum Next NEX
+make zxnext           # build NEX and run the Next emulator for comparison
 make client-test      # Qt build and tests
 make client           # Qt release packaging
 make test             # shared and Spectrum host tests
@@ -241,6 +242,10 @@ together. `make nex` writes the self-contained Next image to
 ```sh
 PORT=5000 MQTT_HOST=broker.example MQTT_PORT=1883 MQTT_CODE=ABC123 make tap
 ```
+
+`make zxnext` launches the Next build in its own MAME profile. See
+[`docs/zxnext-emulator.md`](docs/zxnext-emulator.md) for emulator selection,
+first-run ROM preparation, screenshots, and comparison with Sprinter.
 
 For prerequisites, the Qt development loop, and platform-specific packaging,
 see [`client/README.md`](client/README.md). The complete validation and release

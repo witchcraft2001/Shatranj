@@ -323,6 +323,10 @@ NEXT_ABOUT_NXI := $(NEXT_NEX_BUILD_DIR)/about_screen_baked.nxi
 NEXT_ABOUT_PAL_OFFSET := 57344
 NEXT_ABOUT_PIXELS_OFFSET := 65536
 ZX_NEX := $(NEXT_NEX_RELEASE_DIR)/$(ZX_NAME).nex
+# Keep the Next emulator independent of the Sprinter MAME executable.
+ZXNEXT_MAME ?= $(if $(wildcard /Users/dmitry/dev/zx/sprinter/mame/mame),/Users/dmitry/dev/zx/sprinter/mame/mame,mame)
+ZXNEXT_ROMPATH ?= $(abspath $(BUILD_DIR)/zxnext/roms)
+ZXNEXT_EXTRA ?=
 
 ZX_CLIB := sdcc_iy
 ZX_ASMFLAGS := -DNETCHESSZX_SDCC_IY
@@ -589,6 +593,11 @@ tap-next:
 	$(MAKE) UART_BACKEND=next ZX_TARGET_CFLAGS='-DNETCHESSZX_NEXT' BUILD_DIR=$(BUILD_DIR)/next RELEASE_DIR=$(BUILD_DIR)/next/stage tap
 
 nex: $(ZX_NEX)
+
+.PHONY: zxnext
+zxnext: nex tools/run_zxnext.py tools/zxnext_boot.lua
+	ZXNEXT_MAME="$(ZXNEXT_MAME)" ZXNEXT_ROMPATH="$(ZXNEXT_ROMPATH)" \
+		$(PYTHON) tools/run_zxnext.py "$(ZX_NEX)" $(ZXNEXT_EXTRA)
 
 $(NEXT_SPRITE_BIN) $(NEXT_SPRITE_PALETTE_ASM) $(NEXT_SPRITE_PAL_BIN) $(NEXT_SPRITE_META): tools/build_next_piece_sprites.py assets/lichess/selected_next_sets.json assets/lichess/selected_next_boards.json
 	$(PYTHON) tools/build_next_piece_sprites.py

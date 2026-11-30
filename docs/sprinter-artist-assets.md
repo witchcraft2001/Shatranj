@@ -32,13 +32,23 @@ Each set owns indices 4–7; changing PIECES uploads that set's four colours.
 | Index | Role | Current RGB |
 | --- | --- | --- |
 | 4 | White fill | `#F8F8F0` |
-| 5 | Source dark strokes / MPChess black body | `#202020` |
-| 6 | California/Totoy black fill | `#4C4C4C` |
-| 7 | Light detail / added black rim | `#C8C8C0` |
+| 5 | Dark strokes and MPChess shadows | `#202020` |
+| 6 | Charcoal fill | `#4C4C4C` |
+| 7 | Light detail and the outer rim of black pieces | `#C8C8C0` |
 
 Finished pieces may also use the shared colours at indices
 0, 1, 9, 10, 11, 12, 13 and 14. Index 13 (`#707070`) carries California's
 original gray highlights, distinct from its added brighter rim.
+
+MPChess and Totoy follow the relative heights in their SVG sets. Align
+the feet to the same row and keep pawns shorter than kings and queens.
+MPChess uses charcoal midtones and smaller upper-left highlights inside
+its black pieces. Leave a line of board colour visible between the separate
+bases and bodies. Totoy keeps its flat charcoal fill and black linework.
+Trace both sets with a thin light-grey rim outside the silhouette. The
+Totoy knight is the exception. Its two source SVGs share the same paths.
+Keep the white knight's mask and fit the black knight's rim inside it,
+with grey transitions along the sloping muzzle and neck.
 
 Do not use indices 2, 3 or 8 in pieces: these are the two board backgrounds
 and move-flash yellow, and using them makes parts disappear. Index 15 is
@@ -86,13 +96,24 @@ under `build/sprinter/preview/source1024/`.
 | `markers/ring.png` | 16×8 | `#4A90D9` |
 | `markers/cursor.png` | 48×24 | `#00BEFE` |
 | `markers/select.png` | 48×24 | `#FFD24A` |
-| `logo_sprinter.png` | 172×16 | `#E8E8E8`, `#00BEFE` |
+| `logo_sprinter.png` | 172×16 | `#E8E8E8` letters, `#00BEFE` stroke, grey and blue edge tones, black |
 
 These assets use hardware transparency: for each horizontal pair starting
 at even X, both pixels must be opaque or both transparent. Index 15 is the
 key, not an opaque colour. Return both the logo and its working source
 `source/sprinter_logo_source.png` if editing the source. Asset preparation
 scripts are manual tools and their outputs must be reviewed before merging.
+
+The source is the full 320×200 Flappybird `assets/sprinter_logo.png`.
+The wordmark occupies x=61–258 and y=77–113 inclusive. The three empty
+rows below its **p** separate it from “THE LEGEND IS BACK”. Convert the
+whole wordmark in one resize to preserve letter spacing, slant and the
+taper of the cyan stroke.
+
+The finished wordmark is drawn for the black banner. A pair containing
+one stroke pixel can use black in its other half, preserving the gap
+between letters. Fully empty pairs are transparent. The manual logo
+importer writes a candidate to `build/sprinter/logo_sprinter_candidate.png`.
 
 ## About artwork
 

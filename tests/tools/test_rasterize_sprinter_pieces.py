@@ -419,6 +419,41 @@ class QuantizeTargetsTests(unittest.TestCase):
 
 
 class SourceFeatureRegressionTests(unittest.TestCase):
+    def test_totoy_knights_share_the_white_profile(self):
+        root = rsp.ROOT / "assets/sprinter/pieces/totoy"
+        with Image.open(root / "wN.png") as white, Image.open(root / "bN.png") as black:
+            self.assertEqual(black.size, white.size)
+            self.assertEqual(black.getchannel("A").tobytes(), white.getchannel("A").tobytes())
+
+    def test_shipped_black_pieces_have_a_visible_light_rim(self):
+        root = rsp.ROOT / "assets/sprinter/pieces"
+        palette = rsp.gsp.load_palette_file(rsp.DEFAULT_PALETTE)
+        for record in palette["piece_sets"]:
+            name = record["name"]
+            rim = rsp.piece_palette(palette, name)[7] + (255,)
+            for kind in "PKQRBN":
+                with self.subTest(set=name, kind=kind):
+                    with Image.open(root / name / f"b{kind}.png") as tile:
+                        piece = tile.convert("RGBA")
+                    edge = rsp.interior_ring(rsp.silhouette_cells(piece))
+                    # Count the actual perimeter. Holes and narrow base gaps
+                    # may use darker edges, but the light rim must predominate.
+                    light = sum(piece.getpixel(p) == rim for p in edge)
+                    self.assertGreater(light * 2, len(edge))
+
+    def test_pawns_keep_their_source_scale_against_the_royal_pieces(self):
+        root = rsp.ROOT / "assets/sprinter/pieces"
+        for name in ("mpchess", "totoy"):
+            for side in ("w", "b"):
+                with self.subTest(set=name, side=side):
+                    bounds = {}
+                    for kind in "PKQ":
+                        with Image.open(root / name / f"{side}{kind}.png") as piece:
+                            bounds[kind] = piece.getchannel("A").getbbox()
+                    for kind in "KQ":
+                        self.assertGreater(bounds["P"][1], bounds[kind][1])
+                        self.assertEqual(bounds["P"][3], bounds[kind][3])
+
     def test_committed_art_retains_real_source_parts_and_holes(self):
         # Reviewed against all 36 SVGs: MPChess black bases are separate;
         # California bishop cuts and MPChess white bishop/king have holes.
