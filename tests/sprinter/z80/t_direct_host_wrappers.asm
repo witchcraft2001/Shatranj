@@ -53,7 +53,7 @@ start:
         ld a,6
         call t_expect_z
         ld a,(#c000)
-        cp 11
+        cp 12
         ld a,7
         call t_expect_z
         ld a,13

@@ -56,6 +56,8 @@
         include "fixed_layout.inc"
         include "resident_test_defs.inc"
         include "platform_test_defs.inc"
+        include "host_test_defs.inc"
+        include "netframe_blob_defs.inc"
 
 NETCHESSZX_TRANSPORT_DIRECT EQU 0
 NETCHESSZX_TRANSPORT_MQTT   EQU 1
@@ -119,6 +121,7 @@ start:
 ; =====================================================================
         ld      a,NETCHESSZX_TRANSPORT_MQTT
         ld      (res_netchesszx_transport),a
+        call    nc_blob_nc_mqtt_reset
         call    res_spectrum_net_mqtt_link_reset
 
         ld      hl,(frame_wait_count)
@@ -541,51 +544,34 @@ loop6:
         call    t_expect_z
 
 ; =====================================================================
-; Scenario 9: THE FULL-DUPLEX RACE. The RTL DLL returns NERR_SEND for
-; F_BAD_SEG (peer data crossed our SEND before its ACK landed) exactly
-; as it does for a real dead-link timeout. net_send_raw must DRAIN and
-; RESEND on NERR_SEND (up to NC_SEND_RESEND_RETRY_MAX), not treat it as
-; fatal -- that transient race dropped a healthy MQTT game on a capture
-; move (human tester, 2026-08-19). Script two NERR_SEND answers then OK:
-; the send must still succeed, having called ng_c_send three times.
+; Scenario 9: timeout with no acknowledged bytes. The DLL may have
+; transmitted the data already. Count SEND calls across the initial
+; failure and a second application write on the same stream.
 ; =====================================================================
         ld      hl,(send_call_count)
         ld      (snap_send),hl
-
-        ld      a,2
-        ld      (send_fail_countdown),a     ; 2x NERR_SEND, then OK
+        ld      a,1
+        ld      (send_fail_countdown),a
         ld      hl,ping_str
         push    hl
         call    res_spectrum_net_send_text
         pop     de
         ld      a,l
-        cp      1
+        or      a
         ld      a,47
-        call    t_expect_z                  ; resent, then succeeded
-
+        call    t_expect_z
         ld      hl,(send_call_count)
         ld      de,(snap_send)
         or      a
         sbc     hl,de
-        ld      de,3
-        or      a
-        sbc     hl,de
+        dec     hl
         ld      a,h
         or      l
         ld      a,48
-        call    t_expect_z                  ; exactly 3 ng_c_send calls
+        call    t_expect_z              ; exactly one DLL call
 
-; =====================================================================
-; Scenario 10: a peer that never catches up -- NERR_SEND forever. The
-; bounded resend budget must give up (fatal, return 0) rather than
-; retry endlessly OR fall into the 50-deep BUSY ladder: 1 initial send +
-; NC_SEND_RESEND_RETRY_MAX (3) resends = exactly 4 ng_c_send calls.
-; =====================================================================
         ld      hl,(send_call_count)
         ld      (snap_send),hl
-
-        ld      a,250
-        ld      (send_fail_countdown),a     ; effectively forever
         ld      hl,ping_str
         push    hl
         call    res_spectrum_net_send_text
@@ -593,25 +579,200 @@ loop6:
         ld      a,l
         or      a
         ld      a,49
-        call    t_expect_z                  ; reported failure
-
+        call    t_expect_z
         ld      hl,(send_call_count)
         ld      de,(snap_send)
         or      a
         sbc     hl,de
-        ld      de,4
+        ld      a,50
+        call    t_expect_z              ; no later write on the failed stream
+
+        ; Two retained publications precede SUBACK and a third is split
+        ; across its end. Exercise the real NET overlay and resident reader.
+        ; WIN3 is already NET in this flat harness: only its bank switch is stubbed.
+        ld      a,NETCHESSZX_TRANSPORT_MQTT
+        ld      (res_netchesszx_transport),a
+        call    nc_blob_nc_mqtt_reset
+        call    res_spectrum_net_mqtt_link_reset
+        ld      a,#c3
+        ld      (host_cold_spectrum_overlay_exec_cached),a
+        ld      hl,(#c000+1+11*2)
+        ld      (host_cold_spectrum_overlay_exec_cached+1),hl
+        ld      hl,subscribe_burst
+        ld      (recv_script_ptr),hl
+        ld      a,subscribe_end-subscribe_burst
+        ld      (recv_script_len),a
+        ld      hl,(#c000+1+3*2)         ; MQTT probe-seat entry
+        call    call_hl
+        ld      a,l
+        cp      1
+        ld      a,51
+        call    t_expect_z
+        call    do_mqtt_read
+        ld      a,(mqtt_payload_out)
+        cp      'A'
+        ld      a,52
+        call    t_expect_z
+
+        ; A busy flush must keep both the older PUBACK and the next record.
+        ld      a,TEST_NERR_BUSY
+        ld      (send_script_status),a
+        call    do_mqtt_read
+        ld      de,TEST_READ_TIMEOUT
         or      a
         sbc     hl,de
+        ld      a,53
+        call    t_expect_z
+        xor     a
+        ld      (send_script_status),a
+        call    do_mqtt_read
+        ld      a,(mqtt_payload_out)
+        cp      'B'
+        ld      a,54
+        call    t_expect_z
+        ld      a,(send_log_buf+3)
+        cp      7
+        ld      a,55
+        call    t_expect_z
+        ld      hl,publish_tail
+        ld      (recv_script_ptr),hl
+        ld      a,publish_end-publish_tail
+        ld      (recv_script_len),a
+        call    do_mqtt_read
+        ld      a,(mqtt_payload_out)
+        cp      'C'
+        ld      a,56
+        call    t_expect_z
+        ld      a,(send_log_buf+3)
+        cp      8
+        ld      a,57
+        call    t_expect_z
+
+        ; The target reads a full Direct burst once; another drain with zero
+        ; room never calls RECV. Removing a line releases two bytes of room.
+        xor     a
+        ld      (res_netchesszx_transport),a
+        call    res_spectrum_net_start_uart
+        ld      hl,full_direct
+        ld      (recv_script_ptr),hl
+        ld      a,223
+        ld      (recv_script_len),a
+        call    res_spectrum_net_background_drain
+        ld      hl,(recv_poll_count)
+        ld      (snap_recv),hl
+        call    res_spectrum_net_background_drain
+        ld      hl,(recv_poll_count)
+        ld      de,(snap_recv)
+        or      a
+        sbc     hl,de
+        ld      a,58
+        call    t_expect_z
+        call    do_mqtt_read             ; same transport-dispatched entry
+        ld      a,(mqtt_payload_out)
+        cp      'A'
+        ld      a,59
+        call    t_expect_z
+        call    res_spectrum_net_background_drain
+        ld      hl,(plat_ng_c_recv_max)
+        ld      de,2
+        or      a
+        sbc     hl,de
+        ld      a,60
+        call    t_expect_z
+
+        ; A partial SEND must not send its prefix a second time.
+        ld      hl,(send_call_count)
+        ld      (snap_send),hl
+        ld      a,1
+        ld      (partial_sent),a
+        ld      (send_fail_countdown),a
+        ld      hl,ping_str
+        push    hl
+        call    res_spectrum_net_send_text
+        pop     de
+        ld      a,l
+        or      a
+        ld      a,61
+        call    t_expect_z
+        ld      hl,(send_call_count)
+        ld      de,(snap_send)
+        or      a
+        sbc     hl,de
+        dec     hl
         ld      a,h
         or      l
-        ld      a,50
-        call    t_expect_z                  ; exactly 4 sends (1 + 3 resends)
+        ld      a,62
+        call    t_expect_z
 
+        ; A short OK is also an uncertain application write.
+        call    res_spectrum_net_start_uart
+        ld      hl,(send_call_count)
+        ld      (snap_send),hl
+        ld      hl,ping_str
+        push    hl
+        call    res_spectrum_net_send_text
+        pop     de
+        ld      a,l
+        or      a
+        ld      a,66
+        call    t_expect_z
+        ld      hl,(send_call_count)
+        ld      de,(snap_send)
+        or      a
+        sbc     hl,de
+        dec     hl
+        ld      a,h
+        or      l
+        ld      a,67
+        call    t_expect_z
         xor     a
-        ld      (send_fail_countdown),a     ; leave the stub clean
+        ld      (partial_sent),a
 
+        ; One-way QoS0 traffic is not an outgoing MQTT control packet.
+        ; Cross the 16-bit timer wrap while a publication is ready to read.
+        ld      a,NETCHESSZX_TRANSPORT_MQTT
+        ld      (res_netchesszx_transport),a
+        call    nc_blob_nc_mqtt_reset
+        ld      hl,#fff0
+        ld      (plat_frame_ticks),hl
+        call    res_spectrum_net_mqtt_link_reset
+        ld      hl,#01e4               ; 500 ticks later
+        ld      (plat_frame_ticks),hl
+        ld      hl,publish_qos0
+        ld      (recv_script_ptr),hl
+        ld      a,6
+        ld      (recv_script_len),a
+        call    do_mqtt_read
+        ld      a,(mqtt_payload_out)
+        cp      'D'
+        ld      a,63
+        call    t_expect_z
+        ld      a,(send_log_buf)
+        cp      #c0
+        ld      a,64
+        call    t_expect_z
+
+        ; A driver reporting a receive error may leave count/flags stale.
+        ; Such a result cannot supply an application message.
+        xor     a
+        ld      (res_netchesszx_transport),a
+        call    res_spectrum_net_start_uart
+        ld      hl,ping_line
+        ld      (recv_script_ptr),hl
+        ld      a,5
+        ld      (recv_script_len),a
+        ld      a,11                   ; NERR_STATE, channel gone
+        ld      (recv_status),a
+        call    do_mqtt_read
+        ld      de,TEST_LINK_DOWN
+        or      a
+        sbc     hl,de
+        ld      a,65
+        call    t_expect_z
         call    t_end
         halt
+
+call_hl: jp (hl)
 
 ; --- helpers --------------------------------------------------------------
 
@@ -641,6 +802,7 @@ stub_recv_poll:
 
         xor     a
         ld      (plat_ng_v_call_cf),a
+        ld      a,(recv_status)
         ld      (plat_ng_v_call_status),a
         ld      hl,0
         ld      (plat_ng_v_call_flags),hl
@@ -667,9 +829,8 @@ stub_recv_poll:
 
 ; Replaces ng_c_send. Logs the packet (ng_c_send_ptr/len) into send_log_buf/
 ; send_log_len, counts the call, and answers a status: while send_fail_
-; countdown is non-zero it returns NERR_SEND (and decrements), modelling the
-; DLL's F_BAD_SEG full-duplex race that net_send_raw must drain-and-resend
-; through; otherwise it returns send_script_status (NERR_OK or NERR_BUSY).
+; countdown is non-zero it returns NERR_SEND with the scripted number of
+; acknowledged bytes. Otherwise send_script_status sets OK or BUSY.
 stub_send:
         ld      hl,(send_call_count)
         inc     hl
@@ -685,11 +846,17 @@ stub_send:
         ld      de,send_log_buf
         ldir
 .sd_nocopy:
+        ld      hl,0
+        ld      (plat_ng_v_call_len),hl
         ld      a,(send_fail_countdown)
         or      a
         jr      z,.sd_status
         dec     a
         ld      (send_fail_countdown),a
+        ld      a,(partial_sent)
+        ld      l,a
+        ld      h,0
+        ld      (plat_ng_v_call_len),hl
         ld      a,TEST_NERR_SEND
         ld      (plat_ng_v_call_status),a
         xor     a
@@ -697,6 +864,18 @@ stub_send:
         ret
 .sd_status:
         ld      a,(send_script_status)
+        or      a
+        jr      nz,.sd_result
+        ld      a,(partial_sent)
+        or      a
+        jr      nz,.sd_count
+        ld      a,(send_log_len)
+.sd_count:
+        ld      l,a
+        ld      h,0
+        ld      (plat_ng_v_call_len),hl
+        xor     a
+.sd_result:
         ld      (plat_ng_v_call_status),a
         xor     a
         ld      (plat_ng_v_call_cf),a
@@ -706,6 +885,10 @@ stub_send:
 ; 250-idle-tick keepalive windows and cannot afford to simulate real frame
 ; timing for any of them.
 stub_frame_wait:
+        ld      hl,(plat_frame_ticks)
+        inc     hl
+        inc     hl       ; reader wait plus the main-loop frame
+        ld      (plat_frame_ticks),hl
         ld      hl,(frame_wait_count)
         inc     hl
         ld      (frame_wait_count),hl
@@ -723,6 +906,24 @@ publish_id8_bytes:
 publish_id9_bytes:
         db      #32,#07,#00,#01,#78,#00,#09,#68,#69
 
+full_direct:
+        DUP 111
+        db "A",10
+        EDUP
+        db "X"
+subscribe_burst:
+        db #32,6,0,1,'x',0,7,'A'
+        db #32,6,0,1,'x',0,8,'B'
+        db #90,3,0,1,1
+        db #32,6,0
+subscribe_end:
+publish_tail:
+        db 1,'x',0,9,'C'
+publish_end:
+publish_qos0: db #30,4,0,1,'x','D'
+ping_line: db "PING",10
+recv_status: db 0
+partial_sent: db 0
 ack_ping_str:
         db      "ACK PING",0
 ping_str:
@@ -751,8 +952,9 @@ direct_payload_out: ds 48
 ; The real WIN1+WIN2 resident image (#4000-#BFFF). Padded with "ds", not
 ; "org" -- --raw writes a flat file from address 0 and an "org" jump would
 ; leave the gap unwritten (t_menu_flip.asm/t_net_frame_blob.asm pad the
-; same way for the same reason). No cold page is INCBINed: nothing on the
-; MQTT/DIRECT read or send path this test drives calls into WIN3 at all.
+; same way for the same reason). The NET overlay follows at its WIN3 address
+; for the subscribe and deferred-publication scenarios.
         ds      #4000-$,0
         incbin  "resident.bin"
         assert  $ == #C000
+        incbin "overlay_net_sprinter.bin"

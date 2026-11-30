@@ -72,19 +72,17 @@ static void test_split_across_chunks(void)
     check_line("byte-at-a-time split", "ACK 7");
 }
 
-static void test_queue_depth_drops_fourth(void)
+static void test_coalesced_direct_lines(void)
 {
     nc_init();
     feed_str("ONE\nTWO\nTHREE\nFOUR\n");
-    check(nc_queue_count() == NC_QUEUE_DEPTH, "queue full: depth capped at 3");
-    check_line("queue full: line 1", "ONE");
-    check_line("queue full: line 2", "TWO");
-    check_line("queue full: line 3", "THREE");
-    check(nc_queue_count() == 0u, "queue full: FOUR was dropped, not queued");
-    check(nc_line_pop(NULL, 0u) == NC_NO_LINE, "queue full: no residue");
+    check(nc_queue_count() == 4u, "four lines from a single TCP read");
+    check_line("burst 1", "ONE");
+    check_line("burst 2", "TWO");
+    check_line("burst 3", "THREE");
+    check_line("burst 4", "FOUR");
+    check(nc_line_pop(NULL, 0u) == NC_NO_LINE, "burst drained");
 
-    /* A line that arrives once a slot frees up must queue normally --
-     * the drop must not wedge the queue shut. */
     nc_init();
     feed_str("A\nB\nC\n");
     check_line("recovery: drain one", "A");
@@ -290,7 +288,7 @@ static void test_mqtt_malformed_length_clears_and_recovers(void)
                        nc_mqtt_take(), recovery, (uint8_t)sizeof(recovery));
 }
 
-static void test_mqtt_stream_overflow_drops_excess(void)
+static void test_mqtt_feed_over_capacity_marks_loss(void)
 {
     /* Fill to 1 byte short of NC_MQTT_STREAM_MAX with garbage, then feed
      * a 2-byte header declaring 5 more bytes are coming (total 7) -- the
@@ -310,8 +308,8 @@ static void test_mqtt_stream_overflow_drops_excess(void)
     nc_mqtt_feed(filler, (uint8_t)sizeof(filler));
     nc_mqtt_feed(header, (uint8_t)sizeof(header));
     nc_mqtt_feed(payload_attempt, (uint8_t)sizeof(payload_attempt));
-    check(nc_mqtt_take() == 0,
-          "mqtt overflow: payload past the cap was dropped, packet stays incomplete");
+    check(nc_mqtt_take() == NC_LINK_DOWN,
+          "mqtt overflow: a caller exceeding free space cannot continue a broken stream");
 }
 
 static void test_mqtt_lone_header_byte_is_not_discarded(void)
@@ -412,7 +410,7 @@ int main(void)
 {
     test_single_line();
     test_split_across_chunks();
-    test_queue_depth_drops_fourth();
+    test_coalesced_direct_lines();
     test_oversize_line_dropped_whole();
     test_cr_and_empty_lines_are_not_events();
     test_closed_drains_queue_then_link_down();
@@ -424,7 +422,7 @@ int main(void)
     test_mqtt_garbage_before_header_resyncs();
     test_mqtt_two_byte_varint();
     test_mqtt_malformed_length_clears_and_recovers();
-    test_mqtt_stream_overflow_drops_excess();
+    test_mqtt_feed_over_capacity_marks_loss();
     test_mqtt_lone_header_byte_is_not_discarded();
     test_mqtt_round_trip_with_real_codec();
     test_mqtt_closed_drains_packet_then_link_down();

@@ -672,13 +672,14 @@ unsigned char net_host_wait_ovl(void)
             key_code = 0u;
             /* RECV drives accept and queues any coalesced HELLO/MOVE. */
             nc_pump();
-            if (!ng_v_call_cf && (ng_v_call_status == 7u || (ng_v_call_flags & 4u))) {
+            if (!ng_v_call_cf && (ng_v_call_status == 7u ||
+                (ng_v_call_status == NET_UI_NERR_OK && (ng_v_call_flags & 4u)))) {
                 /* A guest can disappear before STATUS observes ACCEPT.
                  * Discard this attempt and start a fresh framing session. */
                 net_host_close_ovl();
                 goto next_guest;
             }
-            if (ng_v_call_cf || ng_v_call_status || (ng_v_call_flags & 4u)) {
+            if (nc_fatal) {
                 net_ui_host_failure("ACCEPT RECV FAILED");
                 break;
             }

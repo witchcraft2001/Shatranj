@@ -149,6 +149,7 @@ OVERLAY_RESIDENT_SYMBOLS = [
     # nc_fatal latch SHARED with the DIRECT line splitter -- was skipped on
     # the screen's own path entirely (2026-08-15).
     "nc_mqtt_reset",
+    "nc_fatal",
     # mqtt_session_wire.c's topic-suffix builders and unet_link.c's own
     # publish_presence/publish_setup (both WIN1 resident since S8 step 8c)
     # -- the NET overlay's connect flow needs all six for subscribe/publish
@@ -173,6 +174,9 @@ OVERLAY_RESIDENT_SYMBOLS = [
     "net_mqtt_fail_status",
     "net_mqtt_fail_detail",
     "net_mqtt_ovl_dropped",
+    "net_mqtt_deferred",
+    "net_send_raw",
+    "net_mqtt_alloc_id",
     # S9 chat pass: chat_sprinter.c (INPUT_EDIT, SPECTRUM_OVL_INPUT_EDIT=
     # 9u, WIN3 page 2) reaches the same rendering/transport primitives
     # every other overlay on this bridge already does. spectrum_render_
@@ -476,6 +480,7 @@ def _clean_fixture() -> str:
         "_nc_mqtt_feed                   = $9FD8 ; addr, public, , "
         "asm_sprinter_zcc_netframe_defs_asm, code_user, "
         "build/sprinter/generated/netframe_defs.asm:1\n"
+        "_nc_fatal = $A100 ; addr, public, , net_frame, bss_compiler, net_frame.c:1\n"
         "_nc_mqtt_reset                  = $9FE0 ; addr, public, , "
         "asm_sprinter_zcc_netframe_defs_asm, code_user, "
         "build/sprinter/generated/netframe_defs.asm:1\n"
@@ -506,6 +511,9 @@ def _clean_fixture() -> str:
         "_net_mqtt_fail_detail           = $4C53 ; addr, public, , "
         "src_sprinter_transport_unet_link_c, bss_compiler, "
         "src/sprinter/transport/unet_link.c::net_mqtt_fail_detail::0::0:6\n"
+        "_net_mqtt_deferred = $4C55 ; addr, public, , test, bss_compiler, test.c:1\n"
+        "_net_mqtt_alloc_id = $4C57 ; addr, public, , test, code_compiler, test.c:3\n"
+        "_net_send_raw = $4C56 ; addr, public, , test, code_compiler, test.c:2\n"
         "_net_mqtt_ovl_dropped           = $4C54 ; addr, public, , "
         "src_sprinter_transport_unet_link_c, bss_compiler, "
         "src/sprinter/transport/unet_link.c::net_mqtt_ovl_dropped::0::0:6\n"

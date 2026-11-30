@@ -16,6 +16,7 @@
  */
 #include "spectrum/transport/link.h"
 #include "sprinter/transport/net_frame.h"
+#include "sprinter/direct_host.h"
 #include "common/protocol/game_protocol.h"
 #include "spectrum/overlay/overlay.h"
 #include "spectrum/transport/mqtt_min.h"
@@ -34,6 +35,7 @@ extern uint8_t ng_v_last_cf;
 extern char *ng_c_send_ptr;
 extern uint8_t ng_c_send_len;
 extern uint8_t ng_v_call_status;
+extern uint16_t ng_v_call_len;
 extern uint8_t ng_v_call_cf;
 extern char *ng_c_connect_host;
 extern char *ng_c_connect_port;
@@ -58,87 +60,30 @@ extern void frame_wait(void);
  * history, render_shim.asm). */
 void spectrum_net_background_drain(void);
 
-/* unet.inc's NERR_OK/NERR_BUSY/NERR_SEND, needed numerically here (see
- * net_frame.c's own NC_UNET_* comment for why these are duplicated rather
- * than shared via a target header: keeping this file's real #include list
- * short and portable-shaped matters more than avoiding two small literal
- * copies). */
+/* uNet status codes used by the blocking SEND path. */
 #define NC_UNET_NERR_OK 0u
-#define NC_UNET_NERR_SEND 5u
 #define NC_UNET_NERR_BUSY 13u
 #define NC_LINK_DOWN_RC (-2)
-
-/* docs/UNETRTL.md's documented recovery for a busy TCP channel: drain RX
- * (frees the receive queue SEND was blocked behind), wait a frame, retry.
- * 50 attempts is a hard backstop, not an expected count -- on a healthy
- * link this loop runs once. Exhausting it means the peer stopped
- * acknowledging entirely; send_text() reports failure and the session
- * layer (step 4) treats that as connection loss, per link.h's contract. */
 #define NC_SEND_BUSY_RETRY_MAX 50u
 
-/* Bounded resend budget for NERR_SEND, which the RTL DLL returns for TWO
- * distinct outcomes that share the one code (unetrtl.asm's MAP_TCP_SEND_FAIL
- * folds both into NERR_SEND):
- *   - F_BAD_SEG, the full-duplex race: peer data crossed our SEND, so the
- *     cumulative ACK had not yet reached our target when SEND's own bounded
- *     ACK wait returned. This is INSTANT and TRANSIENT -- the DLL rolled the
- *     TCP sequence back (tcp_lib.asm SEND's .UNACKED_DATA -> .RESTORE_SEQ)
- *     and retained the peer bytes as ACK_WAIT_RX_PENDING, so the very next
- *     RECV (our drain) delivers them AND clears the pending state, after
- *     which a resend fills the SAME de-duplicated sequence hole and lands.
- *   - F_TIMEOUT, a genuinely unresponsive peer: four 1s retransmits with no
- *     ACK. SLOW (~4s) and usually fatal.
- * A capture move is exactly when the peer is mid-reply, so the F_BAD_SEG
- * race is common there -- and misreading it as fatal dropped a healthy link
- * with "Link down: publish" (human tester, 2026-08-19). One drain clears the
- * whole pending queue (docs/UNETRTL.md: a single RECV drains every available
- * segment), so the race clears in one resend; this small budget covers a
- * short peer burst while still bounding the wall-clock a truly dead link can
- * cost before net_send_raw gives up (<= (1+MAX) * ~4s). */
-#define NC_SEND_RESEND_RETRY_MAX 3u
-
 static uint8_t net_link_activity;
-static char net_payload_scratch[SPECTRUM_LINK_PAYLOAD_MAX];
-/* TX staging, deliberately NOT net_payload_scratch. link.h's ownership
- * contract: "send_text(), send_ping(), and background_drain() ... must not
- * destroy a queued RX payload before read_payload() copies it" -- and
- * main.c's net_poll_once() hands net_payload_scratch straight to
- * netchesszx_session_poll() as the RX destination. With one shared buffer
- * every ACK/NACK/ACK PING answer would overwrite the very line being
- * processed; that it does not misbehave today is luck of ordering (each
- * caller happens to copy what it needs into locals before replying), and
- * S8's retry ladder and RESTORE chunking are exactly the code that would
- * end that luck. 48 bytes of WIN1 BSS is the whole price. ZX pays the same
- * one differently: there send_text stages in the UART buffer and
- * payload_scratch() borrows the INACTIVE backend's storage (net.c), which
- * is the same rule expressed in the shape that platform allows. */
-static char net_tx_line[SPECTRUM_LINK_PAYLOAD_MAX];
-/* Set by direct_peer_mark_valid(); consumed by the session/ping layer
- * once step 4 wires it in (not yet -- link.h has no getter for this, only
- * the setter, matching ZX's own shape of a plain state flag the session
- * layer reaches into directly rather than through the link.h surface). */
+extern char net_payload_scratch[SPECTRUM_LINK_PAYLOAD_MAX];
+/* Direct and MQTT share WIN2 TX storage. Keep RX separate so that sending
+ * an ACK while dispatching a message cannot overwrite that message. */
+extern uint8_t net_mqtt_tx_packet[];
+#define net_tx_line ((char *)net_mqtt_tx_packet)
 static uint8_t net_peer_valid;
 
-/* --- MQTT half (S8 step 8c) --------------------------------------------
- * Sprinter's own WIN1 budget is generous enough (unlike ZX's) that
- * publish_presence/publish_setup build and send their packet right here,
- * with no MQTT_TX overlay (id 4, overlay.h) at all -- see the S8 step 8
- * plan's own "Инвариант размещения" for why that is safe: net_mqtt_tx_
- * packet below is a WIN1 intermediate buffer, exactly like net_tx_line
- * above, safe for the same reason (ng_c_send copies out of it before
- * l_call maps the DLL over WIN1). start/activate_side/probe_seat stay
- * overlay dispatches (src/sprinter/net_mqtt_ui_sprinter.c, NET overlay
- * entries 0/1/3) because they are one-shot, user-paced connect-time
- * flows -- the same reasoning net_join_ui_ovl's DIRECT flow already
- * follows, not a byte-budget necessity like ZX's MQTT_TX split. */
-static uint16_t net_mqtt_next_id = 1u;
-/* 4 bytes ahead of the packet body (spectrum_mqtt_publish/PINGREQ always
- * write starting at NET_MQTT_TX_BODY, +4) for an optional prefixed PUBACK --
- * see net_mqtt_send_body below. */
-static uint8_t net_mqtt_tx_packet[4u + SPECTRUM_MQTT_PACKET_MAX];
+/* Reserve four prefix bytes for a pending QoS1 PUBACK. */
 #define NET_MQTT_TX_BODY (net_mqtt_tx_packet + 4u)
 static uint8_t net_mqtt_flags;
-static spectrum_mqtt_broker_keepalive_t net_mqtt_broker_keepalive;
+/* CONNECT advertises 20 seconds. Check for a reply every 500 video
+ * frames (10s at 50 Hz), even while the broker keeps publishing. */
+#define NET_MQTT_PROBE_FRAMES 500u
+extern volatile uint16_t frame_ticks;
+static uint16_t net_mqtt_probe_at;
+static uint16_t net_last_tx;
+static uint8_t net_mqtt_misses;
 /* Packet id of a PUBACK not yet on the wire, 0 = none pending. Set by
  * net_mqtt_puback(), cleared by net_mqtt_send_body() once it actually goes
  * out (see that function's own banner for why PUBACK is deferred at all). */
@@ -205,18 +150,9 @@ uint8_t net_mqtt_fail_detail;
 uint8_t net_mqtt_rx_count;
 uint8_t net_mqtt_rx_game_count;
 
-/* Session PUBLISHes thrown away by the NET overlay's SUBACK wait
- * (net_mqtt_ui_sprinter.c's mqtt_ovl_wait_type), which discards every packet
- * that is not the type it is waiting for. That helper's own banner states
- * the assumption it was written under -- "no game session is live at any
- * point this helper is used" -- and S8 step 8f broke it by dispatching
- * activate_side/probe_seat from the frame loop. Those discards are not
- * recoverable: the helper never PUBACKs them, and this client connects with
- * a clean session, so the broker has no obligation to redeliver before a
- * reconnect. A non-zero count here means real session traffic was eaten
- * during a subscribe -- exactly the kind of loss that looks from above like
- * a peer that never spoke. Measured rather than assumed. */
+/* A subscribe attempt fails explicitly if the deferred FIFO fills. */
 uint8_t net_mqtt_ovl_dropped;
+uint16_t net_mqtt_deferred;
 
 /* Every per-link piece of MQTT state this file owns, cleared for a fresh
  * broker session.
@@ -233,25 +169,15 @@ uint8_t net_mqtt_ovl_dropped;
  * itself, right after the CONNACK is accepted. */
 void spectrum_net_mqtt_link_reset(void)
 {
-    spectrum_mqtt_broker_keepalive_reset(&net_mqtt_broker_keepalive);
+    net_mqtt_misses = 0u;
+    net_mqtt_probe_at = net_last_tx = frame_ticks;
     net_mqtt_down_reason = NET_MQTT_DOWN_NONE;
     net_mqtt_fail_detail = 0u;
     net_mqtt_rx_count = 0u;
     net_mqtt_rx_game_count = 0u;
     net_mqtt_ovl_dropped = 0u;
-    net_mqtt_next_id = 1u;
     net_mqtt_flags = 0u;
     net_mqtt_puback_pending = 0u;
-}
-
-static uint16_t net_mqtt_alloc_id(void)
-{
-    uint16_t id = net_mqtt_next_id++;
-
-    if (net_mqtt_next_id == 0u) {
-        net_mqtt_next_id = 1u;
-    }
-    return id;
 }
 
 /* "netchesszx/v1/<room>/<suffix>" -- byte-identical shape to ZX's own
@@ -267,128 +193,49 @@ static void net_mqtt_topic(char *out, const char *suffix)
     (void)spectrum_append_text(p, suffix);
 }
 
-/* Sends one packet through the DLL. Common to MQTT and DIRECT with a
- * busy-retry ladder (docs/UNETRTL.md's documented recovery for a busy TCP
- * channel: drain RX, wait a frame, retry) -- this used to be two
- * near-identical copies, this one and spectrum_net_send_text's own
- * DIRECT-only ladder, unified during the S9 MQTT-lag fix (2026-08-19) both
- * to save WIN1 bytes and because a bug fixed in one used to need fixing
- * twice.
- *
- * This path used to be a single ng_c_send() that reported NERR_BUSY as
- * failure. That held while every MQTT publish happened at connect time,
- * paced by the NET screen's own modal loop with an idle TX side. It stopped
- * holding when S8 step 8f began publishing from the frame loop: presence and
- * setup now go out immediately after four back-to-back SUBSCRIBEs, with the
- * SUBACKs still streaming in, which is precisely when uNet reports BUSY. A
- * transient BUSY then surfaced as "Activate side failed" -- a healthy link
- * reported as a dead one.
- *
- * Spelled out rather than `(!cf && status == OK) ? 1u : 0u` -- sccz80
- * miscompiles a ternary whose condition contains && or ||, always taking the
- * false branch (tools/check_sccz80_codegen.py is the gate). */
-static uint8_t net_send_raw(const uint8_t *packet, uint8_t len)
+/* BUSY rejects a SEND before transmission. A transport error can follow
+ * transmission even when the driver reports zero acknowledged bytes.
+ * Only the TCP driver can safely retransmit that segment. */
+uint8_t net_send_raw(const uint8_t *packet, uint8_t len)
 {
     uint8_t retry;
-    uint8_t resend = 0u;
 
     net_send_busy = 0u;
     for (retry = 0u; retry < NC_SEND_BUSY_RETRY_MAX; ++retry) {
-        /* Drain BEFORE the send, not only after a refusal. UNETRTL.md is
-         * explicit: "The consumer must drain pending data before another
-         * SEND on the same channel" -- the DLL retains a payload-bearing
-         * ACK in the channel's own 536-byte queue while SEND waits, and a
-         * SEND issued with that queue occupied cannot complete its
-         * stop-and-wait handshake. spectrum_net_background_drain() picks
-         * nc_mqtt_pump() or nc_pump() by transport -- exactly the RECV each
-         * side needs, and on the NERR_SEND retry path below it is also what
-         * consumes the peer's ACK_WAIT_RX_PENDING bytes and clears that
-         * state so the resend can complete. */
         spectrum_net_background_drain();
+        if (nc_fatal) {
+            net_mqtt_down_reason = NET_MQTT_DOWN_STREAM;
+            return 0u;
+        }
         ng_c_send_ptr = (char *)packet;
         ng_c_send_len = len;
         ng_c_send();
-        if (ng_v_call_cf) {
-            return 0u;
-        }
+        if (ng_v_call_cf) break;
         if (ng_v_call_status == NC_UNET_NERR_OK) {
-            return 1u;
-        }
-        if (ng_v_call_status == NC_UNET_NERR_SEND) {
-            /* NOT necessarily fatal -- see NC_SEND_RESEND_RETRY_MAX's banner.
-             * The RTL DLL folds the transient full-duplex race (F_BAD_SEG:
-             * peer data crossed our SEND) and a real dead link (F_TIMEOUT)
-             * into this one code, and rolls the TCP sequence back for both,
-             * so a drained resend is safe and de-duplicated by the peer. The
-             * drain at the top of the next iteration delivers the pending
-             * peer bytes and clears ACK_WAIT_RX_PENDING; the resend then
-             * fills the same sequence hole. Bounded so a genuinely dead peer
-             * (repeated F_TIMEOUT) still falls through to the fatal branch
-             * instead of retrying forever. */
-            if (resend < NC_SEND_RESEND_RETRY_MAX) {
-                ++resend;
-                frame_wait();
-                continue;
+            if (ng_v_call_len == len) {
+                net_last_tx = frame_ticks;
+                if (!net_mqtt_misses) net_mqtt_probe_at = net_last_tx;
+                return 1u;
             }
-        } else if (ng_v_call_status == NC_UNET_NERR_BUSY) {
-            /* Nothing but a frame wait here, deliberately. The first version
-             * of this ladder called key_poll() on every retry, meaning to
-             * "keep the latch current" while the main loop was blocked -- it
-             * did the exact opposite. key_code is ONE slot: each call took
-             * another event out of DSS's 16-entry SBUF and overwrote the
-             * previous one, so a BUSY stretch during typing destroyed up to
-             * NC_SEND_BUSY_RETRY_MAX keypresses that would otherwise have sat
-             * safely in SBUF until the frame loop got back to them. That is
-             * the "chat still swallows characters, cursor keys and SPACE get
-             * lost" report from the second MAME round (2026-08-16), and it is
-             * why the symptom tracked MQTT rather than DIRECT: BUSY is common
-             * once presence/PUBACK/PING publishes run from the frame loop,
-             * and rare on the DIRECT stream. key_poll() is now latch-
-             * preserving as well (im2_s1.asm), so this is belt and braces --
-             * but there is still nothing for a poll to do here when no
-             * dispatcher can run. */
-            frame_wait();
-            continue;
+            break;
         }
-        /* Genuinely fatal: NERR_CLOSED (peer reset), NERR_HW (NIC failure),
-         * or a NERR_SEND that survived the bounded resend budget above (a
-         * peer that really has stopped acknowledging, not the full-duplex
-         * race). A send that never landed is why the session layer will
-         * decide the peer is gone; without this the notice blames the peer
-         * for our own failure to speak. Harmless when this runs for a DIRECT
-         * send: net_mqtt_down_reason is only read through the MQTT-gated
-         * net_link_down_why, and link_reset clears it on every fresh MQTT
-         * connect. */
-        net_mqtt_down_reason = NET_MQTT_DOWN_PUBLISH;
-        return 0u;
+        if (ng_v_call_status != NC_UNET_NERR_BUSY) {
+            break;
+        }
+        frame_wait();
     }
-    /* Every retry came back BUSY. Nothing went out and nothing is wrong with
-     * the link -- uNet's own answer says "try again". Reported apart from a
-     * real failure so the session layer can re-arm its retransmit timer
-     * instead of declaring the peer gone (session_sprinter.c's
-     * net_send_failed). */
-    net_send_busy = 1u;
+    if (retry == NC_SEND_BUSY_RETRY_MAX) {
+        net_send_busy = 1u;
+    } else {
+        nc_mark_lost();
+        net_mqtt_down_reason = NET_MQTT_DOWN_PUBLISH;
+    }
     return 0u;
 }
 
-/* Sends the len bytes already staged at NET_MQTT_TX_BODY, prefixing them
- * with a pending PUBACK's 4 bytes if one is waiting (net_mqtt_puback below).
- *
- * WHY DEFER PUBACK AT ALL. Every inbound QoS1 PUBLISH used to trigger an
- * immediate, standalone PUBACK send -- 4 bytes the broker has nothing to
- * piggyback a reply on, so its TCP ACK comes back on the broker OS's own
- * delayed-ACK timer (typically 40-200ms) instead of immediately. That stall
- * sat inside net_send_raw's blocking SEND, on the critical path of every
- * single inbound message -- exactly the "lag" MQTT had and DIRECT never did
- * (DIRECT's PINGs get a real reply with data, so its ACKs are never
- * standalone). MQTT 3.1.1 places no time bound on PUBACK delivery, so
- * piggybacking it onto whatever this client next sends anyway -- ACK PING,
- * ACK MOVE, a PUBLISH of our own, or worst case the next PINGREQ -- costs
- * nothing and avoids the stall (S9 MQTT-lag fix, 2026-08-19). Worst-case
- * PUBACK delay is one PINGREQ interval (SPECTRUM_MQTT_KEEPALIVE_POLL_TICKS,
- * ~10s of idle), well inside every broker's own in-session PUBLISH retry
- * (mosquitto 1.x 20s, EMQX 30s; 2.x/HiveMQ do not retry within a session at
- * all). */
+/* Piggyback a pending PUBACK on the next outgoing packet, including PINGREQ.
+ * This avoids waiting for a separate TCP ACK on a blocking four-byte SEND.
+ * A second QoS1 publication flushes the older acknowledgement first. */
 static uint8_t net_mqtt_send_body(uint8_t len)
 {
     uint8_t ok;
@@ -426,64 +273,45 @@ static uint8_t net_mqtt_publish_suffix(const char *suffix,
     return net_mqtt_send_body(len);
 }
 
-/* QoS1 PUBACK -- packet_id==0 (QoS0) is a deliberate no-op, matching
- * mqtt_min.c's own spectrum_mqtt_parse_publish() contract (*packet_id
- * stays 0 unless the incoming PUBLISH itself was QoS1). Does not send
- * anything itself: latches the id for net_mqtt_send_body to prefix onto
- * this client's next outgoing packet (see that function's own banner for
- * why). */
-static void net_mqtt_puback(uint16_t packet_id)
+/* QoS0 needs no reply. Keep a QoS1 ID until the send succeeds. */
+static uint8_t net_mqtt_puback(uint16_t packet_id)
 {
     if (packet_id == 0u) {
-        return;
+        return 1u;
     }
     if (net_mqtt_puback_pending != 0u) {
         /* Collision: an older PUBACK is still waiting to piggyback (two
          * PUBLISHes arrived before this client sent anything of its own).
          * Flush it on its own now rather than silently dropping it -- it
          * still has to reach the broker -- and let this one take the slot. */
-        (void)net_mqtt_send_body(0u);
+        if (!net_mqtt_send_body(0u)) return 0u;
     }
     net_mqtt_puback_pending = packet_id;
+    return 1u;
 }
 
-static int16_t net_mqtt_keepalive_tick(void)
+static int16_t net_mqtt_keepalive_tick(int16_t result)
 {
-    uint8_t event = spectrum_mqtt_broker_keepalive_timeout(
-        &net_mqtt_broker_keepalive);
-
-    if (event == SPECTRUM_MQTT_KEEPALIVE_NONE) {
-        return SPECTRUM_LINK_READ_TIMEOUT;
-    }
-    if (event == SPECTRUM_MQTT_KEEPALIVE_LOST) {
+    uint16_t now = frame_ticks;
+    if ((uint16_t)(now - net_mqtt_probe_at) < NET_MQTT_PROBE_FRAMES) return result;
+    if (net_mqtt_misses >= SPECTRUM_MQTT_KEEPALIVE_MISSES_MAX) {
         net_mqtt_down_reason = NET_MQTT_DOWN_KEEPALIVE;
         return NC_LINK_DOWN_RC;
     }
+    net_mqtt_probe_at = now;
     NET_MQTT_TX_BODY[0] = SPECTRUM_MQTT_PINGREQ_HEADER;
     NET_MQTT_TX_BODY[1] = 0u;
-    /* Through the same ladder and PUBACK-coalescing path as every other
-     * send (it used to be a bare, unladdered ng_c_send() -- a transient
-     * BUSY on the keepalive send used to read as "Link down: send" on a
-     * perfectly healthy link). BUSY is not treated as a failure here: the
-     * ladder already retried NC_SEND_BUSY_RETRY_MAX times and net_send_busy
-     * says so; the next keepalive tick simply tries again. */
-    if (!net_mqtt_send_body(2u) && !net_send_busy) {
+    if (net_mqtt_send_body(2u)) {
+        ++net_mqtt_misses;
+    } else if (!net_send_busy || (uint16_t)(now - net_last_tx) >= 3u * NET_MQTT_PROBE_FRAMES) {
         net_mqtt_down_reason = NET_MQTT_DOWN_PINGREQ;
         return NC_LINK_DOWN_RC;
     }
-    return SPECTRUM_LINK_READ_TIMEOUT;
+    return result;
 }
 
-/* Pump whatever uNet has queued into the reassembler, take one packet if a
- * whole one is ready; one non-blocking poll, plus ONE frame_wait if that
- * poll found nothing -- ZX's own WAIT_POLL=2 (net.c's mqtt_fill_stream)
- * minus the one frame main.c's own poll loop already waits between calls,
- * same accounting as spectrum_net_read_payload below. This used to have NO
- * frame_wait at all, which ran the MQTT frame loop roughly twice the rate
- * DIRECT/ZX run at: PING/PINGREQ (paced in wall-clock ticks, ping.c/
- * SPECTRUM_MQTT_KEEPALIVE_POLL_TICKS) fired twice as often per second, which
- * doubled the rate of the blocking sends that go with them -- part of why
- * MQTT lagged and DIRECT did not (S9 MQTT-lag fix, 2026-08-19). */
+/* Drain deferred publications before the live stream. Wait one frame on
+ * an empty read, matching the Direct poll cadence. */
 static int16_t net_mqtt_read_payload(char *payload, uint8_t payload_cap)
 {
     int16_t total;
@@ -492,36 +320,45 @@ static int16_t net_mqtt_read_payload(char *payload, uint8_t payload_cap)
     uint8_t flags;
 
     net_mqtt_flags = 0u;
-    nc_mqtt_pump();
-    total = nc_mqtt_take();
-    if (total == 0) {
-        frame_wait();
+    if (net_mqtt_deferred) {
+        total = spectrum_overlay_exec_cached(SPECTRUM_OVL_MQTT_CONNECT, SPRINTER_NET_PEEK_DEFERRED);
+        if (!total) return NC_LINK_DOWN_RC;
+    } else {
         nc_mqtt_pump();
         total = nc_mqtt_take();
+        if (total == 0) {
+            frame_wait();
+            nc_mqtt_pump();
+            total = nc_mqtt_take();
+        }
     }
-    if (total == (int16_t)NC_LINK_DOWN_RC) {
+    if (total < 0) {
         net_mqtt_down_reason = NET_MQTT_DOWN_STREAM;
         return NC_LINK_DOWN_RC;
     }
-    if (total <= 0) {
-        return net_mqtt_keepalive_tick();
+    if (total == 0) {
+        return net_mqtt_keepalive_tick(SPECTRUM_LINK_READ_TIMEOUT);
     }
-    spectrum_mqtt_broker_keepalive_reset(&net_mqtt_broker_keepalive);
     net_link_activity = 1u;
 
     if (spectrum_mqtt_type(nc_mqtt_packet(), (uint8_t)total) !=
         SPECTRUM_MQTT_PUBLISH) {
+        if (total == 2 && *nc_mqtt_packet() == 0xd0u) net_mqtt_misses = 0u;
         nc_mqtt_consume((uint8_t)total);
-        return SPECTRUM_LINK_READ_TIMEOUT;
+        return net_mqtt_keepalive_tick(SPECTRUM_LINK_READ_TIMEOUT);
     }
 
     got = spectrum_mqtt_parse_publish(nc_mqtt_packet(), (uint8_t)total,
                                       payload, payload_cap,
                                       &packet_id, &flags);
-    nc_mqtt_consume((uint8_t)total);
-    net_mqtt_puback(packet_id);
+    if (!net_mqtt_puback(packet_id)) {
+        if (net_send_busy) return net_mqtt_keepalive_tick(SPECTRUM_LINK_READ_TIMEOUT);
+        return NC_LINK_DOWN_RC;
+    }
+    if (net_mqtt_deferred) net_mqtt_deferred -= (uint16_t)total + 1u;
+    else nc_mqtt_consume((uint8_t)total);
     if (got < 0) {
-        return SPECTRUM_LINK_READ_TIMEOUT;
+        return net_mqtt_keepalive_tick(SPECTRUM_LINK_READ_TIMEOUT);
     }
     net_mqtt_flags = flags;
     if (net_mqtt_rx_count != 255u) {
@@ -531,7 +368,7 @@ static int16_t net_mqtt_read_payload(char *payload, uint8_t payload_cap)
         net_mqtt_rx_game_count != 255u) {
         ++net_mqtt_rx_game_count;
     }
-    return 0;
+    return net_mqtt_keepalive_tick(0);
 }
 
 

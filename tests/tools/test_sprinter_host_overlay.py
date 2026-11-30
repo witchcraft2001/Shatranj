@@ -6,7 +6,7 @@ from check_sprinter_host_overlay import check, NAMES, ENTRIES
 
 class HostPlacementTest(unittest.TestCase):
     def setUp(self):
-        self.blob = bytes([11]) + b''.join((0xc100+i).to_bytes(2, 'little') for i in range(11)) + bytes(300)
+        self.blob = bytes([len(ENTRIES)]) + b''.join((0xc100+i).to_bytes(2, 'little') for i in range(len(ENTRIES))) + bytes(300)
         self.symbols = dict.fromkeys(NAMES, 0xc100)
         self.symbols.update({name: 0xc100+i for i, name in enumerate(ENTRIES)})
         self.symbols.update(dict.fromkeys(('ng_call', 'ng_c_store_result', 'ng_caps', 'ng_buf_ip'), 0x9000))

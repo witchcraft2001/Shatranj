@@ -240,15 +240,12 @@ ng_send:
         cp      NG_TX_CAPACITY+1
         jr      nc,.bad_len
 
-        push    bc
         ld      c,a
         ld      b,0
+        push    bc                      ; preserve byte count for UNET SEND
         ld      de,ng_buf_tx
         ldir
-        pop     bc
-
-        ld      ix,0
-        ld      ixl,b
+        pop     ix
         xor     a                       ; channel 0
         ld      de,ng_buf_tx
         ld      b,UNET_FN_SEND
@@ -262,10 +259,7 @@ ng_send:
 ; ng_recv: IY=timeout_ms (caller-preloaded; IY=0 polls without blocking).
 ; Received bytes land in ng_buf_rx (not returned by pointer -- the caller
 ; reads ng_buf_rx directly, same staging-buffer discipline as everywhere
-; else in this file). Requests ng_c_recv_max bytes, not a hardcoded
-; NG_RX_CAPACITY -- see that cell's own comment (S8 step 7) for why the
-; request ceiling has to be adjustable at all, and ng_c_recv_poll for the
-; only C-reachable caller that ever lowers it.
+; else in this file). Both transport framers cap the request at their free space.
 ; Out: A=status, DE=bytes received, IX=flags (RXF_* bits), CF=1 on
 ; dispatcher failure.
 ng_recv:
@@ -375,16 +369,7 @@ ng_v_call_status: DB 0
 ng_v_call_len:   DW 0
 ng_v_call_flags: DW 0
 ng_v_call_cf:    DB 0
-; ng_recv's per-poll request ceiling (S8 step 7): net_frame.c's
-; nc_mqtt_pump() lowers this to its MQTT stream accumulator's actual free
-; room before each ng_c_recv_poll(), because unlike ZX's UART ring, a
-; Sprinter ng_recv() poll hands the DLL's bytes over unconditionally --
-; there is no way to ask for N bytes and leave the rest queued for next
-; time, so asking for more than the C side has room to keep would lose
-; them outright. Defaults to (and nc_pump()'s own DIRECT path always asks
-; for) NG_RX_CAPACITY, the DLL's own ceiling -- unchanged behaviour for
-; the line-oriented path, which has no such loss-on-drop concern (an
-; oversize line is dropped as a whole unit, not silently truncated).
+; Direct and MQTT set this to the number of bytes they can retain this poll.
 ng_c_recv_max:   DW NG_RX_CAPACITY
 
 ; S8 step 8c: ng_c_connect_at/ng_c_env_get parameter cells -- ASCIIZ

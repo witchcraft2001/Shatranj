@@ -29,6 +29,7 @@
  * mqtt_client_id_fixed=7: remaining_length = 2*room_len + 47, total packet
  * length = 2*room_len + 49) before writing connect_packet_ovl below.
  */
+#include <string.h>
 #include "spectrum/transport/mqtt_min.h"
 #include "spectrum/transport/link.h"
 #include "spectrum/config/session.h"
@@ -41,10 +42,7 @@
 extern void ng_up(void);
 extern void ng_close(void);
 extern void ng_c_connect_at(void);
-extern void ng_c_send(void);
 extern unsigned char ng_up_reason;
-extern char *ng_c_send_ptr;
-extern unsigned char ng_c_send_len;
 extern unsigned char ng_v_call_status;
 extern unsigned char ng_v_call_cf;
 extern char *ng_c_connect_host;
@@ -58,13 +56,15 @@ extern char *ng_c_connect_port;
    with the session (no game traffic exists yet). */
 extern void nc_mqtt_reset(void);
 extern void nc_mqtt_pump(void);
-extern void nc_mqtt_feed(const unsigned char *data, unsigned char len);
+extern uint8_t net_send_raw(const uint8_t *packet, uint8_t len);
+extern uint16_t net_mqtt_deferred;
 extern int16_t nc_mqtt_take(void);
-extern const unsigned char *nc_mqtt_packet(void);
+extern unsigned char *nc_mqtt_packet(void);
 extern void nc_mqtt_consume(unsigned char total);
 
 extern void frame_wait(void);
 extern unsigned char frame_counter;
+extern volatile uint16_t frame_ticks;
 extern unsigned char rtc_second;
 
 /* src/sprinter/transport/unet_link.c (WIN1), bridged by tools/gen_sprinter_
@@ -73,54 +73,6 @@ extern unsigned char rtc_second;
 extern void spectrum_net_mqtt_link_reset(void);
 
 #define NC_UNET_NERR_OK 0u
-#define NC_UNET_NERR_BUSY 13u
-/* unet_link.c's NC_SEND_BUSY_RETRY_MAX, same value and same reasoning: a
- * hard backstop, not an expected count. On a healthy link mqtt_ovl_send
- * loops once. */
-#define MQTT_OVL_SEND_BUSY_RETRY_MAX 50u
-
-/* sprinter/transport/net_frame.h's NC_LINK_DOWN, duplicated rather than
-   pulled in via that header for the same reason this file's other unet.inc/
-   net_gate.asm constants are duplicated (see this file's own top-of-file
-   note): nc_mqtt_take() returns this once nc_mark_closed()/nc_mark_lost()
-   latched (via nc_mqtt_pump()'s own NERR_CLOSED/RXF_LOST handling) AND the
-   accumulator holds no complete packet. mqtt_ovl_wait_type() below MUST stop
-   on it instead of polling out its own timeout -- see net_frame.h's own
-   comment on nc_mqtt_take() for the 2026-08-15 MAME finding this fixes (a
-   broker that closed the connection right after a rejected CONNECT, instead
-   of ever sending a CONNACK, left the caller waiting the full ~40s with no
-   way to tell "closed" from "might still arrive"). */
-#define MQTT_OVL_LINK_DOWN (-2)
-
-/*
- * Which step of the connect sequence gave up, plus net_gate.asm's OWN
- * per-call outcome cells at that moment. Read by net_ui_sprinter.c's
- * failure screen (net_ui_show_mqtt_failure).
- *
- * WHY THIS EXISTS AT ALL -- 2026-08-15 MAME finding, and the reason two
- * earlier fix rounds chased the wrong layer: the screen used to report a
- * failed connect with the DLL's own LASTERR text and nothing else. That
- * text is NOT a report of the attempt. It is formatted live out of the
- * DLL's persistent state (unetrtl.asm's STAGE/LAST_NERR/TCP_LAST_FAIL/
- * DIAG_*), all of which survive across calls and none of which is touched
- * when a call fails BEFORE the DLL is entered -- net_gate.asm's own
- * argument-validation paths (ng_connect's oversized host/port, ng_send's
- * bad length) and libman's l_call refusing to dispatch both return without
- * the DLL ever running. So a failure at those points prints the previous
- * successful call's diagnostic verbatim and reads as a fresh report of a
- * completely different stage. ng_v_call_cf/ng_v_call_status, set by
- * ng_c_store_result on EVERY C-wrapper call including the ones that never
- * reach the DLL, are the authoritative outcome; this records them together
- * with the step, so the screen can say what actually happened.
- *
- * These three cells USED to live here, in this overlay's own BSS. They
- * moved to WIN1 (unet_link.c) on 2026-08-15 for a reason that only appeared
- * once activate_side/probe_seat started being dispatched from the frame
- * loop instead of only from the NET screen: this page is not mapped once
- * the overlay returns, so a caller outside it cannot read its BSS at all.
- * The NET screen could (same image); session_sprinter.c cannot, and it is
- * now a caller that has to report why a step failed. WIN1 is the only place
- * both can see. */
 extern unsigned char net_mqtt_fail_step;
 extern unsigned char net_mqtt_fail_cf;
 extern unsigned char net_mqtt_fail_status;
@@ -181,60 +133,42 @@ static uint8_t mqtt_ovl_hex_digit(uint8_t nibble)
    WAIT_LONG (2000 ticks) for the same CONNACK/SUBACK waits. */
 #define MQTT_OVL_WAIT_LONG 2000u
 
-/* Packet id allocator + staging buffer, both local to this overlay --
-   independent of unet_link.c's own net_mqtt_next_id/net_mqtt_tx_packet
-   (WIN1). Safe as a plain WIN3-page-local buffer: LIBMAN.l_call only ever
-   displaces WIN1 (net_gate.asm's own header), and nothing in this file's
-   call chain touches WIN3 itself (no render primitive, no cold-page
-   thunk), so this overlay's own page stays mapped for this buffer's whole
-   lifetime. */
-static uint16_t mqtt_ovl_next_id = 1u;
+/* All outgoing QoS1 PUBLISHes and SUBSCRIBEs share the resident ID allocator.
+ * CONNECT and SUBSCRIBE use private staging on the NET overlay page. */
+extern uint16_t net_mqtt_alloc_id(void);
 static uint8_t mqtt_ovl_packet[SPECTRUM_MQTT_PACKET_MAX];
 
-/* One-slot holding area for a session PUBLISH that arrives while this
- * overlay is waiting for a CONNACK/SUBACK.
- *
- * WHY. mqtt_ovl_wait_type used to simply throw such packets away, under the
- * assumption its own banner states -- "no game session is live at any point
- * this helper is used". S8 step 8f ended that by dispatching activate_side/
- * probe_seat from the frame loop, and the connect-time `meta` subscribe was
- * never safe either: a broker delivers a topic's RETAINED message the
- * instant the subscription lands, which is exactly while this code is still
- * waiting for the SUBACK. The discard is permanent -- the helper never
- * PUBACKs, and this client connects with a clean session, so the broker owes
- * no redelivery before a reconnect.
- *
- * Measured, not assumed: the 2026-08-15 MAME round reported `d1`, one
- * session PUBLISH destroyed, and the guest correspondingly never saw the
- * host's retained H (it recovered only because the host re-announces on a
- * timer).
- *
- * So: hold it instead, and feed it back into the reassembler when the entry
- * returns, where the normal frame-loop read path picks it up. Re-injection
- * puts it after anything that arrived meanwhile -- these are independent
- * MQTT packets, and nothing in this protocol depends on their relative
- * order. A second one while the slot is full is still counted as lost, so
- * net_mqtt_ovl_dropped keeps reporting real loss rather than becoming a
- * number that is always zero. */
-static uint8_t mqtt_ovl_defer[SPECTRUM_MQTT_PACKET_MAX];
-static uint8_t mqtt_ovl_defer_len;
+/* NET stays in its own physical page between dispatches. Store complete
+ * publications here while waiting for SUBACK. The resident reads them before
+ * the live stream, which can already contain part of a later publication. */
+#define MQTT_DEFER_CAP 768u
+static uint8_t mqtt_deferred[MQTT_DEFER_CAP];
+static uint16_t mqtt_defer_end;
 
-static void mqtt_ovl_defer_flush(void)
+static uint8_t mqtt_ovl_defer(uint8_t len)
 {
-    if (mqtt_ovl_defer_len != 0u) {
-        nc_mqtt_feed(mqtt_ovl_defer, mqtt_ovl_defer_len);
-        mqtt_ovl_defer_len = 0u;
+    uint16_t start = mqtt_defer_end - net_mqtt_deferred;
+    uint16_t i;
+    if (net_mqtt_deferred + len + 1u > MQTT_DEFER_CAP) return 0u;
+    if (mqtt_defer_end + len + 1u > MQTT_DEFER_CAP) {
+        for (i = 0u; i < net_mqtt_deferred; ++i)
+            mqtt_deferred[i] = mqtt_deferred[start + i];
+        mqtt_defer_end = net_mqtt_deferred;
     }
+    mqtt_deferred[mqtt_defer_end++] = len;
+    memcpy(mqtt_deferred + mqtt_defer_end, nc_mqtt_packet(), len);
+    mqtt_defer_end += len;
+    net_mqtt_deferred += len + 1u;
+    return 1u;
 }
 
-static uint16_t mqtt_ovl_alloc_id(void)
+/* Peek only. The resident commits the record after accepting its PUBACK. */
+unsigned char net_mqtt_peek_deferred_ovl(void)
 {
-    uint16_t id = mqtt_ovl_next_id++;
-
-    if (mqtt_ovl_next_id == 0u) {
-        mqtt_ovl_next_id = 1u;
-    }
-    return id;
+    const uint8_t *p = mqtt_deferred + (mqtt_defer_end - net_mqtt_deferred);
+    uint8_t len = *p++;
+    memcpy(nc_mqtt_packet(), p, len);
+    return len;
 }
 
 static void mqtt_ovl_topic(char *out, const char *suffix)
@@ -247,84 +181,30 @@ static void mqtt_ovl_topic(char *out, const char *suffix)
     (void)spectrum_append_text(p, suffix);
 }
 
-/* Busy-retry ladder as documented in docs/UNETRTL.md and already run by
- * unet_link.c's DIRECT send_text and its net_mqtt_send_raw: a BUSY TCP
- * channel is drained, given a frame, and retried -- it is not a failure.
- * This mattered once activate_side started running from the frame loop
- * (S8 step 8f) rather than only from the NET screen: four SUBSCRIBEs
- * back-to-back with SUBACKs still arriving is exactly when uNet says BUSY,
- * and reporting that as a dead link produced "Activate side failed" on a
- * perfectly healthy connection.
- *
- * NOT `return (!cf && status == OK) ? 1u : 0u;` -- sccz80 miscompiles a
- * ternary whose condition contains && or ||, and this one silently made
- * every MQTT CONNECT look like a failed send (2026-08-15 MAME finding,
- * three rounds). tools/check_sccz80_codegen.py is the gate; see its own
- * header for the emitted-code signature. */
 static uint8_t mqtt_ovl_send(uint8_t len)
 {
-    uint8_t retry;
-
-    if (len == 0u) {
-        return 0u;
-    }
-    for (retry = 0u; retry < MQTT_OVL_SEND_BUSY_RETRY_MAX; ++retry) {
-        /* Drain BEFORE the send. UNETRTL.md: "The consumer must drain
-         * pending data before another SEND on the same channel" -- the DLL
-         * retains a payload-bearing ACK in the channel's own queue while
-         * SEND waits, and a SEND issued with that queue occupied cannot
-         * finish its stop-and-wait handshake. Harmless at connect time
-         * (nothing is queued); load-bearing from the frame loop, where the
-         * broker is mid-burst. */
-        nc_mqtt_pump();
-        ng_c_send_ptr = (char *)mqtt_ovl_packet;
-        ng_c_send_len = len;
-        ng_c_send();
-        if (ng_v_call_cf) {
-            return 0u;
-        }
-        if (ng_v_call_status == NC_UNET_NERR_OK) {
-            return 1u;
-        }
-        if (ng_v_call_status != NC_UNET_NERR_BUSY) {
-            return 0u;
-        }
-        nc_mqtt_pump();
-        frame_wait();
-    }
-    return 0u;
+    if (!len) return 0u;
+    return net_send_raw(mqtt_ovl_packet, len);
 }
 
-/* Non-blocking poll, retried up to `frames` times: pump whatever uNet has
-   queued into the reassembler, take one packet, check its type. wanted==0
-   accepts any type (unused here, kept for shape parity with ZX's own
-   mqtt_wait_packet_into). Any OTHER packet type seen while waiting is
-   simply dropped -- no game session is live yet at any point this helper
-   is used (open_session/subscribe run before the caller's own configure()
-   has anything for poll.c to classify), so there is nothing to preserve
-   it for. */
+/* Queue early session publications in arrival order until the requested
+ * broker response is received or the connection attempt ends. */
 static uint8_t mqtt_ovl_wait_type(uint8_t wanted, uint16_t frames)
 {
-    while (frames-- != 0u) {
+    const uint16_t start = frame_ticks;
+    while ((uint16_t)(frame_ticks - start) < frames) {
         int16_t total;
 
         nc_mqtt_pump();
         total = nc_mqtt_take();
-        if (total == (int16_t)MQTT_OVL_LINK_DOWN) {
+        if (total < 0) {
             return 0u;
         }
         if (total > 0) {
             uint8_t type = spectrum_mqtt_type(nc_mqtt_packet(), (uint8_t)total);
 
-            if (wanted == 0u || type == wanted) {
-                if ((uint16_t)total <= SPECTRUM_MQTT_PACKET_MAX) {
-                    const uint8_t *src = nc_mqtt_packet();
-                    uint8_t i;
-
-                    for (i = 0u; i < (uint8_t)total; ++i) {
-                        mqtt_ovl_packet[i] = src[i];
-                    }
-                }
+            if (type == wanted) {
+                memcpy(mqtt_ovl_packet, nc_mqtt_packet(), (uint8_t)total);
                 nc_mqtt_consume((uint8_t)total);
                 return 1u;
             }
@@ -332,25 +212,9 @@ static uint8_t mqtt_ovl_wait_type(uint8_t wanted, uint16_t frames)
                must survive (see mqtt_ovl_defer above); anything else --
                PUBACK, a stale SUBACK, PINGRESP -- carries nothing this
                session needs and is dropped as before. */
-            if (type == SPECTRUM_MQTT_PUBLISH) {
-                if ((uint16_t)(mqtt_ovl_defer_len + total) <=
-                        SPECTRUM_MQTT_PACKET_MAX) {
-                    const uint8_t *src = nc_mqtt_packet();
-                    uint8_t j;
-
-                    /* Appended, not one-slot: activate_side runs FOUR
-                       subscribes and each one's retained snapshot arrives
-                       inside the next one's SUBACK wait, so a single slot
-                       would still lose three of them. The buffer is a byte
-                       stream exactly like the accumulator it feeds back
-                       into, so packets simply stack. */
-                    for (j = 0u; j < (uint8_t)total; ++j) {
-                        mqtt_ovl_defer[mqtt_ovl_defer_len + j] = src[j];
-                    }
-                    mqtt_ovl_defer_len = (uint8_t)(mqtt_ovl_defer_len + total);
-                } else if (net_mqtt_ovl_dropped != 255u) {
-                    ++net_mqtt_ovl_dropped;
-                }
+            if (type == SPECTRUM_MQTT_PUBLISH && !mqtt_ovl_defer((uint8_t)total)) {
+                ++net_mqtt_ovl_dropped;
+                return 0u;
             }
             nc_mqtt_consume((uint8_t)total);
         }
@@ -366,7 +230,7 @@ static uint8_t mqtt_ovl_subscribe_suffix(const char *suffix)
     uint16_t id;
 
     mqtt_ovl_topic(topic, suffix);
-    id = mqtt_ovl_alloc_id();
+    id = net_mqtt_alloc_id();
     len = spectrum_mqtt_subscribe(mqtt_ovl_packet, SPECTRUM_MQTT_PACKET_MAX,
                                   id, topic);
     if (!mqtt_ovl_send(len)) {
@@ -529,8 +393,9 @@ unsigned char net_mqtt_connect_start_ovl(void)
 {
     uint8_t len;
 
-    mqtt_ovl_next_id = 1u;
     net_mqtt_fail_step = 0u;
+    net_mqtt_deferred = 0u;
+    mqtt_defer_end = 0u;
 
     /* The reassembler state THIS overlay is about to poll -- accumulator
      * plus the nc_fatal latch it SHARES with the DIRECT line splitter.
@@ -593,14 +458,10 @@ unsigned char net_mqtt_connect_start_ovl(void)
         if (!mqtt_ovl_activate_side()) {
             return mqtt_ovl_abandon(net_mqtt_fail_step);
         }
-        (void)spectrum_net_mqtt_publish_setup(
-            netchesszx_session_is_host()
-                ? SPECTRUM_LINK_MQTT_SETUP_RETAINED
-                : SPECTRUM_LINK_MQTT_SETUP_LIVE);
+        if (!spectrum_net_mqtt_publish_setup(netchesszx_session_is_host()
+                ? SPECTRUM_LINK_MQTT_SETUP_RETAINED : SPECTRUM_LINK_MQTT_SETUP_LIVE))
+            return mqtt_ovl_abandon(MQTT_FAIL_ACTIVATE);
     }
-    /* Hand back anything the SUBACK waits above had to hold -- the retained
-       `meta` announcement lands during exactly that window. */
-    mqtt_ovl_defer_flush();
     return 1u;
 }
 
@@ -608,16 +469,11 @@ unsigned char net_mqtt_connect_start_ovl(void)
 unsigned char net_mqtt_activate_side_ovl(void)
 {
     if (!mqtt_ovl_activate_side()) {
-        mqtt_ovl_defer_flush();
         return 0u;
     }
-    (void)spectrum_net_mqtt_publish_setup(
-        netchesszx_session_is_host()
-            ? SPECTRUM_LINK_MQTT_SETUP_RETAINED
-            : SPECTRUM_LINK_MQTT_SETUP_LIVE);
-    /* Four subscriptions land here, and each one's retained snapshot
-       arrives while the NEXT one is still waiting for its SUBACK. */
-    mqtt_ovl_defer_flush();
+    if (!spectrum_net_mqtt_publish_setup(netchesszx_session_is_host()
+            ? SPECTRUM_LINK_MQTT_SETUP_RETAINED : SPECTRUM_LINK_MQTT_SETUP_LIVE))
+        return mqtt_ovl_fail(MQTT_FAIL_ACTIVATE);
     return 1u;
 }
 
@@ -644,12 +500,5 @@ unsigned char net_preflight_ovl(void)
    ovl. */
 unsigned char net_mqtt_probe_seat_ovl(void)
 {
-    unsigned char ok = mqtt_ovl_subscribe_suffix(
-        spectrum_net_mqtt_presence_suffix());
-
-    /* The whole point of the probe is the retained O this subscription
-       delivers -- and it arrives inside the SUBACK wait. Dropping it made
-       the probe unable to ever see an occupied seat. */
-    mqtt_ovl_defer_flush();
-    return ok;
+    return mqtt_ovl_subscribe_suffix(spectrum_net_mqtt_presence_suffix());
 }

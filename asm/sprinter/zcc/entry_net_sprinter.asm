@@ -15,9 +15,9 @@ EXTERN _net_host_wait_ovl, _net_prepare_ovl, _net_hello_ovl, _net_host_close_ovl
 
 EXTERN _net_network_ovl
 
-EXTERN _net_hello_tick_ovl
+EXTERN _net_hello_tick_ovl, _net_mqtt_peek_deferred_ovl
 
-    DEFB 11
+    DEFB 12
     DW _net_mqtt_connect_start_ovl_entry   ; SPECTRUM_OVL_MQTT_CONNECT_START = 0
     DW _net_mqtt_activate_side_ovl_entry   ; SPECTRUM_OVL_MQTT_CONNECT_ACTIVATE = 1
     DW _net_preflight_ovl_entry            ; SPECTRUM_OVL_NET_PREFLIGHT = 2
@@ -29,6 +29,7 @@ EXTERN _net_hello_tick_ovl
     DW _net_host_close_ovl
     DW _net_network_ovl
     DW _net_hello_tick_ovl
+    DW _net_mqtt_peek_deferred_ovl
 
 DEFC _net_mqtt_connect_start_ovl_entry = _net_mqtt_connect_start_ovl
 DEFC _net_mqtt_activate_side_ovl_entry = _net_mqtt_activate_side_ovl

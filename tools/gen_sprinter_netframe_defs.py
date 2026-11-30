@@ -40,6 +40,7 @@ from pathlib import Path
 NETFRAME_RESIDENT_SYMBOLS = [
     "nc_smoke",
     "nc_init",
+    "nc_fatal",
     "nc_feed",
     "nc_line_pop",
     "nc_mark_closed",
@@ -120,6 +121,9 @@ NETFRAME_RESIDENT_SYMBOLS = [
     "nc_mqtt_take",
     "nc_mqtt_packet",
     "nc_mqtt_consume",
+    "net_mqtt_tx_packet",
+    "net_mqtt_alloc_id",
+    "net_payload_scratch",
     "nc_mqtt_pump",
 ]
 
@@ -320,6 +324,10 @@ def _clean_fixture() -> str:
         "_nc_mqtt_packet                        = $A190 ; addr, public, , "
         "src_sprinter_transport_net_frame_c, code_compiler, "
         "src/sprinter/transport/net_frame.c::nc_mqtt_packet::0::0:6\n"
+        "_nc_fatal = $A210 ; addr, public, , net_frame, bss_compiler, net_frame.c:2\n"
+        "_net_payload_scratch = $A300 ; addr, public, , net_frame, bss_compiler, net_frame.c:3\n"
+        "_net_mqtt_alloc_id = $A308 ; addr, public, , net_frame, code_compiler, net_frame.c:4\n"
+        "_net_mqtt_tx_packet = $A200 ; addr, public, , net_frame, bss_compiler, net_frame.c:1\n"
         "_nc_mqtt_consume                       = $A1A0 ; addr, public, , "
         "src_sprinter_transport_net_frame_c, code_compiler, "
         "src/sprinter/transport/net_frame.c::nc_mqtt_consume::0::0:6\n"

@@ -208,6 +208,7 @@ PLATFORM_SYMBOLS = [
     "im2_uninstall",
     "canary_check",
     "frame_wait",
+    "frame_ticks",
     "exit_stand",
     # im2_s1.asm -- non-blocking keyboard poll, called every frame from
     # the frame loop (S5 substep 3, input handling's first slice).
@@ -373,6 +374,7 @@ PLATFORM_TEST_SYMBOLS = [
     "ng_c_send_ptr",
     "ng_c_send_len",
     "ng_v_call_status",
+    "ng_dll_name",
     "ng_v_call_len",
     "ng_v_call_flags",
     "ng_v_call_cf",
@@ -385,6 +387,7 @@ PLATFORM_TEST_SYMBOLS = [
     # to assert on Sprinter's read-payload pacing (S9 MQTT-lag fix,
     # 2026-08-19).
     "frame_wait",
+    "frame_ticks",
 ]
 
 
@@ -497,6 +500,7 @@ def _clean_fixture() -> str:
         "exit_stand: EQU 0x00008160\n"
         "key_poll: EQU 0x00008165\n"
         "key_code: EQU 0x00008170\n"
+        "frame_ticks: EQU 0x00008172\n"
         "frame_counter: EQU 0x00008172\n"
         "ng_call: EQU 0x00008900\n"
         "ng_c_store_result: EQU 0x00008910\n"

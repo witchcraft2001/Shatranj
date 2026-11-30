@@ -172,6 +172,11 @@ int main(void) {
     }
     reset();direct_host.enabled=1;direct_host.port=5000;listen_error=13;retry_once=1;
     assert(net_host_wait_ovl());assert(direct_host.enabled);assert(listen_calls==2);
+    /* A failed RECV can leave the LOST bit set in IX. Report the failure
+     * once instead of treating stale flags as a new guest disconnect. */
+    reset(); direct_host.enabled=1; direct_host.port=5000;
+    recv_error=11; recv_lost=1; cancel_after_listens=2;
+    assert(!net_host_wait_ovl()); assert(failure_shown); assert(listen_calls==1);
     reset();ng_caps=0;net_ui_role=1;assert(net_ui_try_connect()); /* JOIN does not require LISTEN */
     for (i=0;i<2;++i) {
         reset();direct_host.enabled=1;direct_host.port=5000;cancel_after_listens=2;

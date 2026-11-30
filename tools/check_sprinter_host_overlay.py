@@ -8,12 +8,12 @@ NAMES = ('host_listen', 'host_status', 'host_unlisten', 'host_rx_pause', 'host_r
 ENTRIES = ('net_mqtt_connect_start_ovl', 'net_mqtt_activate_side_ovl',
            'net_preflight_ovl', 'net_mqtt_probe_seat_ovl', 'net_join_ui_ovl',
            'net_host_wait_ovl', 'net_prepare_ovl', 'net_hello_ovl',
-           'net_host_close_ovl', 'net_network_ovl', 'net_hello_tick_ovl')
+           'net_host_close_ovl', 'net_network_ovl', 'net_hello_tick_ovl', 'net_mqtt_peek_deferred_ovl')
 def check(blob, symbols):
     table_end = 1 + 2 * len(ENTRIES)
     assert len(blob) >= table_end, 'truncated NET entry table'
     assert len(blob) <= 12288, 'NET exceeds its slot'
-    assert blob[0] == len(ENTRIES), 'NET table must be first, with 11 entries'
+    assert blob[0] == len(ENTRIES), 'NET table must be first, with the expected entry count'
     for i, name in enumerate(ENTRIES):
         address = int.from_bytes(blob[1+2*i:3+2*i], 'little')
         assert 0xc000 + table_end <= address < 0xc000 + len(blob), f'NET entry {i} outside NET payload'

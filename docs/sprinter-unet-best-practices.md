@@ -136,8 +136,9 @@ with explicit overflow handling instead. Keep critical sections limited to
 shared-state updates; never hold them around the DLL call.
 
 Bound both calls and bytes per main-loop iteration, and yield to application
-work between batches. Shatranj currently requests at most 255 bytes per receive
-call and makes at most two polls per pump; the second requires `RXF_MORE`.
+work between batches. Direct and MQTT request at most the free space in their 223-byte receive
+buffer. A full buffer skips the DLL call. Each pump makes at most two polls,
+and the second requires `RXF_MORE`.
 These bounds prevent an application-level drain loop from running forever,
 but they do not bound the time inside one call. Poll often enough for the
 traffic and hardware buffers; `STATUS` does not replace servicing `RECV`.
@@ -155,7 +156,10 @@ send mode, so this is guidance for a future scheduler change.
 Inspect both result layers: CF reports a dispatcher failure, while A reports
 the UNET status after successful dispatch. Respect returned byte counts and
 `RXF_MORE`, `RXF_LOST` and `NERR_CLOSED`; transport success alone does not prove
-application-level delivery. Preserve buffers and DLL state in stable memory.
+application-level delivery. On RECV, check CF and A before using DE or IX.
+Accept final bytes with `NERR_CLOSED`. An uncertain partial SEND ends the
+stream, since replaying the packet can duplicate its prefix. Preserve buffers
+and DLL state in stable memory.
 As required by the ABI, all argument buffers must be wholly below `0xC000`
 and outside the DLL's mapped 16 KiB window. Account for any additional mapping
 performed by the chosen backend when placing the stack and ISR state.

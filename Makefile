@@ -1466,6 +1466,9 @@ $(SPRINTER_PLATFORM_DEFS_ASM): tools/gen_sprinter_platform_defs.py $(SPRINTER_PL
 	$(PYTHON) tools/gen_sprinter_platform_defs.py --sym $(SPRINTER_PLATFORM_PRIMITIVES_SYM) \
 		--out $(SPRINTER_PLATFORM_DEFS_ASM)
 
+# Define header prerequisites before any of the independent Sprinter C links.
+SPRINTER_C_HEADERS := $(wildcard src/*.h src/*/*.h src/*/*/*.h)
+
 # net_frame.c (S7, port.md section 3.7): the fourth splice blob, built
 # independently of the resident C image with its own crt0 (net_core_crt0.
 # asm) at a fixed ORG (fixed_layout.json's NET_FRAME_C_ADDR) -- same
@@ -1484,6 +1487,11 @@ SPRINTER_NET_FRAME_C_DEPS := $(SPRINTER_NET_FRAME_C_SRC) $(SPRINTER_C_HEADERS) \
                              $(SPRINTER_NET_CORE_CRT0) \
                              $(SPRINTER_PLATFORM_DEFS_ASM) $(SPRINTER_LAYOUT_INC)
 
+ifeq ($(wildcard $(SPRINTER_NET_FRAME_C_MAP)),)
+.PHONY: sprinter-missing-net-map
+$(SPRINTER_NET_FRAME_C_BIN): sprinter-missing-net-map
+endif
+
 $(SPRINTER_NET_FRAME_C_BIN): $(SPRINTER_NET_FRAME_C_DEPS) | $(SPRINTER_BUILD_DIR)
 	$(ZCC) +pps -clib=default -SO3 -Isrc -I$(SPRINTER_ASM_DIR)/zcc -I$(SPRINTER_GENERATED_DIR) \
 		-DNETCHESSZX_SPRINTER -DNETCHESSZX_FIXED_LOW_RAM \
@@ -1499,7 +1507,9 @@ $(SPRINTER_NET_FRAME_C_MAP): $(SPRINTER_NET_FRAME_C_BIN)
 
 SPRINTER_NETFRAME_DEFS_ASM := $(SPRINTER_GENERATED_DIR)/netframe_defs.asm
 
-$(SPRINTER_NETFRAME_DEFS_ASM): tools/gen_sprinter_netframe_defs.py $(SPRINTER_NET_FRAME_C_MAP) \
+# The map is a side effect of linking the blob. GNU Make 3.81 can cache its
+# old timestamp before that link runs, so depend directly on the binary too.
+$(SPRINTER_NETFRAME_DEFS_ASM): tools/gen_sprinter_netframe_defs.py $(SPRINTER_NET_FRAME_C_BIN) $(SPRINTER_NET_FRAME_C_MAP) \
                                | $(SPRINTER_GENERATED_DIR)
 	$(PYTHON) tools/gen_sprinter_netframe_defs.py --map $(SPRINTER_NET_FRAME_C_MAP) \
 		--out $(SPRINTER_NETFRAME_DEFS_ASM)
@@ -1653,20 +1663,6 @@ SPRINTER_OVERLAY_ATLAS_TABLE_ASM := $(SPRINTER_ASM_DIR)/zcc/overlay_atlas_table_
 # generated stubs for everything else (cold_thunks.asm).
 SPRINTER_RENDER_SHIM_ASM := $(SPRINTER_ASM_DIR)/zcc/render_shim.asm
 SPRINTER_RESIDENT_C_MAP := $(SPRINTER_BUILD_DIR)/resident_c.map
-
-# Every checked-in header any Sprinter C target can include. The rules below
-# listed .c files only, so editing a header changed nothing Make could see
-# and the affected .bin was silently NOT rebuilt -- a stale-artifact hazard
-# of exactly the kind this port has already paid for twice (see
-# SPRINTER_OVERLAY_PAGE_TOOL above, and docs/sprinter-testnotes/S9.md's
-# chat-key round). Found again 2026-08-18: a chat_sprinter.h fix appeared to
-# cost 0 bytes because resident_c.bin had not actually been recompiled.
-# Deliberately a coarse wildcard rather than a hand-maintained per-target
-# list: over-rebuilding costs seconds, under-rebuilding ships wrong bytes,
-# and a hand-maintained list is one more thing that drifts silently. The
-# GENERATED headers are not here -- they have their own variables
-# ($(SPRINTER_LAYOUT_H)) and are already listed where they matter.
-SPRINTER_C_HEADERS := $(wildcard src/*.h src/*/*.h src/*/*/*.h)
 
 # C_IMAGE_ENTRY_ADDR read from the JSON at recipe time (not hand-duplicated)
 # so trampoline.asm's JP target and zcc's CRT_ORG_CODE can never drift apart.

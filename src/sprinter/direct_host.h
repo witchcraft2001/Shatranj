@@ -33,6 +33,7 @@ typedef char direct_host_state_fits_lowram[
 #define SPRINTER_NET_CLOSE 8u
 #define SPRINTER_NET_NETWORK 9u
 #define SPRINTER_NET_HELLO_TICK 10u
+#define SPRINTER_NET_PEEK_DEFERRED 11u
 /* Dispatch result: defer cleanup to the application after NET has returned.
  * The overlay dispatcher has one saved WIN3 page and cannot nest. */
 #define SPRINTER_NET_FAILED 2u
