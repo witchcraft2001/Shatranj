@@ -11,6 +11,9 @@ import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 PROFILE = ROOT / 'build/zxnext'
+LOCAL_EMULATOR = PROFILE / 'mame_zxnext'
+# The AT 1.3 profile supports both outbound connections and TCP listening.
+ESP_OPTIONS = ['-rs232_esp', 'esp8266_at,bios=at13']
 # Official FPGA boot ROM, extracted without modification from its VHDL array.
 # This is the v30100 BIOS supported by the Next-capable local MAME build.
 BOOT_NAME = 'boot-30100.bin'
@@ -71,12 +74,17 @@ def main():
     nex = Path(sys.argv[1]).resolve()
     if not nex.is_file() or nex.read_bytes()[:4] != b'Next':
         raise ValueError(f'Not a Next NEX image: {nex}')
-    emulator = shutil.which(os.environ.get('ZXNEXT_MAME', 'mame'))
+    default_emulator = str(LOCAL_EMULATOR) if LOCAL_EMULATOR.is_file() else 'mame_zxnext'
+    emulator = shutil.which(os.environ.get('ZXNEXT_MAME', default_emulator))
     if emulator is None:
-        raise ValueError('Next-capable MAME not found; set ZXNEXT_MAME')
+        raise ValueError('mame_zxnext not found; see docs/zxnext-emulator.md or set ZXNEXT_MAME')
     emulator = str(Path(emulator).resolve())
-    media = subprocess.check_output([emulator, 'tbblue', '-listmedia'], text=True)
-    if '.nex' not in media:
+    media = subprocess.run([emulator, 'tbblue', *ESP_OPTIONS, '-listmedia'],
+                           capture_output=True, text=True)
+    if media.returncode:
+        raise ValueError(f'MAME could not attach the ESP8266 to ZX Next: {media.stderr.strip()}\n'
+                         'Use an ESP-enabled mame_zxnext build (see docs/zxnext-emulator.md).')
+    if '.nex' not in media.stdout:
         raise ValueError('This MAME cannot load NEX snapshots; set ZXNEXT_MAME to a Next-capable build')
     rompath = Path(os.environ.get('ZXNEXT_ROMPATH', PROFILE / 'roms')).resolve()
     ensure_boot(rompath)
@@ -84,7 +92,7 @@ def main():
     for directory in ('cfg', 'nvram', 'diff', 'snap'):
         (PROFILE / directory).mkdir(parents=True, exist_ok=True)
     command = [
-        emulator, 'tbblue', '-bios', 'v30100', '-rompath', str(rompath),
+        emulator, 'tbblue', *ESP_OPTIONS, '-bios', 'v30100', '-rompath', str(rompath),
         '-autoboot_delay', '0', '-autoboot_script', str(ROOT / 'tools/zxnext_boot.lua'),
         '-cfg_directory', str(PROFILE / 'cfg'),
         '-nvram_directory', str(PROFILE / 'nvram'),

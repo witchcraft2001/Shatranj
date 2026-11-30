@@ -145,7 +145,6 @@ COLD_THUNK_SYMBOLS = [
     # and puts that page back, so the overlay resumes normally on return.
     "spectrum_render_fileui_frame",
     "spectrum_render_ikkle_at",
-    "spectrum_render_fileui_select",
     # --- src/spectrum/ui/gui.c (S7 step 5) ---------------------------------
     # gui.c moved into the page whole. These are the entries WIN1 actually
     # calls (main.c's frame loop and menu actions, fileui.c, saveload.c);

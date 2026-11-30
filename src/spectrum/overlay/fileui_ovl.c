@@ -55,6 +55,12 @@ void esx_readdir(void);
 #define FILEUI_ATTR_DIR 0x10u
 
 #ifdef NETCHESSZX_SPRINTER
+#include "sprinter/ui_sprinter.h"
+
+/* Keep the row text in the mapped overlay for focus changes. Navigation
+   repaints two cached rows without rescanning the directory. */
+static char fileui_lines[FILEUI_SLOTS][FILEUI_LINE_WIDTH + 1u];
+
 /* Sprinter has no fixed config directory: saves live next to the EXE
    (spectrum_platform_save_dir(), same S6 decision as saveload_ovl.c's own
    ifdef). fileui_dir is referenced by value at every call site below, so a
@@ -249,7 +255,11 @@ static char *fileui_two(char *q, uint8_t v)
 /* "NAME     DD-MM-YY HH:MM" from the dirent name and FAT stamp. */
 static void fileui_row(uint8_t slot, const char *name)
 {
+#ifdef NETCHESSZX_SPRINTER
+    char *line = fileui_lines[slot];
+#else
     char line[FILEUI_LINE_WIDTH + 1u];
+#endif
     char *q = line;
     const unsigned char *s = fileui_stamp;
     uint8_t v;
@@ -298,6 +308,25 @@ static void fileui_row(uint8_t slot, const char *name)
                 name ? FILEUI_ATTR_SAVED : FILEUI_ATTR_FREE, line);
 }
 
+#ifdef NETCHESSZX_SPRINTER
+static void fileui_paint_focus(uint8_t slot, uint8_t attr)
+{
+    fileui_text((uint8_t)(FILEUI_ROW_FIRST + slot), FILEUI_COL_ITEM, attr,
+                fileui_lines[slot]);
+}
+
+uint8_t fileui_focus_ovl(uint8_t *ctx) __z88dk_fastcall
+{
+    uint8_t prev = ctx[SPECTRUM_OVL_CTX_FILEUI_KEY];
+    uint8_t attr = prev < spectrum_fileui_count ? FILEUI_ATTR_SAVED : FILEUI_ATTR_FREE;
+
+    fileui_paint_focus(prev, attr);
+    fileui_paint_focus(ctx[SPECTRUM_OVL_CTX_FILEUI_SEL], SPRINTER_UI_ATTR_FOCUS);
+    ctx[SPECTRUM_OVL_CTX_FILEUI_ACTION] = SPECTRUM_OVL_FILEUI_ACT_NONE;
+    return 1u;
+}
+#endif
+
 static void fileui_footer(void)
 {
     static const char footer[] = "ENTER-LOAD/SAVE  E-ERASE";
@@ -308,8 +337,8 @@ static void fileui_footer(void)
 
 uint8_t fileui_render_ovl(uint8_t *ctx) __z88dk_fastcall
 {
-    static const char header[] = " SAVED GAMES";
 #ifdef NETCHESSZX_SPRINTER
+    static const char header[] = "SAVED GAMES";
     /* ZX/Next print this legend and each data row (fileui_row's own
        "NAME     DD-MM-YY HH:MM") through a fixed-width font, where equal
        character counts land in the same pixel column -- this port's own
@@ -318,13 +347,13 @@ uint8_t fileui_render_ovl(uint8_t *ctx) __z88dk_fastcall
        being the same length in characters, leaving the legend's "TIME"
        about 10px left of where the data rows' actual time text starts
        (tester report, S6 MAME round 7). Measured directly from font.bin's
-       own packed-column-width table (same method as render_core.asm's
-       FILEUI_HEADER_TEXT_X): 3 extra spaces here closes the gap to within
+       own packed-column-width table: 3 extra spaces here close the gap to within
        a couple of px, same order of error the NAME/DATE columns already
        have and nobody has flagged. Sprinter-only: ZX/Next's own fixed-
        width font needs the original spacing. */
     static const char legend[] = "NAME     DATE        TIME";
 #else
+    static const char header[] = " SAVED GAMES";
     static const char legend[] = "NAME     DATE     TIME";
 #endif
     unsigned char ent[FILEUI_DIRENT_MAX];
@@ -372,7 +401,11 @@ uint8_t fileui_render_ovl(uint8_t *ctx) __z88dk_fastcall
     }
     spectrum_fileui_count = count;
     spectrum_fileui_used_mask = used;
+#ifdef NETCHESSZX_SPRINTER
+    fileui_paint_focus(sel, SPRINTER_UI_ATTR_FOCUS);
+#else
     spectrum_render_fileui_select((uint16_t)(1u << 8) | sel);
+#endif
     return 1u;
 }
 

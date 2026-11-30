@@ -2,8 +2,7 @@
  * = 9u, src/spectrum/overlay/overlay.h). Entries 0-4 on that id are shared
  * with ZX/Next (RENDER/BEGIN_EMPTY/STOP_CLEAR/KEY/HISTORY_ADD, overlay.h's
  * own definitions -- chat_sprinter.c implements all five with the same
- * semantics); entries 5-7 below exist only on this port (the chat log this
- * overlay also owns, ZX/Next's own equivalent is GUI_LOG(2)'s ADD_CHAT).
+ * semantics). Sprinter adds the chat log entries and a caret tick.
  *
  * Deliberately NOT added to src/spectrum/overlay/overlay.h: that header's
  * id/entry numbering is machine-checked against docs/abi_manifest.baseline.
@@ -20,6 +19,7 @@
 #define SPECTRUM_OVL_INPUT_EDIT_ADD_CHAT 5u
 #define SPECTRUM_OVL_INPUT_EDIT_RESET_CHAT 6u
 #define SPECTRUM_OVL_INPUT_EDIT_RENDER_CHAT 7u
+#define SPECTRUM_OVL_INPUT_EDIT_TICK 8u
 
 /* chat_key_ovl's own return value (L register), read by main.c's frame
  * loop after every dispatched key.

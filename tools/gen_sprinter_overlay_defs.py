@@ -96,7 +96,6 @@ OVERLAY_RESIDENT_SYMBOLS = [
     "spectrum_fileui_used_mask",
     "spectrum_render_fileui_frame",
     "spectrum_render_ikkle_at",
-    "spectrum_render_fileui_select",
     # S7: SAVELOAD/FILEUI call this between esx_* I/O steps so a live
     # DIRECT session keeps servicing traffic while blocked on disk I/O
     # (was dss_fileio.asm's S6-era no-op; now unet_link.c's real
@@ -421,9 +420,6 @@ def _clean_fixture() -> str:
         "asm_sprinter_zcc_cold_thunks_asm, code_user, "
         "build/sprinter/generated/cold_thunks.asm:1\n"
         "_spectrum_render_ikkle_at       = $4B68 ; addr, public, , "
-        "asm_sprinter_zcc_cold_thunks_asm, code_user, "
-        "build/sprinter/generated/cold_thunks.asm:1\n"
-        "_spectrum_render_fileui_select  = $4B70 ; addr, public, , "
         "asm_sprinter_zcc_cold_thunks_asm, code_user, "
         "build/sprinter/generated/cold_thunks.asm:1\n"
         "_spectrum_net_background_drain  = $4B50 ; addr, public, , "

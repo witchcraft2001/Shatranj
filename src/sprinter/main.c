@@ -1461,6 +1461,11 @@ void main(void) {
             }
         }
 
+        if (chat_input_mode) {
+            (void)spectrum_overlay_exec_cached(SPECTRUM_OVL_INPUT_EDIT,
+                                               SPECTRUM_OVL_INPUT_EDIT_TICK);
+        }
+
         /* S7 step 5: the DIRECT session, when there is one. Deliberately
            last in the frame, after every local effect has been applied and
            painted -- an incoming move should never race a local one that

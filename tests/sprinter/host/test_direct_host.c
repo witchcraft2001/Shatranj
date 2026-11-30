@@ -52,7 +52,7 @@ void key_poll(void) {
     if (cancel || (cancel_after_listens && listen_calls >= cancel_after_listens) ||
         failure_shown || !(ng_caps&32)) key_code=0x8a; }
 void spectrum_render_fileui_frame(void) {}
-void spectrum_render_ikkle_at(const char *s) { assert(strlen(s+3)<56); if(strstr(s+3,"FAILED"))failure_shown=1; }
+void spectrum_render_ikkle_at(const char *s) { assert(strlen(s+3)<57); if(strstr(s+3,"FAILED"))failure_shown=1; }
 void spectrum_gui_clear_cursor_coords(void) {}
 void spectrum_gui_restore_board_area(void) {}
 void saveload_full_redraw(void) {}

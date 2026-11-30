@@ -1,7 +1,7 @@
 ; Cold rendering primitives, split out of render_core.asm (S7 step 4
 ; byte-budget ladder): the boot-only paints (video_clear_both_buffers,
 ; render_banner), the FLIP-only one (render_coord_labels) and the whole
-; FILEUI screen (spectrum_render_fileui_frame/_ikkle_at/_select, S6 plan
+; FILEUI screen (spectrum_render_fileui_frame/_ikkle_at, S6 plan
 ; step 4).
 ;
 ; z88dk-z80asm module, linked into the WIN3 cold page (asm/sprinter/zcc/
@@ -10,7 +10,7 @@
 ; concern, not because they live anywhere different any more. Read
 ; render_core.asm's header for the placement rationale and the window
 ; safety argument; everything there applies verbatim to this file, and
-; callers reach these three entry points through the same generated
+; callers reach the entry points through generated
 ; eight-byte WIN1 stubs (tools/gen_sprinter_cold_thunks.py).
 ;
 ; Local labels use z88dk-z80asm's own "@name" convention, same as
@@ -291,60 +291,26 @@ render_coord_labels:
 ; that one was never broken -- MAME round 3). Column units are 8px
 ; character cells, same as text_print everywhere else.
 ;
-; No attribute plane on this hardware (direct 4bpp pixel framebuffer, not
-; ZX's separate ink/paper attribute cells -- _spectrum_render_connection's
-; own comment on the same limitation, render_core.asm) -- fileui_ovl.c's
-; five ZX-style attr byte values (FILEUI_ATTR_HEADER/LEGEND/SAVED/FREE/
-; FOOTER) are translated into this port's own bg<<4|fg palette bytes below,
-; not reused verbatim. The row-select highlight (spectrum_render_fileui_
-; select) cannot be a ZX-style attribute-only inversion for the same
-; reason, and it is called without the row's own text (fileui.c's fully-
-; resident cursor nav, by design, never reloads the overlay just to move
-; the cursor) -- so instead of a filled+inverted box like the menu bar's
-; own per-tab highlight (render_menu_tabs, render_core.asm), it draws an
-; outline rectangle around (not behind) the row's item-name field, matching
-; that same "selection is a rectangle" convention without needing the
-; row's text to redraw. See that routine's own header for the round-1/
-; round-2 history (a blank marker box, then a ">" glyph, before landing
-; here) and for FILEUI_CONTENT_B/_W_BYTES right below, the inset that
-; keeps every row's own content clear off the frame's own border pixels.
+; FILEUI, Setup and Network Setup share this panel and row renderer.
+; The selected item's background fills the panel interior, using the
+; same colour and inverted text as the menu tabs.
 FILEUI_X EQU BOARD_X
 FILEUI_ROW_BASE EQU 5              ; fileui_ovl.c's FILEUI_ROW_HEADER, the
                                      ; smallest row this overlay ever passes
 FILEUI_ROW_PITCH EQU 12
 FILEUI_ROW_FOOTER EQU 20            ; fileui_ovl.c's own FILEUI_ROW_FOOTER
-FILEUI_HEADER_Y_PAD EQU 3           ; px, clear of the top border (S6 MAME
-                                     ; round 7 -- see spectrum_render_ikkle_
-                                     ; at's own header/footer Y-nudge)
-FILEUI_FOOTER_Y_PAD EQU 3           ; px, clear of the bottom border
-FILEUI_COL_ITEM EQU 4               ; fileui_ovl.c's own FILEUI_COL_ITEM,
-                                     ; the column where each row's item
-                                     ; text starts
+FILEUI_HEADER_X_PAD EQU 16          ; horizontal inset from the panel edges
+FILEUI_HEADER_TEXT_X EQU FILEUI_X+FILEUI_HEADER_X_PAD
+FILEUI_HEADER_Y_PAD EQU 3           ; gap below the top border
+FILEUI_FOOTER_Y_PAD EQU 2           ; leave room for the last item's highlight
 FILEUI_FRAME_W_BYTES EQU (BOARD_COLS*BOARD_CELL_W)/2
 FILEUI_FRAME_H EQU BOARD_ROWS*BOARD_CELL_H
 
+FILEUI_COLOR_FOCUS EQU $10         ; bg=1, fg=0 -- same as the menu tabs
 FILEUI_COLOR_NORMAL EQU $01        ; bg=0, fg=1 -- header/saved-game rows
-FILEUI_COLOR_DIM EQU $0D           ; bg=0, fg=13 (hud_muted) -- legend/free/footer
-FILEUI_ATTR_HEADER EQU $38         ; fileui_ovl.c's own ZX-attr constants,
-FILEUI_ATTR_SAVED EQU $05          ; compared against verbatim below (this
-                                     ; file never reinterprets their bits,
-                                     ; only recognises the whole byte)
-; fileui_ovl.c's own FILEUI_COL_HEADER=12 places the header at column 12 of
-; the panel's 24-column line width -- roughly right for a fixed 8px/char
-; grid, but this port's text is proportional (afnt640's own font.bin) and
-; " SAVED GAMES" only comes out 35 byte-columns (70px) wide, so col 12
-; (96px in) leaves it noticeably off-centre, closer to the right half than
-; centred (tester report, S6 MAME round 4). fileui_ovl.c is shared with
-; ZX/Next and its own column math is presumably correct for their fixed-
-; width font, so the fix has to live here, not there (same reasoning as
-; render_menu_tabs's own per-label centring table, render_core.asm):
-; ignore FILEUI_COL_HEADER for this one row and use a hardcoded centred X
-; instead, measured directly from font.bin's own packed-column-width table
-; (space=2,S=3,A=3,V=3,E=3,D=3,space=2,G=3,A=3,M=4,E=3,S=3 byte-columns =
-; 35 = 70px; centred in FILEUI_FRAME_W_BYTES*2=384px panel width:
-; (384-70)/2=157, rounded to the nearest even value text_print's IX
-; requires).
-FILEUI_HEADER_TEXT_X EQU FILEUI_X+156
+FILEUI_MUTED_INK EQU 13             ; hud_muted, used for dim text and the rule
+FILEUI_ATTR_FOCUS EQU $15          ; SPRINTER_UI_ATTR_FOCUS in ui_sprinter.h
+FILEUI_ATTR_SAVED EQU $05          ; FILEUI_ATTR_SAVED in fileui_ovl.c
 
 FILEUI_BORDER_COLOR EQU 1
 FILEUI_TOP_B EQU FILEUI_X/2
@@ -359,23 +325,14 @@ FILEUI_RIGHT_B EQU FILEUI_X/2+FILEUI_FRAME_W_BYTES-1
 ; side so it never touches the border bytes.
 FILEUI_CONTENT_B EQU FILEUI_TOP_B+1
 FILEUI_CONTENT_W_BYTES EQU FILEUI_FRAME_W_BYTES-2
-; The X inset above didn't cover Y: row 5 (header)'s own Y band starts at
-; BOARD_Y+(5-FILEUI_ROW_BASE)*12 = BOARD_Y exactly -- the same 2px band the
-; top border occupies -- so header's content clear wiped the ENTIRE top
-; border on every RENDER (round 2's own screenshot still showed it missing,
-; while bottom border survived: FILEUI_ROW_FOOTER's own band ends 3px
-; before FILEUI_BOTTOM_Y, clear of it already). Row content's own Y origin
-; is offset 2px below BOARD_Y so no row ever reaches back up into the top
-; border's band; used in place of BOARD_Y in both spectrum_render_ikkle_at
-; and spectrum_render_fileui_select's row-Y arithmetic (must stay identical
-; between the two, same as FILEUI_ROW_FIRST_OFFSET already is).
+; The row fill includes one pixel of padding above and below the glyphs.
+FILEUI_ROW_FILL_H EQU 10
 FILEUI_CONTENT_Y_BASE EQU BOARD_Y+2
+FILEUI_HEADER_RULE_Y EQU FILEUI_CONTENT_Y_BASE+FILEUI_HEADER_Y_PAD+8+3
 
-; void spectrum_render_fileui_frame(void). Panel background (bg colour)
-; plus a 2px border around the board's own rectangle. Single-pass (back_
-; base only), event-driven (FILEUI RENDER, mode 0 only -- fileui_ovl.c's
-; own list_only check skips this on a list-only refresh). Clobbers
-; everything.
+; void spectrum_render_fileui_frame(void). Paints the panel background,
+; 2px border and header rule. FILEUI skips it on list-only refresh.
+; Uses back_base only. Clobbers everything.
     PUBLIC _spectrum_render_fileui_frame
 _spectrum_render_fileui_frame:
     ld hl,(back_base)
@@ -419,6 +376,14 @@ _spectrum_render_fileui_frame:
     ld d,1
     ld e,FILEUI_FRAME_H
     ld hl,(@dest_base)
+    call gfx_fill_rect
+
+    ld a,FILEUI_MUTED_INK
+    ld b,FILEUI_HEADER_TEXT_X/2
+    ld c,FILEUI_HEADER_RULE_Y
+    ld d,FILEUI_FRAME_W_BYTES-FILEUI_HEADER_X_PAD
+    ld e,1
+    ld hl,(@dest_base)
     jp gfx_fill_rect
 @dest_base: dw 0
 
@@ -427,13 +392,9 @@ _spectrum_render_fileui_frame:
 ; FILEUI_ATTR_*), spec[3..]=ASCIIZ text -- fileui_ovl.c's own fileui_text()
 ; builds exactly this layout on the stack.
 ;
-; Clears the row's full panel width before printing regardless of where the
-; text itself starts (P18's own 'f'-sliver lesson: text_print's box is only
-; as wide as each proportional glyph, so a shrinking line would otherwise
-; leave stale pixels behind) -- proportional-font column alignment is
-; therefore approximate, not pixel-exact; rows are uniform ("GAMEn"+digits
-; or "-FREE-", both fixed-ish width) so this reads fine in practice, tester
-; judges. Single-pass (back_base only), event-driven. Clobbers everything.
+; The first row uses the shared header position and ink. Other rows use
+; the supplied column and attribute. Fills the row including glyph padding.
+; Uses back_base only. Clobbers everything.
     PUBLIC _spectrum_render_ikkle_at
 _spectrum_render_ikkle_at:
     ld a,(hl)
@@ -463,20 +424,7 @@ _spectrum_render_ikkle_at:
     ld de,FILEUI_CONTENT_Y_BASE
     add hl,de
 
-; Header/footer sit flush against the frame's own top/bottom border (0px
-; gap -- header's Y band starts the row right after the 2px border, footer's
-; own band ends exactly on FILEUI_BOTTOM_Y), reading as merged with the
-; frame rather than as separate rows (tester report, S6 MAME round 7).
-; Nudge just these two rows a few px clear of the border they're each
-; adjacent to, folded into this same L-to-@y store (no separate reload --
-; every spare byte counts, this image has almost none left); keyed off the
-; row number itself, not @attr, since fileui_ovl.c's own FILEUI_ATTR_LEGEND
-; and FILEUI_ATTR_FOOTER share the same byte value (0x06) and so cannot
-; tell footer apart from legend. Safe: the whole panel background is
-; repainted before any row text on a full RENDER, and both rows have
-; >10px of empty space on the far side from the border (header before
-; row 7/legend, footer after the last of the 10 slot rows), so a small
-; shift can't collide with anything else.
+; Keep the header/footer clear of the panel border and adjacent rows.
     ld a,(@row)
     cp FILEUI_ROW_BASE
     jr nz,@y_check_footer
@@ -494,6 +442,9 @@ _spectrum_render_ikkle_at:
 @y_store:
     ld (@y),a
 
+    ld a,(@row)
+    cp FILEUI_ROW_BASE
+    jr z,@header
     ld a,(@col)
     add a,a
     add a,a
@@ -502,18 +453,17 @@ _spectrum_render_ikkle_at:
     ld (@x),a
 
     ld a,(@attr)
-    cp FILEUI_ATTR_HEADER
-    jr nz,@x_done
-    ld a,FILEUI_HEADER_TEXT_X
-    ld (@x),a
-@x_done:
+    cp FILEUI_ATTR_FOCUS
+    ld a,FILEUI_COLOR_FOCUS
+    jr z,@color_done
     ld a,(@attr)
-    cp FILEUI_ATTR_HEADER
-    jr z,@normal
     cp FILEUI_ATTR_SAVED
     jr z,@normal
-    ld a,FILEUI_COLOR_DIM
+    ld a,FILEUI_MUTED_INK
     jr @color_done
+@header:
+    ld a,FILEUI_HEADER_TEXT_X
+    ld (@x),a
 @normal:
     ld a,FILEUI_COLOR_NORMAL
 @color_done:
@@ -521,10 +471,16 @@ _spectrum_render_ikkle_at:
 
     ld b,FILEUI_CONTENT_B
     ld a,(@y)
+    dec a
     ld c,a
     ld d,FILEUI_CONTENT_W_BYTES
-    ld e,8
-    xor a
+    ld e,FILEUI_ROW_FILL_H
+    ld a,(@color)
+    rrca
+    rrca
+    rrca
+    rrca
+    and $0F
     ld hl,(@dest_base)
     call gfx_fill_rect
 
@@ -544,122 +500,4 @@ _spectrum_render_ikkle_at:
 @attr: defb 0
 @x: defb 0
 @y: defb 0
-@color: defb 0
-
-; void spectrum_render_fileui_select(uint16_t slot_on) __z88dk_fastcall
-; (HL). Low byte = slot (0-9), high byte nonzero = selected (fileui.c's own
-; `(1u<<8)|sel` on / plain `prev` off convention). Paints (on) or erases
-; (off) a 1px outline rectangle around the row's own full text field
-; (FILEUI_COL_ITEM..+17 chars, wide enough for "GAMEnn    DD-MM-YY HH:MM",
-; not just the name -- sized against real content in S6 MAME round 7 after
-; the original 8-char/name-only width was shown clipping the date/time
-; fields, back when only "-FREE-" existed to test the box against) --
-; round 1 tried
-; first a plain filled box in the row's empty margin (positionally correct,
-; but read as a rendering glitch, not a cursor) and then a literal ">"
-; glyph (readable on its own, but inconsistent with the rest of this app's
-; own UI, where focus/selection is always a rectangle -- render_menu_tabs's
-; own per-tab highlight box, the same convention the FILE/DISCC/... menu
-; bar already uses). A filled+inverted box like the menu tabs' own is not
-; available here without knowing the row's text (fileui.c's cursor nav is
-; fully resident and never reloads the overlay just to move the cursor,
-; per this section's own header), so this is an outline, not a fill: four
-; thin fill_rect strips around (not behind) the name field, inset 2px so
-; the border pixels never touch a glyph's own pixels, and vertically inset
-; into the row's own 4px inter-row gap (FILEUI_SEL_Y_PAD) so it never
-; overlaps the 8px glyph band above or below either. Single-pass (back_base
-; only), event-driven (every cursor move while FILEUI is open). Clobbers
-; everything.
-FILEUI_ROW_FIRST_OFFSET EQU 4          ; FILEUI_ROW_FIRST(9) - FILEUI_ROW_BASE(5)
-; 17 chars * 8px covers the full row line's real pixel width (measured from
-; extern/sprinter-libs/afnt640/font.bin's own packed-column-width table,
-; same method as FILEUI_HEADER_TEXT_X below: "GAME1    13-08-26 " is 50
-; byte-columns/100px before the time field even starts, plus "08:22" itself
-; at 14 byte-columns/28px, ~128px total -- 17*8=136px leaves a small margin
-; without reaching FILEUI_CONTENT_B's own right edge, S6 MAME round 7).
-FILEUI_SEL_COLS EQU 17
-FILEUI_SEL_X_PAD EQU 2                  ; px, clear of the name field's own
-                                          ; glyph pixels on both sides
-FILEUI_SEL_X EQU FILEUI_X+FILEUI_COL_ITEM*8-FILEUI_SEL_X_PAD
-FILEUI_SEL_B EQU FILEUI_SEL_X/2
-FILEUI_SEL_W_BYTES EQU (FILEUI_SEL_COLS*8+2*FILEUI_SEL_X_PAD)/2
-FILEUI_SEL_RIGHT_B EQU FILEUI_SEL_B+FILEUI_SEL_W_BYTES-1
-FILEUI_SEL_Y_PAD EQU 1                  ; px, sits in the row's own 4px
-                                          ; inter-row gap (12px pitch - 8px
-                                          ; glyph band), never the glyphs
-FILEUI_SEL_H EQU 8+2*FILEUI_SEL_Y_PAD
-FILEUI_SEL_COLOR EQU 1
-
-    PUBLIC _spectrum_render_fileui_select
-_spectrum_render_fileui_select:
-    ld a,h                           ; capture on/off before any HL math
-    or a
-    ld a,0
-    jr z,@have_color
-    ld a,FILEUI_SEL_COLOR
-@have_color:
-    ld (@color),a
-
-    ld a,l                           ; slot (low byte of the original arg)
-    add a,FILEUI_ROW_FIRST_OFFSET
-    ld l,a
-    ld h,0
-    add hl,hl
-    add hl,hl
-    ld b,h
-    ld c,l
-    add hl,hl
-    add hl,bc
-    ld de,FILEUI_CONTENT_Y_BASE
-    add hl,de
-    ld a,l
-    sub FILEUI_SEL_Y_PAD
-    ld (@y0),a
-
-    ld hl,(back_base)
-    ld (@dest_base),hl
-
-    ; top edge (1px)
-    ld b,FILEUI_SEL_B
-    ld a,(@y0)
-    ld c,a
-    ld d,FILEUI_SEL_W_BYTES
-    ld e,1
-    ld a,(@color)
-    ld hl,(@dest_base)
-    call gfx_fill_rect
-
-    ; bottom edge (1px)
-    ld b,FILEUI_SEL_B
-    ld a,(@y0)
-    add a,FILEUI_SEL_H-1
-    ld c,a
-    ld d,FILEUI_SEL_W_BYTES
-    ld e,1
-    ld a,(@color)
-    ld hl,(@dest_base)
-    call gfx_fill_rect
-
-    ; left edge (1 byte = 2px, full box height)
-    ld b,FILEUI_SEL_B
-    ld a,(@y0)
-    ld c,a
-    ld d,1
-    ld e,FILEUI_SEL_H
-    ld a,(@color)
-    ld hl,(@dest_base)
-    call gfx_fill_rect
-
-    ; right edge (1 byte = 2px, full box height)
-    ld b,FILEUI_SEL_RIGHT_B
-    ld a,(@y0)
-    ld c,a
-    ld d,1
-    ld e,FILEUI_SEL_H
-    ld a,(@color)
-    ld hl,(@dest_base)
-    jp gfx_fill_rect
-
-@dest_base: dw 0
-@y0: defb 0
 @color: defb 0

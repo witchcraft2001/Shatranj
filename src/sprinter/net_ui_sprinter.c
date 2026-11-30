@@ -7,6 +7,7 @@
 #include "spectrum/transport/link.h"
 #include "spectrum/platform/text.h"
 #include "sprinter/net_ui_fields.h"
+#include "sprinter/ui_sprinter.h"
 
 #include <string.h>
 #include "sprinter/direct_host.h"
@@ -117,7 +118,7 @@ extern unsigned char frame_counter;
 /* spectrum_render_ikkle_at's spec: [0]=row, [1]=col, [2]=attr, [3..]=text.
    One shared builder rather than one buffer per row -- every row is
    painted and gone before the next is built. Sized for the longest line
-   this screen can produce (a 47-char broker host plus focus/caret marks).
+   this screen can produce (a 47-char broker host plus label and caret).
 
    S8 step 8b: this buffer must NOT be this overlay's own WIN3 BSS (which
    is where a plain `static char[]` would land, now that this file is an
@@ -131,12 +132,13 @@ extern unsigned char frame_counter;
    inside WIN2 0x8000-0xC000, always mapped, reserved exactly for "scratch
    shared only by the currently loaded overlay") -- unused by anything else
    on Sprinter today, so the whole 160 bytes are available here. */
-#define NET_UI_TEXT_MAX 56u
+#define NET_UI_TEXT_MAX 57u
 #ifdef SPRINTER_HOST_TEST
 static char net_ui_spec[160];
 #else
 #define net_ui_spec ((char *)NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR)
 #endif
+static const char net_ui_broker_label[] = "BROKER: ";
 
 static unsigned char net_ui_append(unsigned char at, const char *text)
 {
@@ -158,10 +160,36 @@ static void net_ui_row(unsigned char row, unsigned char attr, const char *text)
     spectrum_render_ikkle_at(net_ui_spec);
 }
 
-/* Focus-marked row: "> " when focused, "  " otherwise, then label, then
-   value, then an optional trailing "_" caret (editable fields only, only
-   while focused). See this file's own header for why this replaces the
-   plan's original spectrum_render_fileui_select() suggestion. */
+/* Keep the end of a wide hostname and its caret within the outlined panel.
+   From column 2, the text has 183 packed columns. Reserve 22 for "BROKER: ",
+   three for the caret and four for right padding. Broker characters occupy
+   at most three columns each, or four for M/W/m/w in the panel font. */
+static unsigned char net_ui_broker_width(char ch)
+{
+    if (ch == 'M' || ch == 'W' || ch == 'm' || ch == 'w') {
+        return 4u;
+    }
+    return 3u;
+}
+
+static unsigned char net_ui_append_broker(unsigned char at, const char *value)
+{
+    const char *end = value;
+    unsigned char width = 0u;
+
+    while (*end) {
+        width += net_ui_broker_width(*end++);
+    }
+    if (width > 154u) {
+        do {
+            width -= net_ui_broker_width(*value++);
+        } while (width > 148u); /* Six columns for the ellipsis. */
+        at = net_ui_append(at, "...");
+    }
+    return net_ui_append(at, value);
+}
+
+/* Paint label and value over a full-width highlight when focused. */
 static void net_ui_field_row(unsigned char row,
                              unsigned char focused,
                              const char *label,
@@ -172,10 +200,13 @@ static void net_ui_field_row(unsigned char row,
 
     net_ui_spec[0] = (char)row;
     net_ui_spec[1] = (char)NET_UI_COL;
-    net_ui_spec[2] = (char)(focused ? NET_UI_ATTR_BRIGHT : NET_UI_ATTR_DIM);
-    at = net_ui_append(3u, focused ? "> " : "  ");
-    at = net_ui_append(at, label);
-    at = net_ui_append(at, value);
+    net_ui_spec[2] = (char)(focused ? SPRINTER_UI_ATTR_FOCUS : NET_UI_ATTR_DIM);
+    at = net_ui_append(3u, label);
+    if (label == net_ui_broker_label) {
+        at = net_ui_append_broker(at, value);
+    } else {
+        at = net_ui_append(at, value);
+    }
     if (caret && focused) {
         (void)net_ui_append(at, "_");
     }
@@ -195,6 +226,8 @@ static uint8_t net_ui_transport;
 static uint8_t net_ui_role = NETCHESSZX_SESSION_ROLE_JOIN;
 static uint8_t net_ui_focus;
 static uint8_t net_ui_color;
+static uint8_t net_ui_caret_frame;
+static uint8_t net_ui_caret_visible;
 static char net_ui_field_broker[NETCHESSZX_MQTT_HOST_MAX + 1u];
 static char net_ui_field_port[6];
 static char net_ui_field_room[NETCHESSZX_MQTT_CODE_MAX + 1u];
@@ -428,11 +461,8 @@ static uint8_t net_ui_focused_field(char **field, uint8_t *cap, char (**filter)(
 static void net_ui_paint_focus_row(uint8_t idx, uint8_t focused)
 {
     if (idx == 0u) {
-        char transport_text[16];
-
-        strcpy(transport_text,
-              net_ui_transport == NETCHESSZX_TRANSPORT_MQTT ? "< MQTT >" : "< DIRECT >");
-        net_ui_field_row(NET_UI_ROW_TRANSPORT, focused, "TRANSPORT: ", transport_text, 0u);
+        net_ui_field_row(NET_UI_ROW_TRANSPORT, focused, "TRANSPORT: ",
+                         net_ui_transport == NETCHESSZX_TRANSPORT_MQTT ? "< MQTT >" : "< DIRECT >", 0u);
     } else if (idx == 1u) {
         net_ui_field_row(NET_UI_ROW_ROLE, focused, "ROLE: ",
                          net_ui_role == NETCHESSZX_SESSION_ROLE_HOST ? "< HOST >" : "< JOIN >", 0u);
@@ -442,19 +472,37 @@ static void net_ui_paint_focus_row(uint8_t idx, uint8_t focused)
                 net_ui_field_row(NET_UI_ROW_FIELD0, focused, "COLOR: ",
                                  net_ui_color ? "< BLACK >" : "< WHITE >", 0u);
             } else {
-                net_ui_field_row(NET_UI_ROW_FIELD0, focused, "HOST: ", net_ui_field_host, 1u);
+                net_ui_field_row(NET_UI_ROW_FIELD0, focused, "HOST: ", net_ui_field_host, net_ui_caret_visible);
             }
         } else if (idx == 3u) {
-            net_ui_field_row(NET_UI_ROW_FIELD1, focused, "PORT: ", net_ui_field_dport, 1u);
+            net_ui_field_row(NET_UI_ROW_FIELD1, focused, "PORT: ", net_ui_field_dport, net_ui_caret_visible);
         }
     } else {
         if (idx == 2u) {
-            net_ui_field_row(NET_UI_ROW_FIELD0, focused, "BROKER: ", net_ui_field_broker, 1u);
+            net_ui_field_row(NET_UI_ROW_FIELD0, focused, net_ui_broker_label, net_ui_field_broker, net_ui_caret_visible);
         } else if (idx == 3u) {
-            net_ui_field_row(NET_UI_ROW_FIELD1, focused, "PORT: ", net_ui_field_port, 1u);
+            net_ui_field_row(NET_UI_ROW_FIELD1, focused, "PORT: ", net_ui_field_port, net_ui_caret_visible);
         } else if (idx == 4u) {
-            net_ui_field_row(NET_UI_ROW_FIELD2, focused, "ROOM: ", net_ui_field_room, 1u);
+            net_ui_field_row(NET_UI_ROW_FIELD2, focused, "ROOM: ", net_ui_field_room, net_ui_caret_visible);
         }
+    }
+}
+
+static void net_ui_show_caret(void)
+{
+    net_ui_caret_frame = frame_counter;
+    net_ui_caret_visible = 1u;
+}
+
+static void net_ui_update_caret(uint8_t visible)
+{
+    char *field;
+    uint8_t cap;
+    char (*filter)(char);
+
+    net_ui_caret_visible = visible;
+    if (net_ui_focused_field(&field, &cap, &filter)) {
+        net_ui_paint_focus_row(net_ui_focus, 1u);
     }
 }
 
@@ -464,17 +512,10 @@ static void net_ui_paint_focus_row(uint8_t idx, uint8_t focused)
    backend line. */
 static void net_ui_frame(void)
 {
-    char transport_text[16];
-
     spectrum_render_fileui_frame();
     net_ui_row(NET_UI_ROW_TITLE, NET_UI_ATTR_BRIGHT, "NETWORK SETUP");
-
-    strcpy(transport_text,
-          net_ui_transport == NETCHESSZX_TRANSPORT_MQTT ? "< MQTT >" : "< DIRECT >");
-    net_ui_field_row(NET_UI_ROW_TRANSPORT, net_ui_focus == 0u,
-                     "TRANSPORT: ", transport_text, 0u);
-
     net_ui_seed_fields();
+    net_ui_paint_focus_row(0u, net_ui_focus == 0u);
     net_ui_paint_focus_row(1u, net_ui_focus == 1u);
     net_ui_paint_focus_row(2u, net_ui_focus == 2u);
     net_ui_paint_focus_row(3u, net_ui_focus == 3u);
@@ -493,6 +534,13 @@ static void net_ui_frame(void)
         net_ui_row(NET_UI_ROW_FIELD2, NET_UI_ATTR_DIM, "");
         net_ui_row(NET_UI_ROW_BACKEND, NET_UI_ATTR_DIM, net_ui_backend_name());
     }
+}
+
+static void net_ui_editor_frame(void)
+{
+    net_ui_frame();
+    net_ui_row(NET_UI_ROW_FOOTER, NET_UI_ATTR_DIM,
+              "UP/DN SELECT  L/R CHANGE  ENTER CONNECT  ESC CANCEL");
 }
 
 /* Paint, then let one frame actually reach the screen. Every painter here
@@ -953,9 +1001,8 @@ unsigned char net_join_ui_ovl(void)
 {
     /* Preserve valid focus across screen visits and transport changes. */
     net_ui_focus_normalize(1);
-    net_ui_frame();
-    net_ui_row(NET_UI_ROW_FOOTER, NET_UI_ATTR_DIM,
-              "UP/DN SELECT  L/R CHANGE  ENTER CONNECT  ESC CANCEL");
+    net_ui_show_caret();
+    net_ui_editor_frame();
     key_code = 0u;
 
     for (;;) {
@@ -967,6 +1014,12 @@ unsigned char net_join_ui_ovl(void)
             if (key_code == SPRINTER_PAD_CANCEL) key_code = 0x8a;
         }
         if (key_code == 0u) {
+            uint8_t now = frame_counter;
+
+            if ((uint8_t)(now - net_ui_caret_frame) >= SPRINTER_CARET_HALF_PERIOD) {
+                net_ui_caret_frame = now;
+                net_ui_update_caret(net_ui_caret_visible ^ 1u);
+            }
             continue;
         }
 
@@ -976,12 +1029,12 @@ unsigned char net_join_ui_ovl(void)
         }
         if (key_code == NET_UI_KEY_ENTER) {
             key_code = 0u;
+            net_ui_update_caret(0u);
             if (net_ui_try_connect()) {
                 return 1u;
             }
-            net_ui_frame();
-            net_ui_row(NET_UI_ROW_FOOTER, NET_UI_ATTR_DIM,
-                      "UP/DN SELECT  L/R CHANGE  ENTER CONNECT  ESC CANCEL");
+            net_ui_show_caret();
+            net_ui_editor_frame();
             continue;
         }
         if (key_code == NET_UI_KEY_UP) {
@@ -991,6 +1044,7 @@ unsigned char net_join_ui_ovl(void)
             net_ui_focus_normalize(-1);
             key_code = 0u;
             net_ui_paint_focus_row(old_focus, 0u);
+            net_ui_show_caret();
             net_ui_paint_focus_row(net_ui_focus, 1u);
             continue;
         }
@@ -1001,6 +1055,7 @@ unsigned char net_join_ui_ovl(void)
             net_ui_focus_normalize(1);
             key_code = 0u;
             net_ui_paint_focus_row(old_focus, 0u);
+            net_ui_show_caret();
             net_ui_paint_focus_row(net_ui_focus, 1u);
             continue;
         }
@@ -1017,14 +1072,14 @@ unsigned char net_join_ui_ovl(void)
                 }
                 net_ui_focus_normalize(1);
                 key_code = 0u;
-                net_ui_frame();
+                net_ui_editor_frame();
             } else if (net_ui_focus == 1u) {
                 /* HOST changes the DIRECT address row into a colour switch. */
                 net_ui_role = net_ui_role == NETCHESSZX_SESSION_ROLE_HOST
                     ? NETCHESSZX_SESSION_ROLE_JOIN
                     : NETCHESSZX_SESSION_ROLE_HOST;
                 key_code = 0u;
-                net_ui_frame();
+                net_ui_editor_frame();
             } else if (net_ui_transport == NETCHESSZX_TRANSPORT_DIRECT &&
                        net_ui_role == NETCHESSZX_SESSION_ROLE_HOST && net_ui_focus == 2u) {
                 net_ui_color ^= 1u;
@@ -1046,6 +1101,7 @@ unsigned char net_join_ui_ovl(void)
 
             if (net_ui_focused_field(&field, &cap, &filter)) {
                 net_ui_edit_field(field, cap, filter, key_code);
+                net_ui_show_caret();
                 net_ui_paint_focus_row(net_ui_focus, 1u);
             }
         }

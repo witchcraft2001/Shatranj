@@ -27,9 +27,8 @@
  * comment on that stub) -- the same constraint net_ui_sprinter.c's own
  * header already worked around for the NET screen's editable fields.
  * Editing is append/backspace-at-the-end only (no LEFT/RIGHT mid-string
- * cursor), and the caret is a single trailing "_" appended to whatever is
- * being sent to spectrum_render_input -- cheap, and exactly what the
- * player needs to see while typing a short line.
+ * cursor). Blink a trailing "_" and repaint only on an edit or a change
+ * of blink phase.
  *
  * CROSS-PAGE CALL DISCIPLINE (see docs/sprinter-testnotes and this port's
  * "no pointers from overlay BSS outward" rule): every pointer this file
@@ -64,6 +63,7 @@
 #include "common/protocol/game_protocol.h"
 #include "spectrum/overlay/overlay_context.h"
 #include "sprinter/chat_sprinter.h"
+#include "sprinter/ui_sprinter.h"
 
 #include <string.h>
 
@@ -75,6 +75,7 @@
  * pending in the frames between opening the chat line and pressing ENTER
  * to send it. */
 extern unsigned char net_chat_blocked(void);
+extern uint8_t frame_counter;
 
 #define LOCAL_INPUT_MAX ((uint8_t)(NETCHESSZX_LOWRAM_LOCAL_INPUT_SIZE - 1u))
 #define INPUT_HISTORY_SIZE 2u
@@ -104,6 +105,8 @@ static uint8_t local_input_len;
 static uint8_t input_history_count;
 static uint8_t input_history_pos;
 static uint8_t chat_line_count;
+static uint8_t caret_frame;
+static uint8_t caret_visible;
 
 static uint8_t chat_has_text(const char *text)
 {
@@ -117,9 +120,7 @@ static uint8_t chat_has_text(const char *text)
 }
 
 /* Composes local_input (plus a trailing "_" caret when show_caret) into
- * the shared WIN2 scratch buffer and repaints the input line through it --
- * never through a pointer into this page's own local_input/literal bytes
- * (see this file's header). */
+ * the shared WIN2 scratch buffer and repaints the input line through it. */
 static void chat_repaint(uint8_t show_caret)
 {
     uint8_t n = 0u;
@@ -133,6 +134,13 @@ static void chat_repaint(uint8_t show_caret)
     }
     chat_scratch[n] = '\0';
     spectrum_render_input(chat_scratch);
+}
+
+static void chat_show_caret(void)
+{
+    caret_frame = frame_counter;
+    caret_visible = 1u;
+    chat_repaint(1u);
 }
 
 static void chat_history_nav_reset(void)
@@ -150,7 +158,7 @@ static void chat_set_text(const char *text)
     }
     local_input[n] = '\0';
     local_input_len = n;
-    chat_repaint(1u);
+    chat_show_caret();
 }
 
 static void chat_insert_char(uint8_t key)
@@ -162,7 +170,7 @@ static void chat_insert_char(uint8_t key)
     ++local_input_len;
     local_input[local_input_len] = '\0';
     chat_history_nav_reset();
-    chat_repaint(1u);
+    chat_show_caret();
 }
 
 static void chat_backspace(void)
@@ -173,7 +181,7 @@ static void chat_backspace(void)
     --local_input_len;
     local_input[local_input_len] = '\0';
     chat_history_nav_reset();
-    chat_repaint(1u);
+    chat_show_caret();
 }
 
 /* Same ring-of-2, dedup-against-last-entry shape as ZX's own input_edit_
@@ -445,12 +453,25 @@ static uint8_t chat_submit(void)
 }
 
 /* --- overlay entries (SPECTRUM_OVL_INPUT_EDIT=9u; 0-4 share ZX/Next's own
- * ids and semantics, 5-7 are Sprinter-only, chat_sprinter.h) ----------- */
+ * ids and semantics, 5-8 are Sprinter-only, chat_sprinter.h) ----------- */
 
 uint8_t input_edit_render_ovl(uint8_t *ctx) __z88dk_fastcall
 {
     (void)ctx;
-    chat_repaint(1u);
+    chat_repaint(caret_visible);
+    return 1u;
+}
+
+uint8_t input_edit_tick_ovl(uint8_t *ctx) __z88dk_fastcall
+{
+    uint8_t now = frame_counter;
+
+    (void)ctx;
+    if ((uint8_t)(now - caret_frame) >= SPRINTER_CARET_HALF_PERIOD) {
+        caret_frame = now;
+        caret_visible ^= 1u;
+        chat_repaint(caret_visible);
+    }
     return 1u;
 }
 
@@ -460,7 +481,7 @@ uint8_t input_edit_begin_empty_ovl(uint8_t *ctx) __z88dk_fastcall
     local_input[0] = '\0';
     local_input_len = 0u;
     chat_history_nav_reset();
-    chat_repaint(1u);
+    chat_show_caret();
     return 1u;
 }
 

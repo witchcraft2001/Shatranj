@@ -2,6 +2,7 @@
  * never touches the shared overlay context or the renderer's staging area. */
 #include "sprinter/setup_sprinter.h"
 #include "sprinter/setup_model.h"
+#include "sprinter/ui_sprinter.h"
 #include "spectrum/lowram_map.h"
 #include "spectrum/ui/gui.h"
 #include <string.h>
@@ -34,14 +35,14 @@ static uint8_t focus, last_frame, held, repeat, armed;
 static char path[84];
 static const char *labels[] = {"Keyboard", "Sega / Kempston port", "Sega / LPT", "ISA SprinterJoy"};
 static void row(uint8_t n, const char *text, uint8_t selected) {
-    stage[0] = n+5; stage[1] = 1; stage[2] = selected ? 5 : 6;
+    stage[0] = n+5; stage[1] = 1; stage[2] = selected ? SPRINTER_UI_ATTR_FOCUS : 6;
     strcpy(stage+3, text);
     spectrum_render_ikkle_at(stage);
 }
 static void paint(void) {
     spectrum_render_fileui_frame();
     row(0, "SETUP", 0);
-    row(2, "Controller", focus == 0);
+    row(2, "Controller", 0);
     strcpy(stage+64, "< "); strcat(stage+64, labels[draft.controller]); strcat(stage+64, " >");
     row(3, stage+64, focus == 0);
     if (draft.controller == INPUT_ISA) {

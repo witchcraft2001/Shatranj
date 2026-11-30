@@ -323,8 +323,10 @@ NEXT_ABOUT_NXI := $(NEXT_NEX_BUILD_DIR)/about_screen_baked.nxi
 NEXT_ABOUT_PAL_OFFSET := 57344
 NEXT_ABOUT_PIXELS_OFFSET := 65536
 ZX_NEX := $(NEXT_NEX_RELEASE_DIR)/$(ZX_NAME).nex
-# Keep the Next emulator independent of the Sprinter MAME executable.
-ZXNEXT_MAME ?= $(if $(wildcard /Users/dmitry/dev/zx/sprinter/mame/mame),/Users/dmitry/dev/zx/sprinter/mame/mame,mame)
+# Keep the Wi-Fi-enabled Next emulator independent of the Sprinter executable.
+ZXNEXT_MAME_LOCAL := $(abspath $(BUILD_DIR)/zxnext/mame_zxnext)
+ZXNEXT_MAME ?= $(if $(wildcard $(ZXNEXT_MAME_LOCAL)),$(ZXNEXT_MAME_LOCAL),mame_zxnext)
+ZXNEXT_MAME_SOURCE ?= $(abspath $(BUILD_DIR)/zxnext/mame-source)
 ZXNEXT_ROMPATH ?= $(abspath $(BUILD_DIR)/zxnext/roms)
 ZXNEXT_EXTRA ?=
 
@@ -594,10 +596,17 @@ tap-next:
 
 nex: $(ZX_NEX)
 
-.PHONY: zxnext
+.PHONY: zxnext zxnext-mame
 zxnext: nex tools/run_zxnext.py tools/zxnext_boot.lua
 	ZXNEXT_MAME="$(ZXNEXT_MAME)" ZXNEXT_ROMPATH="$(ZXNEXT_ROMPATH)" \
 		$(PYTHON) tools/run_zxnext.py "$(ZX_NEX)" $(ZXNEXT_EXTRA)
+
+zxnext-mame:
+	@test -f "$(ZXNEXT_MAME_SOURCE)/makefile" || { echo 'Set ZXNEXT_MAME_SOURCE to the Holub MAME source tree (see docs/zxnext-emulator.md).'; exit 1; }
+	$(MAKE) -C "$(ZXNEXT_MAME_SOURCE)" REGENIE=1 EMULATOR=1 TOOLS=0 \
+		SOURCES=sinclair/next/specnext.cpp SUBTARGET=mame_zxnext NOWERROR=1 USE_QTDEBUG=0
+	@mkdir -p "$(dir $(ZXNEXT_MAME_LOCAL))"
+	install -m 755 "$(ZXNEXT_MAME_SOURCE)/mame_zxnext" "$(ZXNEXT_MAME_LOCAL)"
 
 $(NEXT_SPRITE_BIN) $(NEXT_SPRITE_PALETTE_ASM) $(NEXT_SPRITE_PAL_BIN) $(NEXT_SPRITE_META): tools/build_next_piece_sprites.py assets/lichess/selected_next_sets.json assets/lichess/selected_next_boards.json
 	$(PYTHON) tools/build_next_piece_sprites.py
@@ -1946,25 +1955,26 @@ sprinter-overlay-net-check: $(SPRINTER_OVL_NET_BIN)
 # overlay_page.py's own header. Needs overlay_defs_sprinter.asm (chat_
 # sprinter.c reaches spectrum_render_input/_chat/_chat_at, spectrum_net_
 # payload_scratch/_send_text and net_chat_blocked through it, the same
-# bridge NET's own net_ui_sprinter.c uses above) but NOT platform_defs.asm
-# -- unlike net_ui_sprinter.c, this file never calls an ng_*/frame_wait/
-# key_poll primitive directly, only the resident-symbol bridge.
+# bridge NET's own net_ui_sprinter.c uses above) and platform_defs.asm
+# for the video-frame counter.
 SPRINTER_OVL_INPUT_EDIT_ENTRY_ASM := $(SPRINTER_ASM_DIR)/zcc/entry_input_edit_sprinter.asm
 
 $(SPRINTER_OVL_INPUT_EDIT_BIN): $(SPRINTER_OVL_INPUT_EDIT_ENTRY_ASM) src/sprinter/chat_sprinter.c \
                          $(SPRINTER_C_HEADERS) \
-                         $(SPRINTER_OVERLAY_DEFS_ASM) \
+                         $(SPRINTER_OVERLAY_DEFS_ASM) $(SPRINTER_PLATFORM_DEFS_ASM) \
                          $(SPRINTER_LAYOUT_H) $(SPRINTER_LAYOUT_JSON) $(SPRINTER_OVERLAY_PAGE_TOOL) \
                          | $(SPRINTER_BUILD_DIR)
 	$(ZCC) +pps $(SPRINTER_OVL_CFLAGS) -c src/sprinter/chat_sprinter.c \
 		-o $(SPRINTER_BUILD_DIR)/chat_sprinter.o
 	$(Z80ASM) $(SPRINTER_OVL_INPUT_EDIT_ENTRY_ASM)
 	$(Z80ASM) $(SPRINTER_OVERLAY_DEFS_ASM)
+	$(Z80ASM) $(SPRINTER_PLATFORM_DEFS_ASM)
 	$(Z80ASM) -b -r$$($(PYTHON) tools/make_sprinter_overlay_page.py --print-org INPUT_EDIT) \
 		-o=$(SPRINTER_OVL_INPUT_EDIT_BIN) $(SPRINTER_OVL_LIBDIRS) -lpps_clib -lz80_crt0 \
 		$(SPRINTER_ASM_DIR)/zcc/entry_input_edit_sprinter.o $(SPRINTER_BUILD_DIR)/chat_sprinter.o \
-		$(SPRINTER_GENERATED_DIR)/overlay_defs_sprinter.o
-	rm -f $(SPRINTER_ASM_DIR)/zcc/entry_input_edit_sprinter.o $(SPRINTER_GENERATED_DIR)/overlay_defs_sprinter.o
+		$(SPRINTER_GENERATED_DIR)/overlay_defs_sprinter.o $(SPRINTER_GENERATED_DIR)/platform_defs.o
+	rm -f $(SPRINTER_ASM_DIR)/zcc/entry_input_edit_sprinter.o $(SPRINTER_GENERATED_DIR)/overlay_defs_sprinter.o \
+		$(SPRINTER_GENERATED_DIR)/platform_defs.o
 
 sprinter-overlay-input-edit-check: $(SPRINTER_OVL_INPUT_EDIT_BIN)
 
@@ -2369,7 +2379,7 @@ $(SPRINTER_SETUP_IMAGE): $(SPRINTER_C_HEADERS) src/sprinter/setup_sprinter.c src
 $(SPRINTER_SETUP_PAGE): $(SPRINTER_SETUP_IMAGE) tools/make_sprinter_cold_page.py
 	$(PYTHON) tools/make_sprinter_cold_page.py --image $< --output $@
 
-$(SPRINTER_BUILD_DIR)/test_setup: tests/sprinter/host/test_setup.c src/sprinter/setup_sprinter.c src/sprinter/setup_model.c src/sprinter/setup_model.h src/sprinter/setup_sprinter.h | $(SPRINTER_BUILD_DIR)
+$(SPRINTER_BUILD_DIR)/test_setup: tests/sprinter/host/test_setup.c src/sprinter/setup_sprinter.c src/sprinter/setup_model.c src/sprinter/setup_model.h src/sprinter/setup_sprinter.h src/sprinter/ui_sprinter.h | $(SPRINTER_BUILD_DIR)
 	$(CC) $(CFLAGS) -DNETCHESSZX_SPRINTER -D__z88dk_fastcall= -I$(SPRINTER_GENERATED_DIR) tests/sprinter/host/test_setup.c src/sprinter/setup_model.c -o $@
 sprinter-setup-test: $(SPRINTER_BUILD_DIR)/test_setup
 	$(SPRINTER_BUILD_DIR)/test_setup

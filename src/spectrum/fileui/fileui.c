@@ -3,6 +3,9 @@
 #include "spectrum/overlay/overlay_api.h"
 #include "spectrum/overlay/overlay.h"
 #include "spectrum/ui/render.h"
+#ifdef NETCHESSZX_SPRINTER
+#include "sprinter/ui_sprinter.h"
+#endif
 
 /* Grid geometry mirrors fileui_ovl.c. Navigation runs fully resident so a
    cursor move never reloads the FILEUI overlay from SD (network polling
@@ -104,10 +107,14 @@ uint8_t spectrum_fileui_send_key(uint8_t key)
 
     if (sel != prev) {
         fileui_sel = sel;
+#ifdef NETCHESSZX_SPRINTER
+        (void)fileui_exec(SPRINTER_FILEUI_FOCUS, prev);
+#else
         /* Attr-only repaint (taboption-style inversion), fully
            resident: no overlay reload, no flicker. */
         spectrum_render_fileui_select(prev);
         spectrum_render_fileui_select((uint16_t)(1u << 8) | sel);
+#endif
     }
     return SPECTRUM_FILEUI_ACT_NONE;
 }
