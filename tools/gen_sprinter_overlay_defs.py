@@ -33,6 +33,8 @@ from pathlib import Path
 OVERLAY_RESIDENT_SYMBOLS = [
     "input_poll",
     "net_session_begin",
+    "netchesszx_session_start_text",
+    "netchesszx_session_mqtt_can_accept_game_start",
     "netchess_direct_is_hello",
     "netchess_direct_parse_start_white_owner",
     "saveload_full_redraw",
@@ -338,6 +340,8 @@ def _clean_fixture() -> str:
         "_netchesszx_session_peer_mark_ready = $5000 ; addr, public, , fixture, code_user, fixture:1\n"
         "_spectrum_net_direct_peer_mark_valid = $5000 ; addr, public, , fixture, code_user, fixture:1\n"
         "_input_poll = $5100 ; addr, public, , fixture, code_user, fixture:1\n"
+        "_netchesszx_session_start_text = $5000 ; addr, public, , fixture, code_user, fixture:1\n"
+        "_netchesszx_session_mqtt_can_accept_game_start = $5000 ; addr, public, , fixture, code_user, fixture:1\n"
         "_net_session_begin = $5000 ; addr, public, , fixture, code_user, fixture:1\n"
 
         "_spectrum_net_read_payload      = $6D67 ; addr, public, , "

@@ -3,7 +3,7 @@
     "screen_w": 640,
     "screen_h": 256,
     "bands": [
-        {"name": "BANNER", "y": 0, "h": 16, "desc": "Title/version banner, right-aligned Sprinter logo (hardware-transparent asset)."},
+        {"name": "BANNER", "y": 0, "h": 16, "desc": "Shatranj wordmark left and Sprinter logo right, both hardware-transparent assets."},
         {"name": "MENU", "y": 16, "h": 12, "desc": "Menu tab row: FILE DISCONNECT RESET FLIP THEME ABOUT."},
         {"name": "MOVE", "y": 28, "h": 12, "desc": "Right (panel column, under the logo): current move + game/turn timers, as on ZX. Left (over the board): the a-h file letters."},
         {"name": "MAIN", "y": 40, "h": 192, "desc": "Board (left) and info panel (right), side by side."},

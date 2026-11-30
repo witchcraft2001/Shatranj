@@ -148,7 +148,7 @@ extern unsigned char key_code;
    answer, applied here to plain literals that do not need a function
    (severity still varies per call site, so each caller still supplies its
    own 0u/1u). */
-static const char STATUS_WAITING[] = "WAITING";
+static void net_status_refresh(void);
 static const char NOTICE_WAITING_FOR_ACK[] = "Waiting for ACK";
 static const char NOTICE_WAITING_RESIGN_ACK[] = "Waiting resign ACK";
 static const char NOTICE_GAME_OVER[] = "Game already over";
@@ -417,7 +417,7 @@ static void restore_net_clear(void) {
    since a local RESIGN is the one action allowed to fire with a MOVE
    already in flight (docs/session-core-contract.md:264-270). */
 unsigned char net_op_busy(void) {
-    return (unsigned char)((net_active && !netchesszx_session_peer_ready_state) ||
+    return (unsigned char)((net_active && !net_peer_known) ||
         pending_local_ply != 0u ||
         control_pending != CONTROL_PENDING_NONE ||
         takeback_pending_ply != 0u || restore_rx_mask != 0u ||
@@ -521,15 +521,18 @@ static void hints_clear(void) {
     render_square_marked(from);
 }
 
+static unsigned char net_move_blocked(void) {
+    return net_active && (!net_peer_known || !netchesszx_session_has_local_turn(
+        (unsigned char)(side_to_move == NETCHESSZX_RULE_WHITE)));
+}
+
 static void hints_show(void) {
     unsigned char from;
 
     if (netchesszx_movement_hints == 0u || selected_row == NO_SQUARE) {
         return;
     }
-    if (net_active && (!netchesszx_session_peer_ready_state ||
-        !netchesszx_session_has_local_turn(
-            (unsigned char)(side_to_move == NETCHESSZX_RULE_WHITE)))) {
+    if (net_move_blocked()) {
         return;
     }
     if (pending_local_ply != 0u) {
@@ -589,9 +592,7 @@ void board_select_or_move(void) {
        and it is a refusal rather than a filter on purpose: the tester needs
        to be told why the press did nothing (invisible modal state is a bug
        this port has already shipped once). */
-    if (net_active && (!netchesszx_session_peer_ready_state ||
-        !netchesszx_session_has_local_turn(
-            (unsigned char)(side_to_move == NETCHESSZX_RULE_WHITE)))) {
+    if (net_move_blocked()) {
         notify_info("Not your turn");
         return;
     }
@@ -1320,11 +1321,8 @@ static void net_apply_remote_move(const char *payload) {
    are settled, so the board can finally be oriented, and any state left
    over from a previous session must not survive into this one.
 
-   Extracted from net_apply_hello (DIRECT) when S8 step 8f gave MQTT its own
-   route to the same moment -- MQTT reaches it from net_mqtt_host_event's
-   READY_WAIT (guest) or MQTT_PEER_READY (host) instead of from a HELLO, but
-   what has to happen locally is identical. A new TCP guest starts a fresh
-   board; a duplicate HELLO within the same connection never calls this entry. */
+   MQTT reaches this entry after a guest acknowledges GAME START, on both
+   sides. A repeated START or ACK must not reset a board already in play. */
 void net_session_begin(void) {
     net_peer_known = 1u;
     pending_local_clear();
@@ -1341,9 +1339,7 @@ void net_session_begin(void) {
     render_cursor_marker();
     spectrum_gui_reset_move_log();
     spectrum_gui_game_timer_start();
-    net_set_turn_label_from_side();
-    spectrum_gui_set_connected(2u);
-    spectrum_gui_set_status(netchesszx_local_side_name());
+    net_status_refresh();
     /* S9 chat pass: chat has no menu entry and no static HUD label (render_
        core.asm's _spectrum_info_show_game explains why the divider carries
        no "Chat" title -- no pixel budget for it); ENTER is the only way in,
@@ -1507,6 +1503,7 @@ static void net_send_failed(void) {
    replacement opponent can walk straight in. net_drop would close the
    socket and leave the retained presence claiming a seat nobody holds. */
 static void net_mqtt_peer_lost(const char *why) {
+    direct_host.start_pending = 0u;
     net_peer_known = 0u;
     pending_local_clear();
     control_pending_clear();
@@ -1515,8 +1512,7 @@ static void net_mqtt_peer_lost(const char *why) {
     netchesszx_session_peer_reset();
     selection_clear();
     spectrum_gui_game_timer_stop();
-    spectrum_gui_set_connected(1u);
-    spectrum_gui_set_status(STATUS_WAITING);
+    net_status_refresh();
     notify_error(why);
 }
 
@@ -1536,7 +1532,7 @@ static void net_mqtt_host_event(const char *payload, unsigned char retained) {
     unsigned char bad_color = 0u;
     unsigned char flags;
 
-    flags = netchesszx_session_mqtt_host_flags(payload, 0u, retained,
+    flags = netchesszx_session_mqtt_host_flags(payload, net_peer_known, retained,
                                                &bad_color);
     if (bad_color) {
         notify_error("Bad host colour");
@@ -1579,9 +1575,6 @@ static void net_mqtt_host_event(const char *payload, unsigned char retained) {
             net_drop("Setup publish failed");
             return;
         }
-    }
-    if (flags & NETCHESSZX_SESSION_MQTT_HOST_READY_WAIT) {
-        net_session_begin();
     }
 }
 
@@ -1636,21 +1629,12 @@ static unsigned char net_handle_mqtt_event(unsigned char event,
         net_mqtt_host_event(payload, retained);
         return 1u;
     }
-    if (event == NETCHESSZX_SESSION_EVENT_MQTT_PEER_READY) {
-        /* The host's side: the guest's "J <sid>" on meta. Answer with a
-           LIVE H -- the retained copy the guest already has proves only
-           that we existed, this one proves we are here now, and it is what
-           makes the guest activate its side. */
-        if (netchesszx_session_peer_ready_state) {
-            (void)spectrum_link_mqtt_publish_setup(SPECTRUM_LINK_MQTT_SETUP_LIVE);
-            return 1u;
-        }
-        netchesszx_session_peer_mark_ready();
-        if (!spectrum_link_mqtt_publish_setup(SPECTRUM_LINK_MQTT_SETUP_LIVE)) {
-            net_drop("Setup publish failed");
-            return 1u;
-        }
-        net_session_begin();
+    if (event == NETCHESSZX_SESSION_EVENT_MQTT_PEER_READY ||
+        event == NETCHESSZX_SESSION_EVENT_GAME_START ||
+        event == NETCHESSZX_SESSION_EVENT_ACK_GAME_START ||
+        event == NETCHESSZX_SESSION_EVENT_NACK_GAME_START) {
+        spectrum_overlay_context[0] = event;
+        if (net_dispatch(SPRINTER_NET_MQTT_START)) net_session_begin();
         return 1u;
     }
     return 0u;
@@ -2081,7 +2065,7 @@ static void net_resign_request(void) {
         notify_info(NOTICE_GAME_OVER);
         return;
     }
-    if (!net_active || !netchesszx_session_peer_ready_state) {
+    if (!net_active || !net_peer_known) {
         notify_info("Not connected");
         return;
     }
@@ -2445,7 +2429,7 @@ static void menu_network(void) {
             *(spectrum_overlay_context + SPRINTER_NET_CTX_PIECES));
         saveload_full_redraw();
         (void)net_dispatch(SPRINTER_NET_PREPARE);
-        net_set_turn_label_from_side();
+        net_status_refresh();
     } else {
         saveload_full_redraw();
     }
@@ -2466,10 +2450,14 @@ static void net_status_refresh(void) {
         net_status_idle();
     } else if (net_peer_known) {
         spectrum_gui_set_connected(2u);
-        spectrum_gui_set_status(netchesszx_local_side_name());
+        spectrum_gui_set_status(netchesszx_transport_is_mqtt()
+            ? sprinter_room_status : netchesszx_local_side_name());
+    } else if (netchesszx_transport_is_mqtt()) {
+        spectrum_gui_set_connected(1u);
+        spectrum_gui_set_status(sprinter_room_status + SPRINTER_SIDE_WIDTH + 1u);
     } else {
-        spectrum_gui_set_connected(netchesszx_transport_is_mqtt() ? 1u : 2u);
-        spectrum_gui_set_status(STATUS_WAITING);
+        spectrum_gui_set_connected(2u);
+        spectrum_gui_set_status("WAITING");
     }
     net_set_turn_label_from_side();
 }

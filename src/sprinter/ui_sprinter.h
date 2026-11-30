@@ -9,6 +9,15 @@
 /* Additional FILEUI entry in the Sprinter overlay's own table. */
 #define SPRINTER_FILEUI_FOCUS 2u
 
+/* The left status buffer holds "WHITE MQTT ROOM <code>" or "BLACK ...".
+ * While the peer is unknown the renderer skips the six-byte side prefix. */
+#ifdef SPRINTER_HOST_TEST
+extern char sprinter_room_status[];
+#else
+#define sprinter_room_status ((char *)NETCHESSZX_LOWRAM_STATUS_ADDR)
+#endif
+#define SPRINTER_SIDE_WIDTH 5u
+
 /* Extra turn-label modes consumed by the Sprinter HUD renderer. */
 #define SPRINTER_TURN_YOURS 5u
 #define SPRINTER_TURN_OPPONENT 6u

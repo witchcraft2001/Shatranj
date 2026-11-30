@@ -290,6 +290,24 @@ static uint8_t mqtt_ovl_activate_side(void)
     return 1u;
 }
 
+/* Shared four-digit suffix for MQTT client IDs and Spectrum-style rooms. */
+static uint8_t *mqtt_write_nonce(uint8_t *p, uint8_t high, uint8_t low)
+{
+    *p++ = mqtt_ovl_hex_digit(high >> 4);
+    *p++ = mqtt_ovl_hex_digit(high & 15u);
+    *p++ = mqtt_ovl_hex_digit(low >> 4);
+    *p++ = mqtt_ovl_hex_digit(low & 15u);
+    return p;
+}
+
+void net_mqtt_generate_room(char *room)
+{
+    uint16_t ticks = frame_ticks;
+    room[0] = 'N';
+    room[1] = 'C';
+    *mqtt_write_nonce((uint8_t *)room + 2, (ticks >> 8) ^ rtc_second, (uint8_t)ticks) = 0;
+}
+
 /* CONNECT packet, built directly into mqtt_ovl_packet -- see this file's
    own header for the byte-layout derivation this mirrors exactly
    (entry_mqtt_connect.asm's mqtt_remaining_base/mqtt_packet_base/
@@ -301,8 +319,6 @@ static uint8_t mqtt_ovl_connect_packet(void)
     uint8_t room_len;
     uint8_t *p;
     char side;
-    uint8_t nonce_hi;
-    uint8_t nonce_lo;
 
     room_len = 0u;
     while (netchesszx_mqtt_code[room_len] != '\0') {
@@ -315,49 +331,25 @@ static uint8_t mqtt_ovl_connect_packet(void)
     mqtt_ovl_packet[0] = 0x10u;                       /* CONNECT */
     mqtt_ovl_packet[1] = (uint8_t)(room_len * 2u + 47u); /* remaining length */
 
-    p = mqtt_ovl_packet + 2u;
-    *p++ = 0u; *p++ = 4u;                             /* protocol name len */
-    *p++ = 'M'; *p++ = 'Q'; *p++ = 'T'; *p++ = 'T';
-    *p++ = 4u;                                        /* protocol level */
-    *p++ = 0x06u;                                     /* connect flags: clean
-                                                          session + will, will
-                                                          NOT retained -- see
-                                                          entry_mqtt_connect.
-                                                          asm's own comment on
-                                                          why $06 not $26 */
-    *p++ = 0u; *p++ = 20u;                             /* keepalive: 20s */
-
-    *p++ = 0u;                                        /* ClientId len hi */
+    /* MQTT 3.1.1, clean session with a non-retained will, 20s keepalive. */
+    {
+        static const uint8_t protocol[] = {0, 4, 'M', 'Q', 'T', 'T', 4, 6, 0, 20, 0};
+        memcpy(mqtt_ovl_packet + 2u, protocol, sizeof(protocol));
+        p = mqtt_ovl_packet + 2u + sizeof(protocol);
+    }
     *p++ = (uint8_t)(room_len + 7u);                  /* ClientId len lo */
     *p++ = 'Z'; *p++ = 'X';
-    {
-        uint8_t i;
-
-        for (i = 0u; i < room_len; ++i) {
-            *p++ = (uint8_t)netchesszx_mqtt_code[i];
-        }
-    }
+    p = (uint8_t *)spectrum_append_text((char *)p, netchesszx_mqtt_code);
     *p++ = (uint8_t)(netchesszx_session_role * 2u + 'H'); /* HOST='H', JOIN='J' */
     /* 4 hex digits from the frame_counter/rtc_second nonce (im2_s1.asm's
        own comment on frame_counter has the full rationale for this source;
        ZX uses the ROM FRAMES sysvar for the same purpose). */
-    nonce_hi = frame_counter;
-    nonce_lo = rtc_second;
-    *p++ = mqtt_ovl_hex_digit((uint8_t)(nonce_hi >> 4));
-    *p++ = mqtt_ovl_hex_digit((uint8_t)(nonce_hi & 0x0fu));
-    *p++ = mqtt_ovl_hex_digit((uint8_t)(nonce_lo >> 4));
-    *p++ = mqtt_ovl_hex_digit((uint8_t)(nonce_lo & 0x0fu));
+    p = mqtt_write_nonce(p, frame_counter, rtc_second);
 
     *p++ = 0u;                                        /* will topic len hi */
     *p++ = (uint8_t)(room_len + 21u);                 /* will topic len lo */
     p = (uint8_t *)spectrum_append_text((char *)p, "netchesszx/v1/");
-    {
-        uint8_t i;
-
-        for (i = 0u; i < room_len; ++i) {
-            *p++ = (uint8_t)netchesszx_mqtt_code[i];
-        }
-    }
+    p = (uint8_t *)spectrum_append_text((char *)p, netchesszx_mqtt_code);
     p = (uint8_t *)spectrum_append_text((char *)p, "/pres_");
     side = netchesszx_local_side_char();
     *p++ = (uint8_t)(side | 0x20u);                   /* lowercase, matches

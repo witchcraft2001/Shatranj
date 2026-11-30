@@ -97,12 +97,19 @@ under `build/sprinter/preview/source1024/`.
 | `markers/cursor.png` | 48×24 | `#00BEFE` |
 | `markers/select.png` | 48×24 | `#FFD24A` |
 | `logo_sprinter.png` | 172×16 | `#E8E8E8` letters, `#00BEFE` stroke, grey and blue edge tones, black |
+| `shatranj_wordmark.png` | 112×16 | `#E8E8E8`, `#707070`, black |
 
 These assets use hardware transparency: for each horizontal pair starting
 at even X, both pixels must be opaque or both transparent. Index 15 is the
 key, not an opaque colour. Return both the logo and its working source
 `source/sprinter_logo_source.png` if editing the source. Asset preparation
 scripts are manual tools and their outputs must be reviewed before merging.
+
+The white game wordmark appears at the left of the banner. Its transparent
+master is `source/shatranj_wordmark_master.png`, cropped from the white logo in
+`docs/assets/shatranj-logo-dark.png`. Run `python3 tools/prepare_shatranj_wordmark.py`
+to produce a candidate and a preview under `build/sprinter/`. It filters the
+letters and knight from the master and draws the ornament on the pixel grid.
 
 The source is the full 320×200 Flappybird `assets/sprinter_logo.png`.
 The wordmark occupies x=61–258 and y=77–113 inclusive. The three empty

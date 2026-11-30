@@ -186,12 +186,13 @@ class BuildUiAssetsTests(UiAssetsTestBase):
                                         self.cursor_path, self.select_path,
                                         self.palette)
         entries = {e["name"]: e for e in manifest["entries"]}
-        self.assertEqual(len(entries), 5)
+        self.assertEqual(len(entries), 6)
         self.assertEqual(entries["logo_sprinter"]["slot"], bsua.LOGO_SLOT)
         self.assertEqual(entries["marker_dot"]["slot"], bsua.DOT_SLOT)
         self.assertEqual(entries["marker_ring"]["slot"], bsua.RING_SLOT)
         self.assertEqual(entries["frame_cursor"]["slot"], bsua.CURSOR_SLOT)
         self.assertEqual(entries["frame_select"]["slot"], bsua.SELECT_SLOT)
+        self.assertEqual(entries["shatranj_wordmark"]["slot"], bsua.TITLE_LOGO_SLOT)
         # A whole-cell frame is three slots, not one: the "does it still
         # fit its reserved span" check below is only meaningful if the
         # span really is the asset's own size.
@@ -308,7 +309,13 @@ class RenderCoreSlotContractTests(unittest.TestCase):
         self.assertLessEqual(bsua.CURSOR_SLOT + bsua.CURSOR_SLOTS,
                              bsua.SELECT_SLOT)
         self.assertLessEqual(bsua.SELECT_SLOT + bsua.SELECT_SLOTS,
-                             bsua.UI_ASSETS_BASE_SLOT + bsua.UI_ASSETS_SLOT_COUNT)
+                             bsua.TITLE_LOGO_SLOT)
+
+    def test_title_logo_blit_matches_the_packed_asset(self) -> None:
+        cold_source = RENDER_CORE_ASM.with_name("render_core_cold.asm").read_text(encoding="utf-8")
+        self.assertEqual(_asm_equ(cold_source, "TITLE_LOGO_SLOT"), bsua.TITLE_LOGO_SLOT)
+        self.assertEqual(_asm_equ(cold_source, "TITLE_LOGO_WIDTH_PX"), bsua.TITLE_LOGO_W)
+        self.assertEqual(_asm_equ(cold_source, "BANNER_LOGO_HEIGHT_PX"), bsua.TITLE_LOGO_H)
 
 
 if __name__ == "__main__":

@@ -52,7 +52,7 @@
         jp      start
         ds      #0100-$,0
 
-        include "harness.inc"
+        include "net_test_harness.inc"
         include "fixed_layout.inc"
         include "resident_test_defs.inc"
         include "platform_test_defs.inc"
@@ -770,6 +770,11 @@ loop6:
         ld      a,65
         call    t_expect_z
         call    t_end
+        ; Copy to the standard dump address only after retiring the NET code.
+        ld      hl,TEST_RESULT
+        ld      de,#e000
+        ld      bc,4
+        ldir
         halt
 
 call_hl: jp (hl)

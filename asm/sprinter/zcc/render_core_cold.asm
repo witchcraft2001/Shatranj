@@ -26,7 +26,6 @@
     EXTERN back_base
     EXTERN tile_dest_base
     EXTERN tile_x_byte
-    EXTERN tile_x_hi
     EXTERN tile_y
     EXTERN tile_src_page
     EXTERN tile_src_slot
@@ -85,65 +84,49 @@ video_clear_both_buffers:
 
 ; --- banner --------------------------------------------------------------
 ;
-; Title text left, the real Sprinter logo (hardware-keyed tile) right-
-; aligned. Moved from render_core.asm verbatim (S7 step 4) -- see that
-; file's git history for the original S4/scene_s4.asm provenance note.
-BANNER_COLOR EQU $01
-BANNER_TITLE_X EQU 8
-BANNER_TITLE_Y EQU 4
-banner_title_msg:
-    defb "SHATRANJ",0
-
+; Both wordmarks are keyed tiles packed by build_sprinter_ui_assets.py.
+TITLE_LOGO_SLOT EQU 58
+TITLE_LOGO_WIDTH_PX EQU 112
+TITLE_LOGO_X_BYTE EQU 8/2
 LOGO_SLOT EQU 44
 LOGO_WIDTH_PX EQU 172
-LOGO_HEIGHT_PX EQU 16
-LOGO_STRIDE EQU LOGO_WIDTH_PX/2
+BANNER_LOGO_HEIGHT_PX EQU 16
 LOGO_MARGIN_PX EQU 8
 LOGO_X_BYTE EQU (640-LOGO_WIDTH_PX-LOGO_MARGIN_PX)/2
 
-; No arguments. Paints the banner title and the right-aligned Sprinter
-; logo into the back buffer, synchronized on presentation. Skips the logo draw
-; (title still paints) if bench_asset_page reads #FF -- no asset page
-; published. Clobbers everything.
+; No arguments. Paints the Shatranj wordmark at the left and the Sprinter
+; logo at the right of the back buffer. Clobbers everything.
     PUBLIC render_banner
 render_banner:
     PUBLIC _render_banner
     defc _render_banner = render_banner
-    ld hl,(back_base)
-    jp @paint
-@paint:
-    ld (@dest_base),hl
-    ld de,banner_title_msg
-    ld ix,BANNER_TITLE_X
-    ld c,BANNER_TITLE_Y
-    ld a,BANNER_COLOR
-    ld hl,(@dest_base)
-    call text_print
-
     ld a,(bench_asset_page)
     cp $FF
-    ret z                       ; no asset page published -- skip silently
-
+    ret z                       ; no asset page published
     ld (tile_src_page),a
-    ld a,LOGO_SLOT
-    ld (tile_src_slot),a
-    ld a,LOGO_STRIDE
-    ld (tile_width),a
-    ld (tile_stride),a
-    ld a,LOGO_HEIGHT_PX
+    ld a,BANNER_LOGO_HEIGHT_PX
     ld (tile_rows),a
     ld a,VRAM_ALIAS_KEY
     ld (tile_alias),a
-    ld hl,(@dest_base)
+    ld hl,(back_base)
     ld (tile_dest_base),hl
-    ld a,LOGO_X_BYTE
-    ld (tile_x_byte),a
-    ld a,LOGO_X_BYTE/256
-    ld (tile_x_hi),a
     xor a
     ld (tile_y),a
+
+    ld a,TITLE_LOGO_SLOT
+    ld b,TITLE_LOGO_WIDTH_PX/2
+    ld hl,TITLE_LOGO_X_BYTE
+    call @draw_logo
+    ld a,LOGO_SLOT
+    ld b,LOGO_WIDTH_PX/2
+    ld hl,LOGO_X_BYTE
+@draw_logo:
+    ld (tile_src_slot),a
+    ld a,b
+    ld (tile_width),a
+    ld (tile_stride),a
+    ld (tile_x_byte),hl          ; low and high bytes are adjacent
     jp gfx_draw_tile
-@dest_base: dw 0
 
 ; --- coordinate labels -----------------------------------------------------
 ;

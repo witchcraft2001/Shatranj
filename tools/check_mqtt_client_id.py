@@ -125,10 +125,13 @@ def check_sprinter(root: Path, room_max: int) -> None:
     if remaining != fixed + 40 or packet != remaining + 2:
         fail("Sprinter CONNECT lengths do not match the ClientId layout")
 
-    if "0x10u;" not in src or "0x06u;" not in src:
-        fail("Sprinter CONNECT packet type/flags byte missing")
-    if "'M'; *p++ = 'Q'; *p++ = 'T'; *p++ = 'T';" not in src:
-        fail("Sprinter CONNECT protocol name missing")
+    if "mqtt_ovl_packet[0] = 0x10u;" not in src:
+        fail("Sprinter CONNECT packet type missing")
+    header = re.search(r"protocol\[\]\s*=\s*\{([^}]+)\}", src)
+    if not header or [v.strip() for v in header[1].split(",")] != [
+        "0", "4", "'M'", "'Q'", "'T'", "'T'", "4", "6", "0", "20", "0"
+    ] or "memcpy(mqtt_ovl_packet + 2u, protocol, sizeof(protocol))" not in src:
+        fail("Sprinter MQTT protocol name, level, flags, keepalive or ClientId length prefix changed")
 
     try:
         client_body = src.split("*p++ = 'Z'; *p++ = 'X';", 1)[1].split(
@@ -144,7 +147,10 @@ def check_sprinter(root: Path, room_max: int) -> None:
         or "'-'" in client_body
     ):
         fail("Sprinter ClientId depends on color, packet-id, or punctuation")
-    if client_body.count("mqtt_ovl_hex_digit(") != 4:
+    nonce = re.search(r"static uint8_t \*mqtt_write_nonce\([^)]*\)\s*\{([^}]+)\}", src)
+    digits = re.findall(r"\*p\+\+ = mqtt_ovl_hex_digit\(([^)]+)\);", nonce[1]) if nonce else []
+    if (digits != ["high >> 4", "high & 15u", "low >> 4", "low & 15u"] or
+            "p = mqtt_write_nonce(p, frame_counter, rtc_second);" not in client_body):
         fail("Sprinter nonce must emit four hexadecimal digits")
 
 

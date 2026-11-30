@@ -68,6 +68,19 @@ void spectrum_gui_set_status(const char *s) {(void)s;}
 unsigned char net_mqtt_connect_start_ovl(void) {return 1;}
 unsigned char net_preflight_ovl(void) {return 1;}
 uint16_t net_mqtt_new_session_id(void) {return 1;}
+char sprinter_room_status[38];
+static unsigned room_announcements;
+static uint8_t last_announcement;
+uint8_t netchesszx_session_mqtt_can_accept_game_start(void) {
+    return netchesszx_session_peer_ready_state && netchesszx_host_color_ready && netchesszx_mqtt_session_id;
+}
+uint8_t spectrum_net_mqtt_publish_setup(uint8_t mode) {
+    assert(mode<=SPECTRUM_LINK_MQTT_SETUP_RETAINED);
+    last_announcement = mode;
+    ++room_announcements;
+    return 1u;
+}
+void net_mqtt_generate_room(char *room) {strcpy(room,"NC1234");}
 void spectrum_net_start_uart(void) {trace('I'); nc_init();}
 char *spectrum_net_payload_scratch(void) {return payload;}
 void spectrum_net_direct_peer_mark_valid(void) {}
@@ -135,6 +148,36 @@ static void check_reference_handshake(unsigned color, unsigned host) {
     }
     assert(send==sends);assert(started==host);
 }
+static void check_mqtt_start(void) {
+    uint8_t event = NETCHESSZX_SESSION_EVENT_MQTT_PEER_READY;
+    reset();
+    room_announcements = 0;
+    netchesszx_session_configure(NETCHESSZX_SESSION_ROLE_HOST, NETCHESSZX_TRANSPORT_MQTT, 0);
+    net_prepare_ovl();
+    assert(net_hello_tick_ovl());
+    assert(room_announcements == 1 && last_announcement == SPECTRUM_LINK_MQTT_SETUP_RETAINED);
+    frame_counter += NET_MQTT_ANNOUNCE_FRAMES;
+    assert(net_hello_tick_ovl() && room_announcements == 2);
+    assert(!net_mqtt_start_ovl(&event) && direct_host.start_pending);
+    assert(last_announcement == SPECTRUM_LINK_MQTT_SETUP_LIVE);
+    assert(net_hello_tick_ovl() && !strcmp(wire, "GAME START"));
+    event = NETCHESSZX_SESSION_EVENT_ACK_GAME_START;
+    assert(net_mqtt_start_ovl(&event) && !direct_host.start_pending);
+    assert(!net_mqtt_start_ovl(&event));
+    assert(!memcmp(sprinter_room_status, "WHITE", 5));
+
+    netchesszx_session_configure(NETCHESSZX_SESSION_ROLE_JOIN, NETCHESSZX_TRANSPORT_MQTT, 0);
+    net_prepare_ovl();
+    event = NETCHESSZX_SESSION_EVENT_GAME_START;
+    assert(!net_mqtt_start_ovl(&event));
+    netchesszx_mqtt_session_id = 42;
+    netchesszx_host_color_ready = 1;
+    netchesszx_session_peer_mark_ready();
+    assert(net_mqtt_start_ovl(&event) && !strcmp(wire, "ACK GAME START"));
+    net_peer_known = 1;
+    assert(!net_mqtt_start_ovl(&event) && !strcmp(wire, "ACK GAME START"));
+}
+
 int main(void) {
     char *field; uint8_t cap; char (*filter)(char);unsigned color,i;
     const uint8_t edit_then_cancel[] = {
@@ -224,6 +267,7 @@ int main(void) {
     for(i=0;i<1000;++i) {++frame_counter;if(net_hello_tick_ovl()==2)break;}
     assert(i<1000);assert(drops==0);
     assert(sends==SESSION_DIRECT_REPLY_RETRIES+3); /* HELLO + START/retries + BYE */
+    check_mqtt_start();
     check_reference_handshake(0,1);check_reference_handshake(1,1);
     check_reference_handshake(0,0);
     puts("[OK] Sprinter Direct HOST/JOIN UI, accept RX, cleanup and HELLO");

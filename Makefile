@@ -1160,6 +1160,8 @@ SPRINTER_PIECE_DIRS := $(SPRINTER_PIECES_ROOT) $(sort $(dir $(SPRINTER_PIECE_PNG
 
 SPRINTER_LOGO_PNG := assets/sprinter/logo_sprinter.png
 SPRINTER_LOGO_SOURCE_PNG := assets/sprinter/source/sprinter_logo_source.png
+SPRINTER_TITLE_LOGO_PNG := assets/sprinter/shatranj_wordmark.png
+SPRINTER_TITLE_LOGO_SOURCE_PNG := assets/sprinter/source/shatranj_wordmark_master.png
 SPRINTER_MARKER_DOT_PNG := assets/sprinter/markers/dot.png
 SPRINTER_MARKER_RING_PNG := assets/sprinter/markers/ring.png
 SPRINTER_FRAME_CURSOR_PNG := assets/sprinter/markers/cursor.png
@@ -1183,6 +1185,7 @@ SPRINTER_ABOUT_SOURCE_PNG := assets/pc-client/about/about-shatranj.png
 SPRINTER_ARTIST_ASSETS_INPUTS := $(SPRINTER_ARTIST_ASSETS_DOC) \
                                 $(SPRINTER_PALETTE_JSON) $(SPRINTER_PIECE_PNGS) \
                                 $(SPRINTER_PIECE_DIRS) $(SPRINTER_LOGO_PNG) \
+                                $(SPRINTER_TITLE_LOGO_PNG) $(SPRINTER_TITLE_LOGO_SOURCE_PNG) \
                                 $(SPRINTER_LOGO_SOURCE_PNG) $(SPRINTER_ABOUT_PNG) \
                                 $(SPRINTER_ABOUT_SOURCE_PNG) \
                                 $(SPRINTER_MARKER_DOT_PNG) $(SPRINTER_MARKER_RING_PNG) \
@@ -1350,11 +1353,13 @@ $(SPRINTER_LOADER_BIN): $(SPRINTER_ASM_DIR)/preload_loader.asm $(SPRINTER_ASM_DI
 		--raw=$(SPRINTER_LOADER_BIN) --sym=$(SPRINTER_BUILD_DIR)/preload_loader.sym $(SPRINTER_ASM_DIR)/preload_loader.asm
 
 SPRINTER_UI_ASSETS_DEPS := tools/build_sprinter_ui_assets.py $(SPRINTER_PALETTE_JSON) \
-                           $(SPRINTER_LOGO_PNG) $(SPRINTER_MARKER_DOT_PNG) $(SPRINTER_MARKER_RING_PNG) \
+                           $(SPRINTER_LOGO_PNG) $(SPRINTER_TITLE_LOGO_PNG) \
+                           $(SPRINTER_MARKER_DOT_PNG) $(SPRINTER_MARKER_RING_PNG) \
                            $(SPRINTER_FRAME_CURSOR_PNG) $(SPRINTER_FRAME_SELECT_PNG)
 
 $(SPRINTER_UI_ASSETS_BIN): $(SPRINTER_UI_ASSETS_DEPS) | $(SPRINTER_BUILD_DIR)
 	$(PYTHON) tools/build_sprinter_ui_assets.py \
+		--title-logo $(SPRINTER_TITLE_LOGO_PNG) \
 		--logo $(SPRINTER_LOGO_PNG) --marker-dot $(SPRINTER_MARKER_DOT_PNG) \
 		--marker-ring $(SPRINTER_MARKER_RING_PNG) \
 		--frame-cursor $(SPRINTER_FRAME_CURSOR_PNG) \
@@ -1364,6 +1369,7 @@ $(SPRINTER_UI_ASSETS_BIN): $(SPRINTER_UI_ASSETS_DEPS) | $(SPRINTER_BUILD_DIR)
 # Mirror rule, not a grouped "&:" target -- see the fixed_layout.h comment above.
 $(SPRINTER_UI_ASSETS_MANIFEST): $(SPRINTER_UI_ASSETS_DEPS) | $(SPRINTER_BUILD_DIR)
 	$(PYTHON) tools/build_sprinter_ui_assets.py \
+		--title-logo $(SPRINTER_TITLE_LOGO_PNG) \
 		--logo $(SPRINTER_LOGO_PNG) --marker-dot $(SPRINTER_MARKER_DOT_PNG) \
 		--marker-ring $(SPRINTER_MARKER_RING_PNG) \
 		--frame-cursor $(SPRINTER_FRAME_CURSOR_PNG) \
@@ -1672,6 +1678,11 @@ SPRINTER_OVERLAY_ATLAS_TABLE_ASM := $(SPRINTER_ASM_DIR)/zcc/overlay_atlas_table_
 # generated stubs for everything else (cold_thunks.asm).
 SPRINTER_RENDER_SHIM_ASM := $(SPRINTER_ASM_DIR)/zcc/render_shim.asm
 SPRINTER_RESIDENT_C_MAP := $(SPRINTER_BUILD_DIR)/resident_c.map
+SPRINTER_MQTT_BROKER_CONFIG := $(SPRINTER_BUILD_DIR)/mqtt-broker.config
+
+$(SPRINTER_MQTT_BROKER_CONFIG): FORCE | $(SPRINTER_BUILD_DIR)
+	@printf '%s\n' '$(MQTT_HOST)' '$(MQTT_PORT)' > "$@.tmp"
+	@if cmp -s "$@.tmp" "$@"; then rm -f "$@.tmp"; else mv "$@.tmp" "$@"; fi
 
 # C_IMAGE_ENTRY_ADDR read from the JSON at recipe time (not hand-duplicated)
 # so trampoline.asm's JP target and zcc's CRT_ORG_CODE can never drift apart.
@@ -1680,9 +1691,10 @@ $(SPRINTER_RESIDENT_C_BIN): $(SPRINTER_RESIDENT_C_SRC) $(SPRINTER_C_HEADERS) \
                             $(SPRINTER_OVERLAY_LOADER_ASM) $(SPRINTER_OVERLAY_ATLAS_TABLE_ASM) \
                             $(SPRINTER_RENDER_SHIM_ASM) $(SPRINTER_COLD_THUNKS_ASM) \
                             $(SPRINTER_PLATFORM_DEFS_ASM) $(SPRINTER_NETFRAME_DEFS_ASM) \
-                            $(SPRINTER_LAYOUT_JSON) | $(SPRINTER_BUILD_DIR)
+                            $(SPRINTER_LAYOUT_JSON) $(SPRINTER_MQTT_BROKER_CONFIG) | $(SPRINTER_BUILD_DIR)
 	$(ZCC) +pps -clib=default -SO3 -Isrc -I$(SPRINTER_ASM_DIR)/zcc -I$(SPRINTER_GENERATED_DIR) \
 		-DNETCHESSZX_SPRINTER -DNETCHESSZX_FIXED_LOW_RAM \
+		-DNETCHESSZX_MQTT_HOST_TOKEN=$(MQTT_HOST) -DNETCHESSZX_MQTT_PORT=$(MQTT_PORT) \
 		-pragma-define:CRT_ORG_CODE=$$($(PYTHON) tools/gen_sprinter_layout.py \
 			--layout $(SPRINTER_LAYOUT_JSON) --print-symbol C_IMAGE_ENTRY_ADDR) \
 		-crt0=$(patsubst %.asm,%,$(SPRINTER_RESIDENT_CRT0)) -m \
@@ -2264,7 +2276,7 @@ sprinter-artist-assets-zip: $(SPRINTER_ARTIST_ASSETS_INPUTS) $(SPRINTER_PIECE_PA
 	rm -f $(SPRINTER_ARTIST_ASSETS_ZIP)
 	zip -q -r $(SPRINTER_ARTIST_ASSETS_ZIP) $(SPRINTER_ARTIST_ASSETS_DOC) \
 		$(SPRINTER_PALETTE_JSON) $(SPRINTER_PIECES_ROOT) $(SPRINTER_MARKERS_ROOT) \
-		$(SPRINTER_LOGO_PNG) \
+		$(SPRINTER_LOGO_PNG) $(SPRINTER_TITLE_LOGO_PNG) $(SPRINTER_TITLE_LOGO_SOURCE_PNG) \
 		$(SPRINTER_LOGO_SOURCE_PNG) $(SPRINTER_ABOUT_PNG) $(SPRINTER_ABOUT_SOURCE_PNG) \
 		$(SPRINTER_BUILD_DIR)/preview
 

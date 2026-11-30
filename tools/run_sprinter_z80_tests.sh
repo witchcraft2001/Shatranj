@@ -31,6 +31,9 @@ command -v sjasmplus >/dev/null || { echo "Error: sjasmplus not found" >&2; exit
   exit 1
 }
 mkdir -p "$build_dir" "$generated_dir"
+# The full NET test executes code at the graphics harness's usual E000
+# result cells. Place its four cells above the test stack, below WIN1.
+sed 's/#e00\([0-3]\)/#3ff\1/g' "$harness_dir/harness.inc" > "$generated_dir/net_test_harness.inc"
 
 python3 "$repo_root/tools/gen_sprinter_layout.py" \
   --layout "$repo_root/src/sprinter/fixed_layout.json" \

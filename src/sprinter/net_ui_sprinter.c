@@ -10,6 +10,8 @@
 #include "sprinter/ui_sprinter.h"
 
 #include <string.h>
+
+#define NET_MQTT_ANNOUNCE_FRAMES 200u
 #include "sprinter/direct_host.h"
 #include "common/session/session.h"
 extern void net_session_begin(void);
@@ -67,6 +69,7 @@ extern unsigned char ng_c_env_found;
    is a plain same-image call, no bridge needed. */
 extern unsigned char net_mqtt_connect_start_ovl(void);
 extern uint16_t net_mqtt_new_session_id(void);
+extern void net_mqtt_generate_room(char *room);
 extern unsigned char net_mqtt_fail_step;
 extern unsigned char net_mqtt_fail_cf;
 extern unsigned char net_mqtt_fail_status;
@@ -244,7 +247,9 @@ static uint8_t net_ui_caret_frame;
 static uint8_t net_ui_caret_visible;
 static char net_ui_field_broker[NETCHESSZX_MQTT_HOST_MAX + 1u];
 static char net_ui_field_port[6];
-static char net_ui_field_room[NETCHESSZX_MQTT_CODE_MAX + 1u];
+static char net_ui_guest_room[NETCHESSZX_MQTT_CODE_MAX + 1u];
+static char net_ui_host_room[NETCHESSZX_MQTT_CODE_MAX + 1u];
+static char *net_ui_field_room;
 /* DIRECT's own editable HOST/PORT (S9). NOT netchesszx_direct_host/port
    (config/session.c) -- on Sprinter nothing reads those, and giving this
    overlay its own statics avoids the cross-page bridging a resident global
@@ -283,6 +288,8 @@ static void net_ui_env_default(const char *name, char *dest, uint8_t cap,
    re-read on every DIRECT connect attempt. */
 static void net_ui_seed_fields(void)
 {
+    char mqtt_port[sizeof(net_ui_field_port)];
+
     if (net_ui_fields_seeded) {
         return;
     }
@@ -290,39 +297,35 @@ static void net_ui_seed_fields(void)
     direct_host.listening = 0u;
     net_ui_env_default("MQTTHOST", net_ui_field_broker,
                        sizeof(net_ui_field_broker), netchesszx_mqtt_host);
+    spectrum_append_u16(mqtt_port, netchesszx_mqtt_port);
     net_ui_env_default("MQTTPORT", net_ui_field_port,
-                       sizeof(net_ui_field_port), "1883");
-    net_ui_env_default("MQTTROOM", net_ui_field_room,
-                       sizeof(net_ui_field_room), netchesszx_mqtt_code);
+                       sizeof(net_ui_field_port), mqtt_port);
+    net_ui_env_default("MQTTROOM", net_ui_guest_room,
+                       sizeof(net_ui_guest_room), netchesszx_mqtt_code);
     net_ui_env_default("NETHOST", net_ui_field_host,
                        sizeof(net_ui_field_host), "127.0.0.1");
     net_ui_env_default("NETPORT", net_ui_field_dport,
                        sizeof(net_ui_field_dport), NETCHESSZX_STRINGIFY(NETCHESSZX_PORT));
 }
 
-/* UNETLD error codes plus ng_up's TCP and NETSTART call codes (net_gate.asm).
-   Kept as a switch of short
-   literals rather than a table of pointers: the strings live in this page
-   either way, and the switch costs less than the table plus its indexing.
-   Wording names the stage, because that is what a tester can act on --
-   "NO NET ENV" means `SET NET=WIFI` was never run, "DLL LOAD" means the
-   .DLL is not next to the .EXE, and so on. */
+/* ng_up reason codes, in net_gate.asm order. Index zero is the fallback. */
 static const char *net_ui_preflight_reason(unsigned char reason)
 {
-    switch (reason) {
-    case 1u: return "NO NET ENV";
-    case 2u: return "INVALID NET VALUE";
-    case 3u: return "DLL LOAD FAILED";
-    case 4u: return "DLL INFO FAILED";
-    case 5u: return "DLL NAME MISMATCH";
-    case 6u: return "DLL CALL/GETCAPS FAILED";
-    case 7u: return "uNet ABI MISMATCH";
-    case 8u: return "ADAPTER STATUS FAILED";
-    case 9u: return "NETINIT FAILED";
-    case 10u: return "BACKEND HAS NO TCP";
-    case 11u: return "NETSTART CALL FAILED";
-    default: return "UNKNOWN PREFLIGHT ERROR";
-    }
+    static const char *const names[] = {
+        "UNKNOWN PREFLIGHT ERROR",
+        "NO NET ENV",
+        "INVALID NET VALUE",
+        "DLL LOAD FAILED",
+        "DLL INFO FAILED",
+        "DLL NAME MISMATCH",
+        "DLL CALL/GETCAPS FAILED",
+        "uNet ABI MISMATCH",
+        "ADAPTER STATUS FAILED",
+        "NETINIT FAILED",
+        "BACKEND HAS NO TCP",
+        "NETSTART CALL FAILED",
+    };
+    return names[reason < sizeof(names) / sizeof(names[0]) ? reason : 0u];
 }
 
 static const char *net_ui_backend_name(void)
@@ -357,19 +360,20 @@ static void net_ui_show_lasterr(unsigned char row)
 /* Keep in step with net_mqtt_ui_sprinter.c's MQTT_FAIL_* codes. */
 static const char *net_ui_mqtt_step_name(unsigned char step)
 {
-    switch (step) {
-    case 1u: return "PREFLIGHT";
-    case 2u: return "TCP CONNECT";
-    case 3u: return "BUILD CONNECT";
-    case 4u: return "SEND CONNECT";
-    case 5u: return "WAIT CONNACK";
-    case 6u: return "CONNACK REJECTED";
-    case 7u: return "SEND SUBSCRIBE";
-    case 8u: return "WAIT SUBACK";
-    case 9u: return "SUBACK REJECTED";
-    case 10u: return "PUBLISH PRESENCE";
-    default: return "NOT REACHED";
-    }
+    static const char *const names[] = {
+        "NOT REACHED",
+        "PREFLIGHT",
+        "TCP CONNECT",
+        "BUILD CONNECT",
+        "SEND CONNECT",
+        "WAIT CONNACK",
+        "CONNACK REJECTED",
+        "SEND SUBSCRIBE",
+        "WAIT SUBACK",
+        "SUBACK REJECTED",
+        "PUBLISH PRESENCE",
+    };
+    return names[step < sizeof(names) / sizeof(names[0]) ? step : 0u];
 }
 
 /* sccz80 rejects a plain `end - net_ui_spec` here ("Pointer addition ...
@@ -438,40 +442,26 @@ static void net_ui_focus_normalize(signed char dir)
    transport has no field at (MQTT's ROOM index under DIRECT). */
 static uint8_t net_ui_focused_field(char **field, uint8_t *cap, char (**filter)(char))
 {
-    if (net_ui_transport == NETCHESSZX_TRANSPORT_DIRECT) {
-        if (net_ui_focus == 2u && net_ui_role == NETCHESSZX_SESSION_ROLE_JOIN) {
-            *field = net_ui_field_host;
-            *cap = (uint8_t)sizeof(net_ui_field_host);
-            *filter = net_ui_filter_ip;
-            return 1u;
-        }
-        if (net_ui_focus == 3u) {
-            *field = net_ui_field_dport;
-            *cap = (uint8_t)sizeof(net_ui_field_dport);
-            *filter = net_ui_filter_port;
-            return 1u;
-        }
+    if (net_ui_focus == 3u) {
+        *field = net_ui_transport == NETCHESSZX_TRANSPORT_MQTT ? net_ui_field_port : net_ui_field_dport;
+        *cap = sizeof(net_ui_field_port);
+        *filter = net_ui_filter_port;
+    } else if (net_ui_focus == 2u && net_ui_transport == NETCHESSZX_TRANSPORT_MQTT) {
+        *field = net_ui_field_broker;
+        *cap = sizeof(net_ui_field_broker);
+        *filter = net_ui_filter_broker;
+    } else if (net_ui_focus == 2u && net_ui_role == NETCHESSZX_SESSION_ROLE_JOIN) {
+        *field = net_ui_field_host;
+        *cap = sizeof(net_ui_field_host);
+        *filter = net_ui_filter_ip;
+    } else if (net_ui_focus == 4u && net_ui_transport == NETCHESSZX_TRANSPORT_MQTT) {
+        *field = net_ui_field_room;
+        *cap = sizeof(net_ui_guest_room);
+        *filter = net_ui_filter_room;
+    } else {
         return 0u;
     }
-    if (net_ui_focus == 2u) {
-        *field = net_ui_field_broker;
-        *cap = (uint8_t)sizeof(net_ui_field_broker);
-        *filter = net_ui_filter_broker;
-        return 1u;
-    }
-    if (net_ui_focus == 3u) {
-        *field = net_ui_field_port;
-        *cap = (uint8_t)sizeof(net_ui_field_port);
-        *filter = net_ui_filter_port;
-        return 1u;
-    }
-    if (net_ui_focus == 4u) {
-        *field = net_ui_field_room;
-        *cap = (uint8_t)sizeof(net_ui_field_room);
-        *filter = net_ui_filter_room;
-        return 1u;
-    }
-    return 0u;
+    return 1u;
 }
 
 /* Keypresses and caret ticks repaint only the affected rows. */
@@ -544,7 +534,8 @@ static void net_ui_frame(void)
     spectrum_render_fileui_frame();
     net_ui_row(NET_UI_ROW_TITLE, NET_UI_ATTR_BRIGHT, "NETWORK SETUP");
     net_ui_row(NET_UI_ROW_GAME, SPRINTER_UI_ATTR_SECTION, "GAME SETUP");
-    net_ui_seed_fields();
+    net_ui_field_room = net_ui_role == NETCHESSZX_SESSION_ROLE_HOST
+        ? net_ui_host_room : net_ui_guest_room;
     for (idx = 0u; idx <= NET_UI_FOCUS_HINTS; ++idx) {
         net_ui_paint_focus_row(idx, net_ui_focus == idx);
     }
@@ -793,12 +784,6 @@ unsigned char net_prepare_ovl(void)
     return 1u;
 }
 
-static unsigned char net_start_send(void)
-{
-    return spectrum_link_send_text(netchesszx_local_is_white()
-        ? "GAME START WHITE=HOST" : "GAME START WHITE=GUEST");
-}
-
 static unsigned char net_handshake_failed(const char *reason)
 {
     char *text = spectrum_link_payload_scratch();
@@ -844,7 +829,7 @@ unsigned char net_hello_ovl(void)
         direct_host.start_pending = 1u;
         direct_host.hello_retries = 0u;
         net_hello_wait = SESSION_DIRECT_REPLY_TICKS;
-        if (!net_start_send()) return net_handshake_failed("START send failed");
+        if (!spectrum_link_send_text(netchesszx_session_start_text())) return net_handshake_failed("START send failed");
         direct_host.hello_frame_last = frame_counter;
     } else {
         netchesszx_session_peer_mark_ready();
@@ -936,12 +921,12 @@ static unsigned char net_ui_try_connect(void)
     if (net_ui_transport == NETCHESSZX_TRANSPORT_MQTT) {
         uint16_t port_value;
 
-        if (net_ui_field_len(net_ui_field_room) == 0u) {
+        if (!net_ui_field_room[0]) {
             net_ui_row(NET_UI_ROW_STATE, NET_UI_ATTR_BRIGHT, "ROOM REQUIRED");
             (void)net_ui_wait_retry();
             return 0u;
         }
-        if (net_ui_field_len(net_ui_field_broker) == 0u) {
+        if (!net_ui_field_broker[0]) {
             net_ui_row(NET_UI_ROW_STATE, NET_UI_ATTR_BRIGHT, "BROKER REQUIRED");
             (void)net_ui_wait_retry();
             return 0u;
@@ -1013,6 +998,9 @@ static unsigned char net_ui_try_connect(void)
    read from it. */
 unsigned char net_join_ui_ovl(void)
 {
+    net_ui_seed_fields();
+    net_ui_env_default("MQTTROOM", net_ui_host_room, sizeof(net_ui_host_room), "");
+    if (!net_ui_host_room[0]) net_mqtt_generate_room(net_ui_host_room);
     /* Preserve valid focus across screen visits and transport changes. */
     net_ui_focus_normalize(1);
     net_ui_show_caret();
@@ -1129,9 +1117,8 @@ unsigned char net_network_ovl(uint8_t *ctx) __z88dk_fastcall
     joined = net_join_ui_ovl();
     spectrum_gui_restore_board_area();
     if (!joined) return 0u;
-    spectrum_gui_set_connected(netchesszx_transport_is_mqtt() ? 1u : 2u);
-    strcpy(text, "WAITING");
-    spectrum_gui_set_status(text);
+    spectrum_append_text(spectrum_append_text(sprinter_room_status + SPRINTER_SIDE_WIDTH,
+                                              " MQTT ROOM "), netchesszx_mqtt_code);
     strcpy(text, "Waiting for opponent");
     spectrum_gui_notify_persistent(text);
     ctx[SPRINTER_NET_CTX_PIECES] = net_ui_pieces;
@@ -1139,24 +1126,63 @@ unsigned char net_network_ovl(uint8_t *ctx) __z88dk_fastcall
     return 1u;
 }
 
+/* The broker echoes meta publications to their sender. Only a guest ACKs
+ * START and only a host with a pending START may act on its ACK. */
+unsigned char net_mqtt_start_ovl(uint8_t *ctx) __z88dk_fastcall
+{
+    if (ctx[0] == NETCHESSZX_SESSION_EVENT_MQTT_PEER_READY) {
+        if (net_peer_known) return 0u;
+        if (!spectrum_link_mqtt_publish_setup(SPECTRUM_LINK_MQTT_SETUP_LIVE))
+            return net_handshake_failed("Setup publish failed");
+        if (!netchesszx_session_peer_ready_state) {
+            netchesszx_session_peer_mark_ready();
+            direct_host.start_pending = 1u;
+            direct_host.hello_retries = 0u;
+            net_hello_wait = 0u;
+        }
+        return 0u;
+    } else if (ctx[0] == NETCHESSZX_SESSION_EVENT_NACK_GAME_START) {
+        if (direct_host.start_pending) return net_handshake_failed("Start rejected");
+        return 0u;
+    } else if (ctx[0] == NETCHESSZX_SESSION_EVENT_ACK_GAME_START) {
+        if (!direct_host.start_pending) return 0u;
+        direct_host.start_pending = 0u;
+    } else if (!netchesszx_session_is_host() && netchesszx_session_mqtt_can_accept_game_start()) {
+        if (!spectrum_link_send_text("ACK GAME START")) return net_handshake_failed("START reply failed");
+        if (net_peer_known) return 0u;
+    } else return 0u;
+    memcpy(sprinter_room_status, netchesszx_local_side_name(), SPRINTER_SIDE_WIDTH);
+    return 1u;
+}
+
 unsigned char net_hello_tick_ovl(void)
 {
     uint8_t elapsed;
-    if (netchesszx_transport_is_mqtt() || net_peer_known) return 1u;
+    if (net_peer_known) return 1u;
+    if (netchesszx_transport_is_mqtt() &&
+        !netchesszx_session_is_host() && !netchesszx_session_peer_ready_state) return 1u;
     /* Shared polling still answers peer PING, but its game liveness clock
      * must not expire or originate PING during the bounded handshake. */
-    netchesszx_session_ping_reset(&net_ping);
+    if (!netchesszx_transport_is_mqtt()) netchesszx_session_ping_reset(&net_ping);
     elapsed = (uint8_t)(frame_counter - direct_host.hello_frame_last);
     direct_host.hello_frame_last = frame_counter;
     if (net_hello_wait > elapsed) {
         net_hello_wait -= elapsed;
         return 1u;
     }
+    if (netchesszx_transport_is_mqtt() && !direct_host.start_pending) {
+        /* A late joiner sees only the retained announcement until the host
+         * publishes again. Only a live H may activate the guest's seat. */
+        net_hello_wait = NET_MQTT_ANNOUNCE_FRAMES;
+        if (spectrum_link_mqtt_publish_setup(netchesszx_session_is_host()
+                ? SPECTRUM_LINK_MQTT_SETUP_RETAINED : SPECTRUM_LINK_MQTT_SETUP_LIVE)) return 1u;
+        return net_handshake_failed("Setup publish failed");
+    }
     if (direct_host.hello_retries < (direct_host.start_pending ? SESSION_DIRECT_REPLY_RETRIES : SESSION_DIRECT_HELLO_RETRIES + 1u)) {
         ++direct_host.hello_retries;
         if (direct_host.start_pending) {
             net_hello_wait = SESSION_DIRECT_REPLY_TICKS;
-            if (net_start_send()) {
+            if (spectrum_link_send_text(netchesszx_session_start_text())) {
                 direct_host.hello_frame_last = frame_counter;
                 return 1u;
             }

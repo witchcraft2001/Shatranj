@@ -1,30 +1,24 @@
 #!/usr/bin/env python3
-"""Pack the S4 UI assets (Sprinter logo, point markers) into a hardware-key
+"""Pack the UI logos and board markers into a hardware-key
 tile blob for the assets page's free slot 44-63 range.
 
-Reads only committed PNGs (tools/prepare_sprinter_logo.py's
-assets/sprinter/logo_sprinter.png and tools/make_sprinter_markers.py's
-assets/sprinter/markers/{dot,ring}.png) -- part of the build, deterministic,
-no headless Chrome. All three assets are drawn through the hardware
-transparency key (VRAM_ALIAS_KEY, port.md section 3.3): row-major 4bpp,
+Reads the committed logos and board markers in assets/sprinter/. These
+assets are drawn through the hardware transparency key (VRAM_ALIAS_KEY,
+port.md section 3.3): row-major 4bpp,
 high nibble = left pixel, a whole #FF byte is the hardware's transparency
 skip -- never a single nibble (the same rule
 tools/make_sprinter_assets_page.py's _key_tile bench fixture follows).
 
-Slot layout is a FIXED contract, matching every other asset page slot
-assignment in this codebase (make_sprinter_assets_page.py's TILE_A_SLOT
-etc., bench_s2.asm's matching EQUs "shared by hand, no generated bridge"):
-asm/sprinter/scene_s4.asm hardcodes these same slot numbers as compile-time
-EQUs, so they must not shift silently just because an artist resized the
-logo PNG. A logo that grows past its reserved budget fails the build
-loudly instead of overlapping the markers.
+The Z80 renderers address the assets by their fixed slot numbers. The
+packer checks each asset's slot budget before placing it on the page.
 
     44..49   Sprinter logo (tools/prepare_sprinter_logo.py), <=6 slots
     50       marker "dot" (16x8)
     51       marker "ring" (16x8)
     52..54   board cursor frame (48x24, one whole cell)
     55..57   board selection frame (48x24, one whole cell)
-    58..63   unused (zero)
+    58..61   Shatranj wordmark (112x16)
+    62..63   unused (zero)
 
 Output is a single UI_ASSETS_SIZE-byte blob (slots 44-63, 5120 bytes) meant
 for tools/make_sprinter_assets_page.py's --ui-bin.
@@ -49,8 +43,7 @@ UI_ASSETS_BASE_SLOT = 44
 UI_ASSETS_SLOT_COUNT = 20   # slots 44..63
 UI_ASSETS_SIZE = UI_ASSETS_SLOT_COUNT * SLOT_SIZE
 
-# Fixed slot contract -- asm/sprinter/scene_s4.asm hardcodes these same
-# numbers (see the module docstring).
+# Fixed slot contract with the Z80 renderers.
 LOGO_SLOT = 44
 LOGO_MAX_SLOTS = 6
 # port.md section 3.4's banner band is y 0..15: the logo is blitted at y=0
@@ -72,13 +65,17 @@ CURSOR_SLOT = 52
 CURSOR_SLOTS = 3
 SELECT_SLOT = 55
 SELECT_SLOTS = 3
+TITLE_LOGO_SLOT = 58
+TITLE_LOGO_SLOTS = 4
 
 MARKER_W, MARKER_H = 16, 8
 FRAME_W, FRAME_H = 48, 24
+TITLE_LOGO_W, TITLE_LOGO_H = 112, 16
 KEY_BYTE = 0xFF
 
 DEFAULT_PALETTE = ROOT / "assets/sprinter/palette.json"
 DEFAULT_LOGO = ROOT / "assets/sprinter/logo_sprinter.png"
+DEFAULT_TITLE_LOGO = ROOT / "assets/sprinter/shatranj_wordmark.png"
 DEFAULT_DOT = ROOT / "assets/sprinter/markers/dot.png"
 DEFAULT_RING = ROOT / "assets/sprinter/markers/ring.png"
 DEFAULT_CURSOR = ROOT / "assets/sprinter/markers/cursor.png"
@@ -166,7 +163,8 @@ def pack_keyed_asset(path: Path, ref_rgb_to_index: dict,
 
 def build_ui_assets(logo_path: Path, dot_path: Path, ring_path: Path,
                      cursor_path: Path, select_path: Path,
-                     palette: dict) -> tuple[bytes, dict]:
+                     palette: dict, *,
+                     title_logo_path: Path = DEFAULT_TITLE_LOGO) -> tuple[bytes, dict]:
     ref = _ref_rgb_to_index(palette)
     blob = bytearray(UI_ASSETS_SIZE)  # unused tail stays zero, matching
                                        # every other "unused slot" region
@@ -183,9 +181,7 @@ def build_ui_assets(logo_path: Path, dot_path: Path, ring_path: Path,
         slots = -(-len(data) // SLOT_SIZE)
         if slots > max_slots:
             fail(f"{name} needs {slots} slot(s), exceeds its fixed budget "
-                 f"of {max_slots} slot(s) starting at slot {slot} -- shrink "
-                 f"the asset or widen its reserved span in both "
-                 "tools/build_sprinter_ui_assets.py and asm/sprinter/scene_s4.asm")
+                 f"of {max_slots} slot(s) starting at slot {slot}")
         offset = (slot - UI_ASSETS_BASE_SLOT) * SLOT_SIZE
         blob[offset:offset + len(data)] = data
         entries.append({
@@ -200,6 +196,8 @@ def build_ui_assets(logo_path: Path, dot_path: Path, ring_path: Path,
           FRAME_W, FRAME_H)
     place("frame_select", select_path, SELECT_SLOT, SELECT_SLOTS,
           FRAME_W, FRAME_H)
+    place("shatranj_wordmark", title_logo_path, TITLE_LOGO_SLOT, TITLE_LOGO_SLOTS,
+          TITLE_LOGO_W, TITLE_LOGO_H)
 
     manifest = {
         "format": MANIFEST_FORMAT,
@@ -209,6 +207,7 @@ def build_ui_assets(logo_path: Path, dot_path: Path, ring_path: Path,
         "sha256": {
             "palette_json": None,  # filled by caller (needs the path)
             "logo": hashlib.sha256(logo_path.read_bytes()).hexdigest(),
+            "shatranj_wordmark": hashlib.sha256(title_logo_path.read_bytes()).hexdigest(),
             "marker_dot": hashlib.sha256(dot_path.read_bytes()).hexdigest(),
             "marker_ring": hashlib.sha256(ring_path.read_bytes()).hexdigest(),
             "frame_cursor": hashlib.sha256(cursor_path.read_bytes()).hexdigest(),
@@ -222,6 +221,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                       formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--logo", type=Path, default=DEFAULT_LOGO)
+    parser.add_argument("--title-logo", type=Path, default=DEFAULT_TITLE_LOGO)
     parser.add_argument("--marker-dot", type=Path, default=DEFAULT_DOT)
     parser.add_argument("--marker-ring", type=Path, default=DEFAULT_RING)
     parser.add_argument("--frame-cursor", type=Path, default=DEFAULT_CURSOR)
@@ -237,7 +237,8 @@ def main() -> int:
         fail(f"{args.palette} is invalid: " + "; ".join(errors))
 
     blob, manifest = build_ui_assets(args.logo, args.marker_dot, args.marker_ring,
-                                      args.frame_cursor, args.frame_select, palette)
+                                      args.frame_cursor, args.frame_select, palette,
+                                      title_logo_path=args.title_logo)
     manifest["sha256"]["palette_json"] = hashlib.sha256(args.palette.read_bytes()).hexdigest()
 
     args.output.parent.mkdir(parents=True, exist_ok=True)

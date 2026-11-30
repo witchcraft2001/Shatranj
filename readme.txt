@@ -59,44 +59,37 @@ Playing over MQTT
 -----------------
 Both players connect to the same server. This usually works through a
 home router without port forwarding. On Sprinter, bring up your network
-adapter in DSS first. Use NETUP for Wi-Fi. For an RTL8019A or a 3Com
-3C509B, use NETCFG -i followed by IFUP from the card's software kit.
+adapter in DSS first.
 
-1. Both players choose MQTT under Transport. With two Sprinters, one
-   player chooses Host under Role and the other chooses Join. For a game
-   with a Spectrum or desktop player, choose Join on the Sprinter and
-   Host on the other computer. In the Sprinter menu, Up and Down move
-   between rows. Left and Right change an option. In a text field, use
-   Backspace to erase the old value.
+1. Both players choose MQTT under Transport. One player chooses Host
+   under Role, the other chooses Join. Sprinter can host a Spectrum
+   or desktop player, and either can also host Sprinter. On Sprinter,
+   Up and Down move between rows. Left and Right change an option.
+   In a text field, Backspace erases the old value.
 
-2. Check the Broker (server address) and Port on both computers.
-   You can try a connection on either of these public servers.
+2. Both players must use the same Broker (server address) and Port.
+   Sprinter and the standard ZX 48K and Next releases all default to
+   broker.hivemq.com on port 1883. If both clients let you change the
+   broker, you can use another public server such as test.mosquitto.org
+   on port 1883, or your own MQTT server with plain TCP and no login.
+   On ZX 48K and Next, the broker and port are built into the game.
 
-     test.mosquitto.org   1883   Sprinter default
-     broker.hivemq.com    1883   standard 48K and Next releases
-
-   On the 48K Spectrum and Next, the broker and port are built into the
-   game. When playing someone on a Spectrum, match their settings on
-   your computer. Sprinter and desktop players can change the address.
-   You can also use your own MQTT server if it accepts plain TCP
-   connections without a username or password.
-
-3. A 48K or Next host generates a six-character Room code when you
-   select MQTT, for example NC7A2F. Copy the code shown on the host
-   into Room on the Sprinter. The host's status line also shows it
-   while waiting. If you choose your own code, use up to six letters
-   (A-Z) or digits for a game with a Spectrum. Anyone listening to
-   that room on a public server can read the moves and chat.
+3. On Sprinter, ZX 48K and Next, the host gets a six-character Room
+   code such as NC7A2F. Tell your opponent the code shown on your
+   screen. The guest enters it under Room. On Sprinter you can read it
+   beside MQTT ROOM below the board, both while waiting and during
+   play. To pick your own code for a game with a Spectrum, use up to
+   six letters (A-Z) or digits. Anyone listening to that room on a
+   public server can read the moves and chat.
 
 4. The host chooses their own side under Color. The guest takes the
    other side. Pieces changes how the pieces look on your own screen.
    Move Hints highlights the squares your selected piece can move to.
 
 5. The host connects first, then the guest. On Sprinter, highlight
-   Connect and press Enter. With two Sprinters the game starts
-   automatically. A desktop host clicks Start Game once the guest has
-   joined. A 48K or Next host presses Space at READY - PRESS START.
-   On Sprinter, Your turn
+   Connect and press Enter. A Sprinter host starts the game as soon as
+   the guest joins. A 48K or Next host presses Space at READY - PRESS
+   START. A desktop host clicks Start Game. On Sprinter, Your turn
    means you can move. Opponent turn means the other player is to move.
 
 If you both connect but the game does not start, compare the broker,
@@ -109,15 +102,14 @@ Playing over a direct connection
 On the same local network you can choose Direct. The host chooses Host,
 a colour and a port (usually 5000), then selects Connect. A Sprinter
 host displays its IP address. The other player chooses Join, enters that
-address and the same port, then connects. If you see HOST NEEDS
-CAP_LISTEN, let the other computer host or switch to MQTT. For direct
-play over the internet, the guest must be able to reach the host's
-TCP port.
+address and the same port, then connects. For direct play over the
+internet, the guest must be able to reach the host's TCP port.
 
 During a game
 -------------
-Tab opens the menu. Use FILE to save or load a game. DISCC opens Network
-Setup during local play and disconnects you during a network game.
+Tab opens the menu. Use FILE to save or load a game. Choose DISCC to
+open Network Setup. If you're already connected, the first selection
+disconnects you. Choose DISCC again to open Network Setup.
 To chat with your opponent, press Enter, type your message and press
 Enter again. The same line also accepts these commands.
 

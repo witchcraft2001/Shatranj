@@ -139,6 +139,13 @@ start:
         call host_cold_net_op_busy
         ld a,l
         or a
+        ld a,16
+        call t_expect_nz            ; ready peer, still waiting for START
+        ld a,1
+        ld (LOWRAM_DIRECT_HOST_ADDR+2),a ; START confirmed
+        call host_cold_net_op_busy
+        ld a,l
+        or a
         ld a,15
         call t_expect_z
         call t_end
