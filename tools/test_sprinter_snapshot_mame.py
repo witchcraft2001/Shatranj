@@ -48,6 +48,8 @@ addresses = {
     "HOST_COLOR": resident["_netchesszx_host_color"],
     "ROLE": resident["_netchesszx_session_role"],
     "TRANSPORT": resident["_netchesszx_transport"],
+    "RECOVERY_WORK": resident["_sprinter_recovery_working"],
+    "RECOVERY_EVENTS": resident["_sprinter_recovery_events"],
 }
 lua += "\n" + "\n".join(f"local {name}={value}" for name, value in addresses.items()) + "\n"
 event_source = (root / "src/spectrum/session/event.h").read_text().split("} netchesszx_session_event_t", 1)[0]
@@ -132,7 +134,17 @@ local function read_text(address, n)
  return table.concat(text)
 end
 local focus=0
+local function wait_checkpoint()
+ for _=1,1200 do
+  if mem:read_u8(RECOVERY_WORK)==0 and mem:read_u8(RECOVERY_EVENTS)==0 then return end
+  frames(1)
+ end
+ error("checkpoint never finished: "..read_text(NOTICE,24))
+end
 local function activate(index)
+ -- These three-frame input pulses represent actions after the preceding
+ -- chess operation and its asynchronous disk work have completed.
+ wait_checkpoint()
  press("Tab")
  while focus~=index do press("P"); focus=(focus+1)%8 end
  press("Enter"); frames(100)
@@ -188,8 +200,10 @@ assert(restored_game>=min_game and restored_game<=max_game+1,
        "restored GAME outside save time window: "..restored_game)
 assert(restored_turn>=min_turn and restored_turn<=max_turn+1,
        "restored TURN outside save time window: "..restored_turn)
+wait_checkpoint()
+local running_game,running_turn=clock(0),clock(3)
 frames(51)
-assert(clock(0)==restored_game+1 and clock(3)==restored_turn+1,
+assert(clock(0)==running_game+1 and clock(3)==running_turn+1,
        "restored elapsed clocks did not resume")
 screen:snapshot("02-loaded.png")
 

@@ -1,4 +1,5 @@
 ; The final splash bitmap's page (HDR index 26) is free after boot_finish.
+; The lower half is FILE candidate storage. Recovery stages in the upper half.
 ; Copies use an always-mapped caller buffer and return with WIN3 restored.
     SECTION code_user
     PUBLIC _sprinter_stj_stage_copy

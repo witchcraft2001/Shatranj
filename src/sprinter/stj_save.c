@@ -29,9 +29,10 @@ extern uint16_t spectrum_net_runtime_fat_time(void);
 extern void spectrum_net_background_drain(void);
 extern uint8_t sprinter_stj_replay(uint16_t count,
                                    const spectrum_board_snapshot_t *snapshot,
-                                   uint16_t *window, uint8_t *visible);
+                                   uint16_t *window, uint8_t *visible, uint16_t base);
 
 static uint16_t staged_count;
+static uint16_t staged_base;
 static uint16_t staged_ply;
 static uint16_t staged_crc;
 static uint8_t staged_complete;
@@ -110,6 +111,7 @@ static uint8_t read_payload(uint8_t handle, char *wire)
     netchesszx_save_meta_t meta;
 
     staged_count = 0u;
+    staged_base = 0u;
     staged_crc = NETCHESSZX_STJ_CRC_INIT;
     staged_complete = 0u;
     staged_visible = 0u;
@@ -139,7 +141,7 @@ static uint8_t read_payload(uint8_t handle, char *wire)
         return SPRINTER_STJ_DATA;
     }
     if (staged_complete && !sprinter_stj_replay(staged_count, &snapshot,
-                                               staged_window, &staged_visible)) {
+                                               staged_window, &staged_visible, 0u)) {
         return SPRINTER_STJ_DATA;
     }
     staged_ply = meta.ply;
@@ -338,6 +340,29 @@ static uint8_t replace_slot(char *primary, char *backup, char *pending, const ch
     return SPRINTER_STJ_OK;
 }
 
+uint8_t sprinter_stj_recovery_history(const char *wire, uint16_t count,
+                                      uint8_t complete, uint8_t stage)
+{
+    spectrum_board_snapshot_t snapshot;
+    netchesszx_save_meta_t meta;
+    uint16_t window[14];
+    uint8_t visible = 0u;
+
+    if (!spectrum_restore_decode(wire, &snapshot, &meta) ||
+        (complete && !sprinter_stj_replay(count, &snapshot, window, &visible,
+                                          SPRINTER_JOURNAL_BYTES))) return 0u;
+    if (stage) {
+        staged_base = SPRINTER_JOURNAL_BYTES;
+        staged_count = count;
+        staged_complete = complete;
+        staged_ply = meta.ply;
+        staged_visible = visible;
+        memcpy(staged_window, window, visible * 2u);
+        sprinter_stj_pending = 1u;
+    }
+    return 1u;
+}
+
 static void adopt_journal(void)
 {
     uint8_t chunk[BLOCK_SIZE];
@@ -347,7 +372,7 @@ static void adopt_journal(void)
     for (offset = 0u; offset < size; offset += BLOCK_SIZE) {
         uint16_t length = size - offset;
         if (length > BLOCK_SIZE) length = BLOCK_SIZE;
-        sprinter_stj_stage_copy(0u, offset, chunk, length);
+        sprinter_stj_stage_copy(0u, staged_base + offset, chunk, length);
         sprinter_journal_transfer(SPRINTER_JOURNAL_IMPORT, chunk, offset, length);
     }
     if (staged_complete) {

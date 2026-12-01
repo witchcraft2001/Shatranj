@@ -68,6 +68,7 @@
 #include "spectrum/ui/gui.h"
 #include "spectrum/ui/info_panel.h"
 #include "sprinter/game_snapshot.h"
+#include "sprinter/recovery.h"
 #include "spectrum/restore/restore.h"
 #include "spectrum/fileui/fileui.h"
 
@@ -149,7 +150,8 @@ extern unsigned char key_code;
    answer, applied here to plain literals that do not need a function
    (severity still varies per call site, so each caller still supplies its
    own 0u/1u). */
-static void net_status_refresh(void);
+extern void net_status_refresh(void);
+extern void net_set_turn_label_from_side(void);
 static const char NOTICE_WAITING_FOR_ACK[] = "Waiting for ACK";
 static const char NOTICE_WAITING_RESIGN_ACK[] = "Waiting resign ACK";
 static const char NOTICE_GAME_OVER[] = "Game already over";
@@ -403,22 +405,6 @@ unsigned char net_op_busy(void) {
    at submit time, since either state can change while the player types. */
 unsigned char net_chat_blocked(void) {
     return (unsigned char)(pending_local_ply != 0u || SPRINTER_RESTORE_BUSY());
-}
-
-/* Repeated at every "a move just landed" site (7 of them across S8 steps
-   3/5/6) -- one shared call instead of the same three-line ternary each
-   time. */
-void net_set_turn_label_from_side(void) {
-    if (game_over) {
-        spectrum_gui_set_turn_label(SPECTRUM_GUI_TURN_CLEAR);
-    } else if (!net_active) {
-        spectrum_gui_set_turn_label(side_to_move);
-    } else if (!net_peer_known) {
-        spectrum_gui_set_turn_label(SPECTRUM_GUI_TURN_CLEAR);
-    } else {
-        spectrum_gui_set_turn_label(side_to_move == netchesszx_local_color
-            ? SPRINTER_TURN_YOURS : SPRINTER_TURN_OPPONENT);
-    }
 }
 
 static unsigned char piece_is_side_to_move(char piece) {
@@ -758,6 +744,7 @@ void board_select_or_move(void) {
        ply counter tracks white/black from call order alone, so no ply
        string is needed here (see that file's own header). */
     spectrum_gui_add_move("", move);
+    sprinter_recovery_changed();
 }
 
 extern void saveload_full_redraw(void);
@@ -868,6 +855,7 @@ static void control_pending_clear(void) {
    its own point (the resign is over by the time any of them decide to
    reset) -- harmless, not worth a narrower helper just to avoid it. */
 static void net_apply_reset(void) {
+    sprinter_recovery_end();
     pending_local_clear();
     control_pending_clear();
     takeback_clear();
@@ -938,6 +926,7 @@ static void net_start_rematch(const char *notice) {
    ACK/NACK it, and stale pending state would silently block every local
    action after a reconnect. */
 void net_drop(const char *why) {
+    sprinter_recovery_detach();
     net_active = direct_host.enabled;
     direct_host.restart = direct_host.enabled;
     net_peer_known = 0u;
@@ -1161,6 +1150,9 @@ static void net_apply_remote_move(const char *payload) {
     if (incoming_ply <= spectrum_gui_log_ply_get()) {
         if (!netchesszx_session_send_ack_move(ply)) {
             net_send_failed();
+        } else if (sprinter_recovery_ack_wait == SPRINTER_RECOVERY_ACK_MOVE &&
+                   incoming_ply == spectrum_gui_log_ply_get()) {
+            sprinter_recovery_changed();
         }
         return;
     }
@@ -1241,7 +1233,10 @@ static void net_apply_remote_move(const char *payload) {
     spectrum_gui_add_move(ply, move);
     takeback_snapshot_save(incoming_ply, 0u);
     if (!netchesszx_session_send_ack_move(ply)) {
+        sprinter_recovery_ack_wait = SPRINTER_RECOVERY_ACK_MOVE;
         net_send_failed();
+    } else {
+        sprinter_recovery_changed();
     }
 }
 
@@ -1252,6 +1247,7 @@ static void net_apply_remote_move(const char *payload) {
    MQTT reaches this entry after a guest acknowledges GAME START, on both
    sides. A repeated START or ACK must not reset a board already in play. */
 void net_session_begin(void) {
+    sprinter_recovery_detach();
     net_peer_known = 1u;
     pending_local_clear();
     control_pending_clear();
@@ -1432,6 +1428,7 @@ void net_send_failed(void) {
    replacement opponent can walk straight in. net_drop would close the
    socket and leave the retained presence claiming a seat nobody holds. */
 static void net_mqtt_peer_lost(const char *why) {
+    sprinter_recovery_detach();
     direct_host.start_pending = 0u;
     net_peer_known = 0u;
     pending_local_clear();
@@ -1613,6 +1610,7 @@ static void net_handle_event(unsigned char event, const char *payload,
                 takeback_snapshot_local) {
                 takeback_pending_ply = 0u;
                 apply_takeback_snapshot();
+                sprinter_recovery_changed();
             } else if (pending_local_ply != 0u && ack_ply == pending_local_ply) {
                 net_apply_pending_local_move();
             }
@@ -1665,6 +1663,8 @@ static void net_handle_event(unsigned char event, const char *payload,
                    requested_ply == last_accepted_takeback_ply) {
             if (!netchesszx_session_send_ack_move(ply_text)) {
                 net_send_failed();
+            } else if (sprinter_recovery_ack_wait == SPRINTER_RECOVERY_ACK_UNDO) {
+                sprinter_recovery_changed();
             }
         } else if (requested_ply == 0u || game_over || net_op_busy() ||
                    takeback_snapshot_local ||
@@ -1750,6 +1750,7 @@ static void net_handle_event(unsigned char event, const char *payload,
         }
         resign_pending = 0u;
         if (!game_over) {
+            sprinter_recovery_end();
             pending_local_clear();
             control_pending_clear();
             takeback_clear();
@@ -1797,6 +1798,7 @@ static void net_handle_event(unsigned char event, const char *payload,
                 net_send_failed();
                 return;
             }
+            sprinter_recovery_end();
             net_start_rematch("Draw agreed - new game");
         } else if (game_over || net_op_busy()) {
             (void)netchesszx_session_send_nack_move("DRAW");
@@ -1809,6 +1811,7 @@ static void net_handle_event(unsigned char event, const char *payload,
            (app.c's start_draw_rematch(1u) for the ACK_DRAW case; the
            accepting side, net_draw_reply below, does not). */
         if (control_pending == CONTROL_PENDING_DRAW_SENT) {
+            sprinter_recovery_end();
             net_start_rematch("Draw agreed - new game");
         }
     } else if (event == NETCHESSZX_SESSION_EVENT_NACK_DRAW) {
@@ -1828,6 +1831,7 @@ static void net_handle_event(unsigned char event, const char *payload,
                event <= NETCHESSZX_SESSION_EVENT_RESTORE_RA) {
         sprinter_net_restore_event(event, payload);
     } else if (event == NETCHESSZX_SESSION_EVENT_BYE) {
+        sprinter_recovery_end();
         /* On MQTT a peer's BYE ends the GAME, not the connection -- see
            net_mqtt_peer_lost. A host also releases the seat its guest was
            sitting in, so the next guest sees it free rather than held by a
@@ -1916,6 +1920,7 @@ static void net_resign_confirm_reply(unsigned char accept) {
        local_ply is still set, which this just zeroed). */
     pending_local_clear();
     control_pending_clear();
+    sprinter_recovery_end();
     game_over = NETCHESSZX_SAVE_FLAG_ACTIVE | NETCHESSZX_SAVE_FLAG_GAME_OVER;
     resign_pending = 1u;
     spectrum_gui_game_timer_stop();
@@ -1966,6 +1971,7 @@ static void net_draw_reply(unsigned char accept) {
         /* app.c's own asymmetry: the accepting side does not drive the
            rematch RESET -- the offering side does, once our ACK reaches
            it (this file's ACK_DRAW branch above). */
+        sprinter_recovery_end();
         spectrum_gui_notify_persistent("Draw agreed - new game");
     } else {
         (void)netchesszx_session_send_nack_move("DRAW");
@@ -2011,9 +2017,11 @@ static void net_takeback_reply(unsigned char accept) {
         apply_takeback_snapshot();
         last_accepted_takeback_ply = ply;
         if (!netchesszx_session_send_ack_move(ply_text)) {
+            sprinter_recovery_ack_wait = SPRINTER_RECOVERY_ACK_UNDO;
             net_send_failed();
             return;
         }
+        sprinter_recovery_changed();
     } else {
         (void)netchesszx_session_send_nack_move(ply_text);
         notify_info("Takeback declined");
@@ -2205,6 +2213,7 @@ static void menu_reset_game(void) {
    confirmation. The Setup page also uses this teardown on exit to DSS. */
 static void menu_network(void) {
     if (net_active) {
+        sprinter_recovery_end();
         direct_host.enabled = 0u;
         (void)spectrum_link_send_text(NETCHESS_PROTO_BYE);
         /* MQTT: the BYE reaches the peer over the game topic, but the seat
@@ -2237,41 +2246,13 @@ static void menu_network(void) {
     }
 }
 
-/* The status band's left cell and the panel's turn label are the two HUD
-   fields gui.c does NOT keep a repaintable copy of: spectrum_gui_set_status
-   builds its line into a caller stack local and paints it, and spectrum_gui_
-   set_turn_label just forwards a mode byte. Every other field survives a
-   repaint out of gui.c's own state (spectrum_gui_restore_full_screen). So
-   the one place that knows what they should say is here, and it derives them
-   from the same live session state their original call sites used:
-   net_status_idle for no session (main.c's own hot-seat pair, connected=0 +
-   "HOT SEAT"), net_session_begin's pair once the peer is known, and menu_
-   network/net_mqtt_peer_lost's pair while a session is up but unpaired. */
-static void net_status_refresh(void) {
-    if (!net_active) {
-        net_status_idle();
-    } else if (net_peer_known) {
-        spectrum_gui_set_connected(2u);
-        spectrum_gui_set_status(netchesszx_transport_is_mqtt()
-            ? sprinter_room_status : netchesszx_local_side_name());
-    } else if (netchesszx_transport_is_mqtt()) {
-        spectrum_gui_set_connected(1u);
-        spectrum_gui_set_status(sprinter_room_status + SPRINTER_SIDE_WIDTH + 1u);
-    } else {
-        spectrum_gui_set_connected(2u);
-        spectrum_gui_set_status("WAITING");
-    }
-    net_set_turn_label_from_side();
-}
-
 /* S9 About, second MAME round (2026-08-17). The About picture covers all
    640x256 on this port, so dismissing it is a whole-screen rebuild, not the
    board-area repaint the FILE browser and the NET screen get away with.
    main.c's about_close used to spell this out as ten WIN1 calls into the
    cold page and still missed the move list, the chat log, the notice line,
    the clock and the turn label; it lives here now because every routine it
-   calls is on THIS page (plain 3-byte calls, no thunks) and because the two
-   session-derived fields above cannot be reached from WIN1 at all.
+   calls are direct calls into this page or into the resident bridge.
    Order is load-bearing twice:
      - clear before video_init, so the artwork is never displayed through
        the theme palette. It goes black under its own colours instead, and

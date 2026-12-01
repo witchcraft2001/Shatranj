@@ -79,10 +79,12 @@ fi
 # The WIN3 cold page's own render entry points, for t_hint_blit.asm -- which
 # INCBINs that page and calls render_hint_marker in it. Only cold_page_image.
 # map knows those addresses; see that generator's docstring.
-if [[ -f "$repo_root/build/sprinter/cold_page_image.map" ]]; then
+if [[ -f "$repo_root/build/sprinter/cold_page_image.map" &&
+      -f "$repo_root/build/sprinter/resident_c.map" ]]; then
   python3 "$repo_root/tools/gen_sprinter_coldrender_defs.py" \
     --map "$repo_root/build/sprinter/cold_page_image.map" \
     --sym "$repo_root/build/sprinter/platform_primitives.sym" \
+    --resident-map "$repo_root/build/sprinter/resident_c.map" \
     --out "$generated_dir/coldrender_test_defs.inc" >/dev/null
 fi
 
@@ -169,6 +171,7 @@ for src in "$repo_root"/tests/sprinter/z80/t_*.asm; do
   fi
   if [[ "$name" == "t_about_restore" ]] &&
      { [[ ! -f "$generated_dir/coldrender_test_defs.inc" ]] ||
+       [[ ! -f "$repo_root/build/sprinter/resident_c.bin" ]] ||
        [[ ! -f "$repo_root/build/sprinter/cold_win3_page.bin" ]]; }; then
     echo "SKIP $name: build/sprinter/cold_win3_page.bin not built" >&2
     ran=$((ran - 1))

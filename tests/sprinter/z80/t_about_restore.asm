@@ -335,12 +335,17 @@ patch_table:
         dw      _spectrum_render_notice,          rec_notice
         dw      _net_status_idle,                 rec_status_live
         dw      _spectrum_gui_set_turn_label,     rec_turn
+        dw      resident_set_turn_label,          rec_turn
         dw      0
 
 log_ptr:        dw 0
 log_count:      db 0
 pos_a:          db 0
 saved_cells:    ds 4,0
+
+; Load the resident implementation of the network status and turn refresh.
+        ds      C_IMAGE_ENTRY_ADDR-$,0
+        incbin  "resident_c.bin"
 
 ; The real cold page at its real load address. Padded with "ds", not "org":
 ; --raw writes a flat file from address 0, and an "org" jump leaves the gap

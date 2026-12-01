@@ -4,6 +4,7 @@
 
 #include "sprinter/game_journal.h"
 #include "sprinter/game_snapshot.h"
+#include "sprinter/recovery.h"
 #include "sprinter/stj_save.h"
 #include "sprinter/stj_dss.h"
 
@@ -16,12 +17,18 @@ typedef struct {
 } file_t;
 
 static file_t files[12];
-static uint8_t stage[SPRINTER_JOURNAL_BYTES];
+static uint8_t stage[2u * SPRINTER_JOURNAL_BYTES];
 static uint8_t journal[SPRINTER_JOURNAL_BYTES];
 static sprinter_journal_info_t journal_info = {1u, 0u};
 static size_t offset;
 static unsigned operation, fail_at;
 static uint8_t short_write;
+uint8_t sprinter_stj_pending;
+uint8_t sprinter_recovery_events, sprinter_recovery_working;
+uint8_t sprinter_recovery_ack_wait, sprinter_recovery_seat;
+uint16_t sprinter_recovery_epoch;
+static uint16_t recovery_ply, journal_written;
+extern void sprinter_recovery_test_reboot(void);
 
 static file_t *find(const char *name)
 {
@@ -86,6 +93,7 @@ uint8_t sprinter_stj_dss(stj_dss_request_t *req)
         memcpy(file->data + offset, name, amount);
         offset += amount;
         file->size = offset;
+        if (strstr(file->name, ".JRN")) journal_written += amount;
         return 0u;
     default:
         assert(0);
@@ -125,6 +133,12 @@ uint8_t spectrum_restore_decode(const char *wire, spectrum_board_snapshot_t *pos
 {
     (void)position;
     memset(meta, 0, sizeof(*meta));
+    if (wire[0] == 'R') {
+        meta->ply = (uint8_t)wire[1] | ((uint16_t)(uint8_t)wire[2] << 8);
+        meta->flags = (uint8_t)wire[3];
+        meta->host_color = (uint8_t)wire[4];
+        return 1u;
+    }
     meta->ply = 1u;
     return (uint8_t)(wire[0] == 'A' || wire[0] == 'B');
 }
@@ -154,12 +168,12 @@ void sprinter_stj_stage_copy(uint8_t writing, uint16_t at, void *chunk, uint16_t
 }
 
 uint8_t sprinter_stj_replay(uint16_t count, const spectrum_board_snapshot_t *snapshot,
-                            uint16_t *window, uint8_t *visible)
+                            uint16_t *window, uint8_t *visible, uint16_t base)
 {
     (void)snapshot;
     (void)window;
     *visible = 0u;
-    return count == 1u;
+    return base ? count != 0u : count == 1u;
 }
 
 void sprinter_log_import(const uint16_t *moves, uint8_t count, uint16_t ply)
@@ -172,6 +186,202 @@ void sprinter_log_import(const uint16_t *moves, uint8_t count, uint16_t ply)
 void sprinter_log_restored(uint16_t ply)
 {
     assert(ply == 1u);
+}
+
+uint8_t sprinter_capture_save(char *wire)
+{
+    memset(wire, 0, NETCHESSZX_SAVE_WIRE_B64_SIZE);
+    wire[0] = 'R';
+    wire[1] = (char)recovery_ply;
+    wire[2] = (char)(recovery_ply >> 8);
+    wire[3] = NETCHESSZX_SAVE_FLAG_ACTIVE;
+    wire[4] = sprinter_recovery_seat & SPRINTER_RECOVERY_NETWORK ? 1 : 0;
+    return 1u;
+}
+
+void sprinter_recovery_retry(void)
+{
+    sprinter_recovery_events |= SPRINTER_RECOVERY_DIRTY;
+}
+
+static void reboot_recovery(void)
+{
+    sprinter_recovery_test_reboot();
+    sprinter_recovery_events = sprinter_recovery_working = sprinter_stj_pending = 0u;
+    sprinter_recovery_epoch = 0u;
+}
+
+static void set_recovery_ply(uint16_t ply)
+{
+    journal_info.count = recovery_ply = ply;
+    sprinter_recovery_events |= SPRINTER_RECOVERY_DIRTY;
+}
+
+static unsigned checkpoint_until(unsigned limit)
+{
+    unsigned ticks;
+
+    for (ticks = 0u; ticks < limit &&
+         (sprinter_recovery_events || sprinter_recovery_working); ++ticks) {
+        unsigned previous = operation;
+        uint8_t result = sprinter_recovery_io(SPRINTER_RECOVERY_STEP, 0);
+        assert(operation - previous <= 1u);
+        if (result) break;
+    }
+    return ticks;
+}
+
+static void rewrite_sequence(const char *name, uint16_t sequence)
+{
+    uint8_t *bytes = find(name)->data;
+    uint16_t crc;
+
+    bytes[6] = (uint8_t)sequence;
+    bytes[7] = (uint8_t)(sequence >> 8);
+    crc = netchesszx_crc16_ccitt(0xffffu, bytes, 76u);
+    bytes[76] = (uint8_t)crc;
+    bytes[77] = (uint8_t)(crc >> 8);
+}
+
+static void test_recovery(void)
+{
+    static file_t checkpoint[12], both[12];
+    sprinter_recovery_info_t info;
+    unsigned stop, steps, calls, retirement_calls;
+
+    memset(files, 0, sizeof(files));
+    reboot_recovery();
+    journal_info.partial = 0u;
+    sprinter_recovery_seat = SPRINTER_RECOVERY_NETWORK | SPRINTER_RECOVERY_HOST |
+                             SPRINTER_RECOVERY_BLACK;
+    set_recovery_ply(1u);
+    checkpoint_until(250u);
+    assert(!sprinter_recovery_working && !sprinter_recovery_events);
+    assert(sprinter_recovery_io(SPRINTER_RECOVERY_PROBE, &info) == SPRINTER_RECOVERY_OK);
+    assert(info.count == 1u && info.flags == sprinter_recovery_seat);
+    memcpy(checkpoint, files, sizeof(files));
+
+    reboot_recovery();
+    operation = 0u;
+    set_recovery_ply(2u);
+    steps = checkpoint_until(250u);
+    calls = operation;
+    assert(!sprinter_recovery_working && !sprinter_recovery_events);
+    memcpy(both, files, sizeof(files));
+    for (stop = 0u; stop <= steps; ++stop) {
+        memcpy(files, checkpoint, sizeof(files));
+        reboot_recovery();
+        set_recovery_ply(2u);
+        checkpoint_until(stop);
+        reboot_recovery();
+        assert(sprinter_recovery_io(SPRINTER_RECOVERY_PROBE, &info) == SPRINTER_RECOVERY_OK);
+        assert(info.count == 1u || info.count == 2u);
+    }
+    for (stop = 1u; stop <= calls; ++stop) {
+        memcpy(files, checkpoint, sizeof(files));
+        reboot_recovery();
+        operation = 0u;
+        fail_at = stop;
+        set_recovery_ply(2u);
+        checkpoint_until(250u);
+        fail_at = 0u;
+        reboot_recovery();
+        assert(sprinter_recovery_io(SPRINTER_RECOVERY_PROBE, &info) == SPRINTER_RECOVERY_OK);
+        assert(info.count == 1u || info.count == 2u);
+    }
+    memcpy(files, checkpoint, sizeof(files));
+    reboot_recovery();
+    short_write = 1u;
+    set_recovery_ply(2u);
+    checkpoint_until(250u);
+    short_write = 0u;
+    reboot_recovery();
+    assert(sprinter_recovery_io(SPRINTER_RECOVERY_PROBE, &info) == SPRINTER_RECOVERY_OK);
+    assert(info.count == 1u);
+
+    memcpy(files, both, sizeof(files));
+    reboot_recovery();
+    rewrite_sequence("SHATRCV0.RCV", 0xffffu);
+    rewrite_sequence("SHATRCV1.RCV", 0u);
+    assert(sprinter_recovery_io(SPRINTER_RECOVERY_PROBE, &info) == SPRINTER_RECOVERY_OK);
+    assert(info.count == 2u && info.sequence == 0u);
+    rewrite_sequence("SHATRCV0.RCV", 0u);
+    assert(sprinter_recovery_io(SPRINTER_RECOVERY_PROBE, &info) == SPRINTER_RECOVERY_OK);
+    assert(info.count == 1u);
+    rewrite_sequence("SHATRCV1.RCV", 0x8000u);
+    assert(sprinter_recovery_io(SPRINTER_RECOVERY_PROBE, &info) == SPRINTER_RECOVERY_OK);
+    assert(info.count == 1u);
+    rewrite_sequence("SHATRCV1.RCV", 1u);
+    find("SHATRCV1.JRN")->data[0] ^= 1u;
+    assert(sprinter_recovery_io(SPRINTER_RECOVERY_PROBE, &info) == SPRINTER_RECOVERY_OK);
+    assert(info.count == 1u);
+    find("SHATRCV1.JRN")->data[0] ^= 1u;
+    assert(sprinter_recovery_io(SPRINTER_RECOVERY_STAGE, &info) == SPRINTER_RECOVERY_OK);
+    assert(info.count == 2u && sprinter_stj_pending);
+    assert(!memcmp(stage + SPRINTER_JOURNAL_BYTES, journal, 4u));
+    assert(sprinter_recovery_io(SPRINTER_RECOVERY_PROBE, &info) == SPRINTER_RECOVERY_BUSY);
+    sprinter_stj_pending = 0u;
+
+    /* Three publications in a single game exercise the append path. */
+    memset(files, 0, sizeof(files));
+    reboot_recovery();
+    set_recovery_ply(1u);
+    checkpoint_until(250u);
+    set_recovery_ply(2u);
+    checkpoint_until(250u);
+    journal_written = 0u;
+    set_recovery_ply(3u);
+    checkpoint_until(250u);
+    assert(journal_written == 4u && find("SHATRCV0.JRN")->size == 6u);
+    assert(sprinter_recovery_io(SPRINTER_RECOVERY_PROBE, &info) == SPRINTER_RECOVERY_OK);
+    assert(info.count == 3u);
+
+    memcpy(checkpoint, files, sizeof(files));
+    reboot_recovery();
+    sprinter_recovery_events = SPRINTER_RECOVERY_RETIRE;
+    operation = 0u;
+    steps = checkpoint_until(250u);
+    retirement_calls = operation;
+    assert(sprinter_recovery_io(SPRINTER_RECOVERY_PROBE, &info) == SPRINTER_RECOVERY_RETIRED);
+    for (stop = 0u; stop <= steps; ++stop) {
+        uint8_t result;
+        memcpy(files, checkpoint, sizeof(files));
+        reboot_recovery();
+        sprinter_recovery_events = SPRINTER_RECOVERY_RETIRE;
+        checkpoint_until(stop);
+        reboot_recovery();
+        result = sprinter_recovery_io(SPRINTER_RECOVERY_PROBE, &info);
+        assert(result == SPRINTER_RECOVERY_RETIRED ||
+               (result == SPRINTER_RECOVERY_OK && info.count == 3u));
+    }
+    for (stop = 1u; stop <= retirement_calls; ++stop) {
+        uint8_t result;
+        memcpy(files, checkpoint, sizeof(files));
+        reboot_recovery();
+        operation = 0u;
+        fail_at = stop;
+        sprinter_recovery_events = SPRINTER_RECOVERY_RETIRE;
+        checkpoint_until(250u);
+        fail_at = 0u;
+        reboot_recovery();
+        result = sprinter_recovery_io(SPRINTER_RECOVERY_PROBE, &info);
+        assert(result == SPRINTER_RECOVERY_RETIRED ||
+               (result == SPRINTER_RECOVERY_OK && info.count == 3u));
+    }
+
+    memset(files, 0, sizeof(files));
+    reboot_recovery();
+    journal_info.count = SPRINTER_JOURNAL_CAPACITY;
+    journal_info.partial = 1u;
+    recovery_ply = SPRINTER_JOURNAL_CAPACITY + 4u;
+    sprinter_recovery_events = SPRINTER_RECOVERY_DIRTY;
+    steps = checkpoint_until(250u);
+    assert(steps >= 128u && !sprinter_recovery_events && !sprinter_recovery_working);
+    assert(sprinter_recovery_io(SPRINTER_RECOVERY_STAGE, &info) == SPRINTER_RECOVERY_OK);
+    assert(info.count == SPRINTER_JOURNAL_CAPACITY && (info.flags & SPRINTER_RECOVERY_PARTIAL));
+    assert(!memcmp(stage + SPRINTER_JOURNAL_BYTES, journal, sizeof(journal)));
+    printf("[OK] Recovery checkpoints, append, wraparound, staging, capacity and %u I/O faults\n",
+           calls + retirement_calls);
 }
 
 int main(void)
@@ -257,5 +467,6 @@ int main(void)
         assert(out[0] == 'X' && out[59] == 'X');
     }
     printf("[OK] STJ1 format and slot replacement at %u injected fault points\n", calls);
+    test_recovery();
     return 0;
 }

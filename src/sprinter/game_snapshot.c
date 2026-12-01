@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "sprinter/game_snapshot.h"
+#include "sprinter/recovery.h"
 #include "sprinter/stj_save.h"
 #include "spectrum/config/session.h"
 #include "spectrum/session/event.h"
@@ -48,16 +49,11 @@ static void file_result(uint8_t result, const char *success)
     else file_notice("Save media error", 1u);
 }
 
-void local_save_game(const char *name)
+uint8_t sprinter_capture_save(char *wire)
 {
     spectrum_board_snapshot_t snapshot;
     netchesszx_save_meta_t meta;
-    char wire[NETCHESSZX_SAVE_WIRE_B64_SIZE];
-
-    if (net_active && net_op_busy()) {
-        file_notice("Finish the pending action", 1u);
-        return;
-    }
+    uint8_t check;
     spectrum_board_snapshot_save(&snapshot);
     meta.ply = spectrum_gui_log_ply_get();
     meta.flags = sprinter_timer_snapshot(meta.timers)
@@ -65,12 +61,27 @@ void local_save_game(const char *name)
     if (game_over) {
         meta.flags = game_over;
     }
-    if (spectrum_board_check_state() == SPECTRUM_BOARD_CHECK) {
+    check = spectrum_board_check_state();
+    if (check == SPECTRUM_BOARD_CHECK) {
         meta.flags |= NETCHESSZX_SAVE_FLAG_CHECK;
+    }
+    if (check == SPECTRUM_BOARD_CHECK_MATE || check == SPECTRUM_BOARD_STALEMATE) {
+        meta.flags |= NETCHESSZX_SAVE_FLAG_GAME_OVER;
     }
     meta.host_color = net_active ? netchesszx_host_color : NETCHESSZX_SAVE_HOST_WHITE;
     meta.view_flags = spectrum_gui_is_board_flipped();
-    if (!spectrum_restore_build_b64(&snapshot, &meta, wire)) {
+    return spectrum_restore_build_b64(&snapshot, &meta, wire);
+}
+
+void local_save_game(const char *name)
+{
+    char wire[NETCHESSZX_SAVE_WIRE_B64_SIZE];
+
+    if (net_active && net_op_busy()) {
+        file_notice("Finish the pending action", 1u);
+        return;
+    }
+    if (!sprinter_capture_save(wire)) {
         file_notice("Save failed:ENCODE", 1u);
     } else {
         file_result(sprinter_stj_io(SPRINTER_STJ_SAVE, name, wire), "Saved");
@@ -150,6 +161,7 @@ void local_load_game(const char *name)
     if (!net_active) {
         sprinter_stj_pending = 1u;
         apply_snapshot(&snapshot, &meta, 0u);
+        sprinter_recovery_changed();
         file_notice("Loaded", 0u);
         return;
     }
@@ -254,6 +266,8 @@ void sprinter_net_restore_event(uint8_t event, const char *payload)
                            (chunk == 0u ? 0u : 30u), 30) == 0) {
                 if (!spectrum_link_send_text(NETCHESS_PROTO_RESTORE_RA)) {
                     net_send_failed();
+                } else if (sprinter_recovery_ack_wait == SPRINTER_RECOVERY_ACK_RESTORE) {
+                    sprinter_recovery_changed();
                 }
             } else {
                 (void)spectrum_link_send_text(NETCHESS_PROTO_RESTORE_RN);
@@ -285,7 +299,10 @@ void sprinter_net_restore_event(uint8_t event, const char *payload)
         restore_rx_mask = RESTORE_RX_APPLIED;
         restore_chunk_have = 0u;
         if (!spectrum_link_send_text(NETCHESS_PROTO_RESTORE_RA)) {
+            sprinter_recovery_ack_wait = SPRINTER_RECOVERY_ACK_RESTORE;
             net_send_failed();
+        } else {
+            sprinter_recovery_changed();
         }
     } else if (event == NETCHESSZX_SESSION_EVENT_RESTORE_RA) {
         /* Peer confirms it applied the game we pushed. A stray RA with
@@ -293,6 +310,7 @@ void sprinter_net_restore_event(uint8_t event, const char *payload)
         if ((restore_rx_mask & RESTORE_TX_AWAIT_ACK) != 0u) {
             restore_rx_mask = 0u;
             if (apply_network_snapshot(0u)) {
+                sprinter_recovery_changed();
                 takeback_clear();
                 file_notice("Loaded", 0u);
             }

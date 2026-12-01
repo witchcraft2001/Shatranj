@@ -205,6 +205,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--map", type=Path)
     ap.add_argument("--sym", type=Path)
+    ap.add_argument("--resident-map", type=Path)
     ap.add_argument("--out", type=Path)
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
@@ -215,6 +216,9 @@ def main() -> int:
         ap.error("--map and --out are required unless --self-test")
     plat = parse_sym(args.sym.read_text()) if args.sym else {}
     text = render(parse_map(args.map.read_text()), plat)
+    if args.resident_map:
+        resident = parse_map(args.resident_map.read_text())
+        text += f"resident_set_turn_label: EQU 0x{resident['_spectrum_gui_set_turn_label']:08X}\n"
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(text)
     print(f"[OK] {args.out}: cold-page render defs written")

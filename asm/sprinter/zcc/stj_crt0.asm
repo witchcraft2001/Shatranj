@@ -8,6 +8,8 @@
     org $C000
     EXTERN _sprinter_stj_io
     jp _sprinter_stj_io
+    EXTERN _sprinter_recovery_io
+    jp _sprinter_recovery_io
 start:
     halt
     jr start

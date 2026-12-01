@@ -184,7 +184,6 @@ COLD_THUNK_SYMBOLS = [
     # only from inside itself and needs no stub. fileui_process_key is NOT
     # here -- the second relief cut (main.c's own save/load section) moved
     # it, and everything it calls, back to WIN1 outright.
-    "net_set_turn_label_from_side",
     "board_select_or_move",
     "net_retry_tick",
     "net_control_key",
@@ -257,9 +256,11 @@ SETUP_PAGE_ENTRIES.update({
     "sprinter_journal_undo": 0xC024,
     "sprinter_journal_move": 0xC027,
     "sprinter_journal_transfer": 0xC02A,
+    "sprinter_capture_save": 0xC02D,
+    "sprinter_log_import": 0xC030,
 })
 
-STJ_PAGE_ENTRIES = {"sprinter_stj_io": 0xC000}
+STJ_PAGE_ENTRIES = {"sprinter_stj_io": 0xC000, "sprinter_recovery_io": 0xC003}
 
 COLD_THUNK_SYMBOLS += [n for n in SETUP_PAGE_ENTRIES | STJ_PAGE_ENTRIES if n not in COLD_THUNK_SYMBOLS]
 

@@ -2364,6 +2364,7 @@ $(SPRINTER_SETUP_PAGE): $(SPRINTER_SETUP_IMAGE) tools/make_sprinter_cold_page.py
 		--layout-header src/sprinter/game_journal.h
 
 SPRINTER_STJ_SRC := src/sprinter/stj_save.c src/sprinter/stj_format.c src/sprinter/stj_replay.c \
+                    src/sprinter/recovery_store.c \
                     src/common/savegame/journal.c \
                     src/spectrum/overlay/board_apply_ovl.c asm/sprinter/zcc/board_helpers_sprinter.c
 $(SPRINTER_BUILD_DIR)/stj_defs.asm: tools/gen_sprinter_stj_defs.py tools/gen_sprinter_cold_defs.py $(SPRINTER_RESIDENT_C_BIN)
@@ -2397,6 +2398,12 @@ sprinter-snapshot-mame: sprinter-smoke-image
 	rg -q 'RESTORE ACCEPTANCE PASS' $(SPRINTER_BUILD_DIR)/snapshot-mame/run.log
 	rg -q 'FILE ACCEPTANCE PASS' $(SPRINTER_BUILD_DIR)/snapshot-mame/run.log
 
+.PHONY: sprinter-recovery-mame
+sprinter-recovery-mame: sprinter-smoke-image
+	$(PYTHON) tools/test_sprinter_recovery_mame.py
+	bash tools/run_sprinter_render_mame.sh recovery-mame
+	rg -q 'RECOVERY ACCEPTANCE PASS' $(SPRINTER_BUILD_DIR)/recovery-mame/run.log
+
 .PHONY: sprinter-setup-page-check
 sprinter-setup-page-check: $(SPRINTER_BUILD_DIR)/setup_page.bin tools/check_sprinter_setup_page.py
 	$(PYTHON) tools/check_sprinter_setup_page.py
@@ -2415,7 +2422,8 @@ sprinter-loading-mame: sprinter-smoke-image $(SPRINTER_BUILD_DIR)/preload_loader
 sprinter-z80-test: $(SPRINTER_BUILD_DIR)/boot_loading.bin
 
 SPRINTER_STJ_HOST_SRC := tests/sprinter/host/test_stj_store.c src/sprinter/stj_save.c \
-                         src/sprinter/stj_format.c src/common/savegame/journal.c
+                         src/sprinter/stj_format.c src/sprinter/recovery_store.c \
+                         src/common/savegame/journal.c
 $(SPRINTER_BUILD_DIR)/test_stj_store: $(SPRINTER_STJ_HOST_SRC) $(SPRINTER_C_HEADERS) | $(SPRINTER_BUILD_DIR)
 	$(CC) $(CFLAGS) -DNETCHESSZX_HOST_TEST -D__z88dk_fastcall= $(SPRINTER_STJ_HOST_SRC) -o $@
 .PHONY: sprinter-stj-host-test

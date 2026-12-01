@@ -105,6 +105,9 @@
 #include <string.h>
 #include "sprinter/setup_sprinter.h"
 #include "sprinter/game_snapshot.h"
+#include "sprinter/recovery.h"
+#include "sprinter/direct_host.h"
+#include "sprinter/ui_sprinter.h"
 
 /* gui.c (S5-finish, plan D8) is linked in unmodified -- both render.h
    above's spectrum_render_* declarations and gui.h's own spectrum_gui_*
@@ -354,6 +357,43 @@ unsigned char pending_retry_timer;
 unsigned char control_retry_count;
 unsigned char restore_rx_mask;
 unsigned char sprinter_stj_pending;
+
+uint8_t sprinter_recovery_events, sprinter_recovery_working;
+uint8_t sprinter_recovery_ack_wait, sprinter_recovery_seat;
+uint16_t sprinter_recovery_epoch;
+static uint8_t recovery_played, recovery_delay;
+
+void sprinter_recovery_changed(void)
+{
+    sprinter_recovery_ack_wait = 0u;
+    sprinter_recovery_seat = 0u;
+    if (net_active) {
+        sprinter_recovery_seat = SPRINTER_RECOVERY_NETWORK |
+            (netchesszx_session_is_host() ? SPRINTER_RECOVERY_HOST : 0u) |
+            (netchesszx_local_is_white() ? 0u : SPRINTER_RECOVERY_BLACK);
+    }
+    recovery_played = 1u;
+    sprinter_recovery_events |= SPRINTER_RECOVERY_DIRTY;
+}
+
+void sprinter_recovery_retry(void)
+{
+    if (recovery_played) sprinter_recovery_events |= SPRINTER_RECOVERY_DIRTY;
+}
+
+void sprinter_recovery_detach(void)
+{
+    recovery_played = 0u;
+    sprinter_recovery_ack_wait = 0u;
+    sprinter_recovery_events &= SPRINTER_RECOVERY_RETIRE;
+}
+
+void sprinter_recovery_end(void)
+{
+    if (recovery_played) sprinter_recovery_events = SPRINTER_RECOVERY_RETIRE;
+    sprinter_recovery_detach();
+}
+
 unsigned char restore_chunk_have, restore_prompt_pending;
 unsigned char game_over;
 char saveload_b64_pending[NETCHESSZX_SAVE_WIRE_B64_SIZE];
@@ -361,6 +401,7 @@ char saveload_b64_pending[NETCHESSZX_SAVE_WIRE_B64_SIZE];
 extern void net_drop(const char *why);
 extern void selection_clear(void);
 extern unsigned char net_chat_blocked(void);
+extern unsigned char net_op_busy(void);
 /* S8 relief pass, third cut: the second cut alone (save/load, file
  * browser, three simple menu actions) still left the cold page 441 bytes
  * over its fixed 16 KiB ceiling once actually built -- these three more
@@ -418,6 +459,50 @@ static void net_status_idle(void) {
     spectrum_gui_set_connected(0u);
     spectrum_gui_set_status("HOT SEAT");
 }
+
+/* Repeated at every "a move just landed" site (7 of them across S8 steps
+   3/5/6) -- one shared call instead of the same three-line ternary each
+   time. */
+void net_set_turn_label_from_side(void) {
+    if (game_over) {
+        spectrum_gui_set_turn_label(SPECTRUM_GUI_TURN_CLEAR);
+    } else if (!net_active) {
+        spectrum_gui_set_turn_label(side_to_move);
+    } else if (!net_peer_known) {
+        spectrum_gui_set_turn_label(SPECTRUM_GUI_TURN_CLEAR);
+    } else {
+        spectrum_gui_set_turn_label(side_to_move == netchesszx_local_color
+            ? SPRINTER_TURN_YOURS : SPRINTER_TURN_OPPONENT);
+    }
+}
+
+/* The status band's left cell and the panel's turn label are the two HUD
+   fields gui.c does NOT keep a repaintable copy of: spectrum_gui_set_status
+   builds its line into a caller stack local and paints it, and spectrum_gui_
+   set_turn_label just forwards a mode byte. Every other field survives a
+   repaint out of gui.c's own state (spectrum_gui_restore_full_screen). So
+   the one place that knows what they should say is here, and it derives them
+   from the same live session state their original call sites used:
+   net_status_idle for no session (main.c's own hot-seat pair, connected=0 +
+   "HOT SEAT"), net_session_begin's pair once the peer is known, and menu_
+   network/net_mqtt_peer_lost's pair while a session is up but unpaired. */
+void net_status_refresh(void) {
+    if (!net_active) {
+        net_status_idle();
+    } else if (net_peer_known) {
+        spectrum_gui_set_connected(2u);
+        spectrum_gui_set_status(netchesszx_transport_is_mqtt()
+            ? sprinter_room_status : netchesszx_local_side_name());
+    } else if (netchesszx_transport_is_mqtt()) {
+        spectrum_gui_set_connected(1u);
+        spectrum_gui_set_status(sprinter_room_status + SPRINTER_SIDE_WIDTH + 1u);
+    } else {
+        spectrum_gui_set_connected(2u);
+        spectrum_gui_set_status("WAITING");
+    }
+    net_set_turn_label_from_side();
+}
+
 
 static unsigned char net_send_move_wire(uint16_t ply, const char *move) {
     char payload[24];
@@ -1233,6 +1318,19 @@ void main(void) {
         }
         if (confirm_action) {
             confirm_key(0u);
+        }
+        /* Delay new disk calls during a burst of input, including tab navigation. */
+        if (keys_left != KEY_BURST_MAX && recovery_delay < 10u) recovery_delay = 10u;
+        if (recovery_delay != 0u) {
+            --recovery_delay;
+        } else if ((sprinter_recovery_events || sprinter_recovery_working) &&
+                   !sprinter_stj_pending && !spectrum_gui_fileui_visible() &&
+                   ((sprinter_recovery_events & SPRINTER_RECOVERY_RETIRE) ||
+                    (!sprinter_recovery_ack_wait && (!net_active || !net_op_busy())))) {
+            if (sprinter_recovery_io(SPRINTER_RECOVERY_STEP, 0) != SPRINTER_RECOVERY_OK) {
+                recovery_delay = 100u;
+                spectrum_gui_notify("Recovery media error", 1u);
+            }
         }
     }
 }

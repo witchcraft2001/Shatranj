@@ -5,11 +5,28 @@
 #include "spectrum/overlay/overlay_context.h"
 #include "sprinter/setup_sprinter.h"
 #include "sprinter/game_snapshot.h"
+#include "sprinter/recovery.h"
 #include "spectrum/fileui/fileui.h"
 
 extern unsigned char net_active;
 extern void frame_wait(void), exit_stand(void), input_stop(void);
 extern void handle_menu_action(unsigned char);
+
+
+static void recovery_flush(char *text)
+{
+    uint8_t steps = 180u;
+
+    while (sprinter_recovery_events || sprinter_recovery_working) {
+        if (!steps-- || sprinter_recovery_io(SPRINTER_RECOVERY_STEP, 0) != SPRINTER_RECOVERY_OK) {
+            strcpy(text, "Recovery retirement failed");
+            spectrum_gui_notify(text, 1u);
+            frame_wait();
+            frame_wait();
+            return;
+        }
+    }
+}
 
 
 static void exit_now(void) {
@@ -31,9 +48,11 @@ static void exit_now(void) {
     spectrum_gui_notify(text, 0u);
     frame_wait();
     frame_wait();
+    sprinter_recovery_end();
     if (net_active) {
         handle_menu_action(SPECTRUM_GUI_KEY_MENU_DISCC);
     }
+    recovery_flush(text);
     input_stop();
     exit_stand();          /* does not return */
 }

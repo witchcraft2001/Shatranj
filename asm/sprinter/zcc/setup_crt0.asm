@@ -37,6 +37,10 @@ ENDIF
     jp _sprinter_journal_move
     EXTERN _sprinter_journal_transfer
     jp _sprinter_journal_transfer
+    EXTERN _sprinter_capture_save
+    jp _sprinter_capture_save
+    EXTERN _sprinter_log_import
+    jp _sprinter_log_import
 
 start:
     call    crt0_init       ; defensive trap; entry table is the real API

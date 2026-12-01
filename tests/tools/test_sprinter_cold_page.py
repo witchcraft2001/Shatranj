@@ -264,7 +264,6 @@ class ColdPageSourceAgreementTest(unittest.TestCase):
         "net_chat_blocked",
         "net_poll_once",
         "net_retry_tick",
-        "net_set_turn_label_from_side",
         "pending_local_clear",
         "selection_clear",
         "takeback_snapshot_save",
@@ -282,7 +281,8 @@ class ColdPageSourceAgreementTest(unittest.TestCase):
         } | (set(thunks.COLD_THUNK_SYMBOLS) & self.SESSION_SPRINTER_C_SIDE)
         c_side.update(("sprinter_timer_snapshot", "sprinter_timer_restore"))
         for source in ("setup_sprinter.c", "setup_moved.c",
-                       "game_snapshot.c", "game_journal.c", "stj_save.c"):
+                       "game_snapshot.c", "game_journal.c", "stj_save.c",
+                       "recovery_store.c"):
             setup_source = (ROOT / "src/sprinter" / source).read_text()
             c_side.update(re.findall(r"^void\s+(\w+)\s*\(", setup_source, re.M))
             c_side.update(re.findall(r"^uint8_t\s+(\w+)\s*\(", setup_source, re.M))
