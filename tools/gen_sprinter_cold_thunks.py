@@ -238,9 +238,25 @@ COLD_THUNK_SYMBOLS = [
     "spectrum_gui_prepare_move",
     "spectrum_gui_apply_move",
     "net_session_begin",
+    "sprinter_timer_snapshot",
+    "sprinter_timer_restore",
+    "restore_net_clear",
+    "net_send_failed",
+    "takeback_clear",
+    "arm_retry",
+    "restore_send_chunks",
 ]
 
 SETUP_PAGE_ENTRIES = {"setup_init": 0xC000, "setup_open": 0xC003, "setup_key": 0xC006, "input_poll": 0xC009, "input_stop": 0xC00C, "saveload_notify_failed": 0xC00F, "confirm_key": 0xC015, "setup_startup": 0xC012}
+
+SETUP_PAGE_ENTRIES.update({
+    "local_save_game": 0xC018,
+    "local_load_game": 0xC01B,
+    "sprinter_net_restore_event": 0xC01E,
+    "sprinter_journal_reset": 0xC021,
+    "sprinter_journal_undo": 0xC024,
+    "sprinter_journal_move": 0xC027,
+})
 
 COLD_THUNK_SYMBOLS += [n for n in SETUP_PAGE_ENTRIES if n not in COLD_THUNK_SYMBOLS]
 

@@ -1196,7 +1196,7 @@ SPRINTER_VERSION_INC := $(SPRINTER_GENERATED_DIR)/sprinter_version.inc
 sprinter-deps-check: tools/check_sprinter_deps.py
 	$(PYTHON) tools/check_sprinter_deps.py
 
-sprinter-tools-test: tests/tools/test_sprinter_exe.py tools/make_sprinter_exe.py \
+sprinter-tools-test: $(SPRINTER_EXE) tests/tools/test_sprinter_exe.py tools/make_sprinter_exe.py \
                      tests/tools/test_sprinter_assets_page.py tools/make_sprinter_assets_page.py \
                      tests/tools/test_sprinter_overlay_page.py tools/make_sprinter_overlay_page.py \
                      tests/tools/test_sprinter_cold_page.py tools/make_sprinter_cold_page.py \
@@ -2380,16 +2380,19 @@ sprinter-check: sprinter-render-package-check
 SPRINTER_SETUP_IMAGE := $(SPRINTER_BUILD_DIR)/setup_image.bin
 SPRINTER_SETUP_PAGE := $(SPRINTER_BUILD_DIR)/setup_page.bin
 SPRINTER_SETUP_DEFS := $(SPRINTER_GENERATED_DIR)/setup_defs.asm
-$(SPRINTER_SETUP_DEFS): tools/gen_sprinter_setup_defs.py $(SPRINTER_RESIDENT_C_BIN)
+$(SPRINTER_SETUP_DEFS): tools/gen_sprinter_setup_defs.py tools/gen_sprinter_cold_defs.py tools/gen_sprinter_platform_defs.py $(SPRINTER_RESIDENT_C_BIN)
 	$(PYTHON) tools/gen_sprinter_setup_defs.py $(SPRINTER_RESIDENT_C_MAP) $@
-$(SPRINTER_SETUP_IMAGE): $(SPRINTER_C_HEADERS) src/sprinter/setup_sprinter.c src/sprinter/setup_model.c src/sprinter/setup_moved.c src/sprinter/setup_sprinter.h src/sprinter/setup_model.h asm/sprinter/zcc/setup_crt0.asm asm/sprinter/zcc/setup_input.asm $(SPRINTER_SETUP_DEFS) $(SPRINTER_PLATFORM_DEFS_ASM)
+SPRINTER_SETUP_SRC := src/sprinter/setup_sprinter.c src/sprinter/setup_model.c \
+                      src/sprinter/setup_moved.c src/sprinter/game_snapshot.c \
+                      src/sprinter/game_journal.c asm/sprinter/zcc/setup_input.asm
+$(SPRINTER_SETUP_IMAGE): $(SPRINTER_C_HEADERS) $(SPRINTER_SETUP_SRC) asm/sprinter/zcc/setup_crt0.asm $(SPRINTER_SETUP_DEFS) $(SPRINTER_PLATFORM_DEFS_ASM)
 	$(ZCC) +pps -clib=default -SO3 -Isrc -I$(SPRINTER_GENERATED_DIR) -Ca-I$(SPRINTER_GENERATED_DIR) \
 		-DNETCHESSZX_SPRINTER -DNETCHESSZX_FIXED_LOW_RAM -pragma-define:CRT_ORG_CODE=0xC000 \
-		-crt0=asm/sprinter/zcc/setup_crt0 -m -o $@ src/sprinter/setup_sprinter.c \
-		src/sprinter/setup_model.c src/sprinter/setup_moved.c asm/sprinter/zcc/setup_input.asm \
+		-crt0=asm/sprinter/zcc/setup_crt0 -m -o $@ $(SPRINTER_SETUP_SRC) \
 		$(SPRINTER_SETUP_DEFS) $(SPRINTER_PLATFORM_DEFS_ASM)
-$(SPRINTER_SETUP_PAGE): $(SPRINTER_SETUP_IMAGE) tools/make_sprinter_cold_page.py
-	$(PYTHON) tools/make_sprinter_cold_page.py --image $< --output $@
+$(SPRINTER_SETUP_PAGE): $(SPRINTER_SETUP_IMAGE) tools/make_sprinter_cold_page.py src/sprinter/game_journal.h
+	$(PYTHON) tools/make_sprinter_cold_page.py --image $< --output $@ \
+		--layout-header src/sprinter/game_journal.h
 
 $(SPRINTER_BUILD_DIR)/test_setup: tests/sprinter/host/test_setup.c src/sprinter/setup_sprinter.c src/sprinter/setup_model.c src/sprinter/setup_model.h src/sprinter/setup_sprinter.h src/sprinter/ui_sprinter.h | $(SPRINTER_BUILD_DIR)
 	$(CC) $(CFLAGS) -DNETCHESSZX_SPRINTER -D__z88dk_fastcall= -I$(SPRINTER_GENERATED_DIR) tests/sprinter/host/test_setup.c src/sprinter/setup_model.c -o $@
@@ -2403,6 +2406,13 @@ sprinter-setup-mame: sprinter-smoke-image
 	$(PYTHON) tools/test_sprinter_setup_mame.py
 	bash tools/run_sprinter_render_mame.sh setup-mame
 	@rg -q 'SETUP ACCEPTANCE PASS' $(SPRINTER_BUILD_DIR)/setup-mame/run.log
+
+.PHONY: sprinter-snapshot-mame
+sprinter-snapshot-mame: sprinter-smoke-image
+	$(PYTHON) tools/test_sprinter_snapshot_mame.py
+	bash tools/run_sprinter_render_mame.sh snapshot-mame
+	rg -q 'SNAPSHOT ACCEPTANCE PASS' $(SPRINTER_BUILD_DIR)/snapshot-mame/run.log
+	rg -q 'RESTORE ACCEPTANCE PASS' $(SPRINTER_BUILD_DIR)/snapshot-mame/run.log
 
 .PHONY: sprinter-setup-page-check
 sprinter-setup-page-check: $(SPRINTER_BUILD_DIR)/setup_page.bin tools/check_sprinter_setup_page.py

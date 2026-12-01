@@ -76,6 +76,16 @@ void spectrum_gui_reset_move_log(void)
     spectrum_render_moves(move_lines);
 }
 
+void sprinter_log_restored(uint16_t ply)
+{
+    const char *label = "       RESTORED";
+
+    memcpy(move_lines, label, strlen(label) + 1u);
+    gui_log_row = 1u;
+    gui_log_ply = ply;
+    spectrum_render_moves(move_lines);
+}
+
 void spectrum_gui_add_move(const char *ply, const char *move)
 {
     const char *clock = (const char *)NETCHESSZX_LOWRAM_CLOCK_SAVE_ADDR;

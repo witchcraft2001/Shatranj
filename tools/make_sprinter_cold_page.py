@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import re
 from pathlib import Path
 
 PAGE_SIZE = 16384
@@ -63,6 +64,8 @@ def main() -> int:
                         help="linked cold-code .bin (ORG "
                              f"{COLD_PAGE_ORG:#06x})")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--layout-header", type=Path,
+                        help="Setup page header with the journal reservation")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
 
@@ -76,6 +79,17 @@ def main() -> int:
         fail(f"missing --image: {args.image}")
 
     image = args.image.read_bytes()
+    if args.layout_header is not None:
+        layout = args.layout_header.read_text()
+        addr, size = (
+            int(re.search(rf"^#define SPRINTER_JOURNAL_{key} (0x[0-9a-f]+)u$",
+                          layout, re.MULTILINE).group(1), 16)
+            for key in ("ADDR", "BYTES")
+        )
+        if addr + size != COLD_PAGE_ORG + PAGE_SIZE or size % 2:
+            fail("Setup journal must occupy an even-sized tail of WIN3")
+        if COLD_PAGE_ORG + len(image) > addr:
+            fail(f"Setup code overlaps the journal at {addr:#06x}")
     page = build_cold_page(image)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_bytes(page)

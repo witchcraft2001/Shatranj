@@ -215,7 +215,9 @@ class ColdDefsTest(unittest.TestCase):
     """The other direction: cold-page code calling back into WIN1."""
 
     def test_no_symbol_is_claimed_by_both_images(self):
-        both = set(colddefs.COLD_RESIDENT_SYMBOLS) & set(thunks.COLD_THUNK_SYMBOLS)
+        both = set(colddefs.COLD_RESIDENT_SYMBOLS) & (
+            set(thunks.COLD_THUNK_SYMBOLS) - set(thunks.SETUP_PAGE_ENTRIES)
+        )
         self.assertEqual(both, set(),
                          "symbol is both a cold-page entry and a resident defc")
 
@@ -245,6 +247,11 @@ class ColdPageSourceAgreementTest(unittest.TestCase):
     # history of why each one is public rather than static).
     SESSION_SPRINTER_C_SIDE = frozenset({
         "about_restore_screen",
+        "arm_retry",
+        "restore_send_chunks",
+        "restore_net_clear",
+        "takeback_clear",
+        "net_send_failed",
         "board_select_or_move",
         "handle_menu_action",
         "net_control_key",
@@ -270,7 +277,9 @@ class ColdPageSourceAgreementTest(unittest.TestCase):
             name for name in thunks.COLD_THUNK_SYMBOLS
             if name.startswith(("spectrum_gui_", "spectrum_net_"))
         } | (set(thunks.COLD_THUNK_SYMBOLS) & self.SESSION_SPRINTER_C_SIDE)
-        for source in ("setup_sprinter.c", "setup_moved.c"):
+        c_side.update(("sprinter_timer_snapshot", "sprinter_timer_restore"))
+        for source in ("setup_sprinter.c", "setup_moved.c",
+                       "game_snapshot.c", "game_journal.c"):
             setup_source = (ROOT / "src/sprinter" / source).read_text()
             c_side.update(re.findall(r"^void\s+(\w+)\s*\(", setup_source, re.M))
             c_side.update(re.findall(r"^uint8_t\s+(\w+)\s*\(", setup_source, re.M))

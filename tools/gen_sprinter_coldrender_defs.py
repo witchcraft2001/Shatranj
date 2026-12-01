@@ -75,6 +75,9 @@ COLD_RENDER_SYMBOLS = [
     "_menu_visible",
     "_notice_error",
     "_notice_success",
+    "_spectrum_gui_move_timer_reset",
+    "_sprinter_timer_snapshot",
+    "_sprinter_timer_restore",
 ]
 
 # From build/sprinter/platform_primitives.sym (sjasmplus "name: EQU 0x..."):

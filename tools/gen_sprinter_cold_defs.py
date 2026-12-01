@@ -146,13 +146,17 @@ COLD_RESIDENT_SYMBOLS = [
     "pending_retry_timer",
     "control_retry_count",
     "restore_rx_mask",
-    "saveload_snapshot",
+    "game_over",
+    "restore_chunk_have",
+    "restore_prompt_pending",
+    "sprinter_journal_reset",
+    "sprinter_journal_move",
+    "sprinter_net_restore_event",
     "saveload_b64_pending",
     "fileui_open",
     # S9 About pass: the ABOUT menu tab, same shape as fileui_open above
     # (frame-loop state lives in main.c, the menu dispatch lives here).
     "about_open",
-    "net_apply_loaded_snapshot",
     "menu_flip_board",
     "saveload_full_redraw",
     # --- S8 relief pass, third cut ------------------------------------------
@@ -166,6 +170,7 @@ COLD_RESIDENT_SYMBOLS = [
     "apply_takeback_snapshot",
     "net_status_idle",
     "net_send_move_wire",
+    "net_parse_u16",
     "net_send_nack_sync",
     # net_repaint_move used to be here too -- removed in the S9 move-flash
     # pass along with the function itself (main.c), which replaced its one
@@ -353,7 +358,7 @@ def self_test() -> None:
 
     import gen_sprinter_cold_thunks as thunks
 
-    both = sorted(set(COLD_RESIDENT_SYMBOLS) & set(thunks.COLD_THUNK_SYMBOLS))
+    both = sorted(set(COLD_RESIDENT_SYMBOLS) & (set(thunks.COLD_THUNK_SYMBOLS) - set(thunks.SETUP_PAGE_ENTRIES)))
     if both:
         raise SystemExit(
             "[ERR] cold-defs self-test: symbol(s) claimed by BOTH images "

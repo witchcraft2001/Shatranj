@@ -67,6 +67,7 @@
 #include "spectrum/ui/gui.h"
 #include "spectrum/ui/info_panel.h"
 #include "spectrum/saveload/saveload.h"
+#include "sprinter/game_snapshot.h"
 #include "spectrum/restore/restore.h"
 #include "spectrum/fileui/fileui.h"
 
@@ -234,14 +235,13 @@ unsigned char square_index(unsigned char row, unsigned char col) {
    already used. pending_local_ply/pending_local_move/pending_retry_timer
    are declared (not just forward-declared) here, not there, since a
    static file-scope variable needs its one tentative definition to
-   precede every use, not merely a prototype. PENDING_RETRY_TICKS (app.c's
+   precede every use, not merely a prototype. SPRINTER_RETRY_TICKS (app.c's
    own non-NETCHESSZX_HOST_SESSION_TEST value: retransmit a pending
    outgoing MOVE/control/etc. after this many idle frame-loop ticks with no
    ACK/NACK) is a #define, so it must textually precede this same use --
    not Hz-derived, app.c uses the same raw tick count regardless of ZX's
    50 Hz vs Next's 50/60 Hz, and this port's frame rate is close enough
    that re-deriving it is not worth a second constant. */
-#define PENDING_RETRY_TICKS 120u
 extern uint16_t pending_local_ply;
 extern char pending_local_move[6];
 extern unsigned char pending_retry_timer;
@@ -254,7 +254,7 @@ void net_drop(const char *why);
    because net_give_up_pending, textually well above its definition, wants
    the same answer -- a prototype matters here beyond style: without one
    sccz80 assumes int and the notice line gets a truncated pointer. */
-static void net_send_failed(void);
+void net_send_failed(void);
 static const char *net_link_down_why(void);
 
 /* S8 step 4 (app.c's CONTROL_PENDING_*, reduced): a local RESET request or
@@ -272,7 +272,7 @@ static const char *net_link_down_why(void);
    spent, ~150s, before finally cancelling) and the crossed-RESIGN/
    crossed-DRAW tie-break arithmetic (both need RESIGN's own game-over
    state, which does not exist on Sprinter yet). This port retries
-   CONTROL_REPLY_RETRIES times at PENDING_RETRY_TICKS apart, then cancels
+   CONTROL_REPLY_RETRIES times at SPRINTER_RETRY_TICKS apart, then cancels
    outright -- simpler, and it tells the player something within ~12s
    rather than leaving them in limbo for two and a half minutes; recorded
    as a deliberate reduction, not an oversight. Incoming RESET is still
@@ -313,7 +313,6 @@ extern unsigned char control_retry_count;
    S9 budget valve: this port folds both into one "Game already over"
    notice instead, needing no extra state to pick between them). */
 static unsigned char resign_pending;
-static unsigned char game_over;
 /* Set by net_resign_request, answered by net_control_key's 'y'/'n' layer
    (below) -- the local "Resign? Y/N" prompt, distinct from control_pending's
    incoming-DRAW prompt (a different peer-driven confirmation). */
@@ -353,7 +352,7 @@ extern unsigned char takeback_snapshot_local;
 static uint16_t takeback_pending_ply;
 static uint16_t last_accepted_takeback_ply;
 
-static void takeback_clear(void) {
+void takeback_clear(void) {
     takeback_snapshot_ply = 0u;
     takeback_snapshot_local = 0u;
     takeback_pending_ply = 0u;
@@ -366,41 +365,9 @@ void takeback_snapshot_save(uint16_t ply, unsigned char local_move) {
     last_accepted_takeback_ply = 0u;
 }
 
-/* S8 step 6 (app.c's restore_rx_mask, reduced): the DIRECT counterpart of
-   loading a save file while a peer is connected -- not a join-time state
-   sync (that would need SETUP's restore-on-connect flow, S9 scope), but
-   what ZX's fileui LOAD action already does: local_load_game (further
-   down) pushes the loaded position to the peer instead of applying it
-   locally when net_active, and the peer can push one to Sprinter the same
-   way. Wire shape is docs/wire-contract.md's own MQTT RESTORE section
-   (RQ -> RY/RN -> RS00 -> RS01 -> RA/RN) -- the grammar is target-neutral
-   ("RESTORE remains core session policy for both DIRECT and MQTT",
-   docs/session-core-contract.md:527), only MQTT's "host only" restriction
-   does not apply here.
-
-   saveload_b64_pending (further down, S6) is reused as the wire workspace
-   -- the same "shared retry workspace" the contract's own CHAT-blocking
-   language describes, not a second 60-byte buffer. restore_chunk_have
-   tracks which of the two 30-byte halves have arrived, bit0=RS00,
-   bit1=RS01 -- both fixed at exactly two chunks (docs/wire-contract.md),
-   so this needs no bitmask helper the way an arbitrary-N-chunk protocol
-   would. */
-#define RESTORE_TX_PENDING 0x01u    /* sent RQ, waiting for RY/RN */
-#define RESTORE_TX_AWAIT_ACK 0x02u  /* sent both chunks, waiting for RA/RN */
-#define RESTORE_RX_RECEIVE 0x04u    /* sent RY, waiting for the two chunks */
-#define RESTORE_RX_APPLIED 0x08u    /* applied; a matching resend re-ACKs
-                                        RA, a conflicting one NACKs, neither
-                                        re-decodes (docs/session-core-
-                                        contract.md's accepted-restore
-                                        duplicate latch) */
-extern unsigned char restore_rx_mask;
-static unsigned char restore_chunk_have;
-/* RQ arrived, awaiting the local player's y/n -- app.c's own implicit
-   confirm_action==CONFIRM_RESTORE_ACCEPT-with-no-mask-bit-yet state, made
-   explicit here the same way draw/takeback's incoming prompts are. */
-static unsigned char restore_prompt_pending;
-
-static void restore_net_clear(void) {
+/* Shared RESTORE state is visible to the Setup bank. The applied
+   duplicate cache remains valid even after the board is playable. */
+void restore_net_clear(void) {
     restore_rx_mask = 0u;
     restore_chunk_have = 0u;
     restore_prompt_pending = 0u;
@@ -420,8 +387,7 @@ unsigned char net_op_busy(void) {
     return (unsigned char)((net_active && !net_peer_known) ||
         pending_local_ply != 0u ||
         control_pending != CONTROL_PENDING_NONE ||
-        takeback_pending_ply != 0u || restore_rx_mask != 0u ||
-        restore_prompt_pending || resign_pending || game_over);
+        takeback_pending_ply != 0u || SPRINTER_RESTORE_BUSY() || resign_pending);
 }
 
 /* S9 chat pass: a strictly narrower guard than net_op_busy above. CHAT is
@@ -435,15 +401,16 @@ unsigned char net_op_busy(void) {
    chat line, and again by chat_sprinter.c itself (a different WIN3 page)
    at submit time, since either state can change while the player types. */
 unsigned char net_chat_blocked(void) {
-    return (unsigned char)(pending_local_ply != 0u ||
-        restore_rx_mask != 0u || restore_prompt_pending);
+    return (unsigned char)(pending_local_ply != 0u || SPRINTER_RESTORE_BUSY());
 }
 
 /* Repeated at every "a move just landed" site (7 of them across S8 steps
    3/5/6) -- one shared call instead of the same three-line ternary each
    time. */
 void net_set_turn_label_from_side(void) {
-    if (!net_active) {
+    if (game_over) {
+        spectrum_gui_set_turn_label(SPECTRUM_GUI_TURN_CLEAR);
+    } else if (!net_active) {
         spectrum_gui_set_turn_label(side_to_move);
     } else if (!net_peer_known) {
         spectrum_gui_set_turn_label(SPECTRUM_GUI_TURN_CLEAR);
@@ -579,6 +546,7 @@ static void selection_set(unsigned char row, unsigned char col) {
 void board_select_or_move(void) {
     char move[6];
     char piece;
+    uint8_t timers[6];
 
     if (key_code != KEY_SELECT) {
         return;
@@ -597,11 +565,8 @@ void board_select_or_move(void) {
         return;
     }
 
-    /* S9 local resign: the game ended (either side's resignation was
-       accepted) and the automatic rematch RESET has not landed yet -- no
-       moves until it does. Hot-seat never sets game_over (resign is
-       networked-only, matching ZX), so this is a no-op there. */
-    if (net_active && game_over) {
+    /* A finished snapshot and a finished live session both wait for RESET. */
+    if (game_over) {
         notify_info(NOTICE_GAME_OVER);
         return;
     }
@@ -728,7 +693,7 @@ void board_select_or_move(void) {
             }
             pending_local_ply = ply;
             (void)spectrum_append_text(pending_local_move, move);
-            pending_retry_timer = PENDING_RETRY_TICKS;
+            pending_retry_timer = SPRINTER_RETRY_TICKS;
             control_retry_count = 0u;
         }
         return;
@@ -746,10 +711,11 @@ void board_select_or_move(void) {
         selected_col = NO_SQUARE;
         hints_clear();
         render_square_marked(from);
+        sprinter_timer_snapshot(timers);
         spectrum_gui_prepare_move(move);
     }
 
-    if (!spectrum_board_apply_trusted_move(move)) {
+    if (!spectrum_board_apply_trusted_move_with_undo(move, &takeback_undo)) {
         notify_error(NOTICE_BAD_MOVE);
         return;
     }
@@ -759,6 +725,8 @@ void board_select_or_move(void) {
        flashes `to` -- replaces the two direct render_square_marked calls
        this used to make, which never repainted anything past the two
        squares the move string itself names. */
+    spectrum_gui_move_timer_reset();
+    sprinter_journal_move(&takeback_undo, timers);
     spectrum_gui_apply_move(move);
     /* side_to_move (board.c) has already flipped inside apply_
        trusted_move -- this reflects the NEW side to move, matching
@@ -766,7 +734,6 @@ void board_select_or_move(void) {
        Check-state variants (SPECTRUM_GUI_TURN_*_CHECK) are not driven
        yet -- check detection isn't wired to this path (S5-finish
        scope); WHITE/BLACK only for now. */
-    spectrum_gui_move_timer_reset();
     net_set_turn_label_from_side();
 
     /* A prior "Bad move"/"Empty square"/etc is error-severity
@@ -792,41 +759,6 @@ void board_select_or_move(void) {
     spectrum_gui_add_move("", move);
 }
 
-/* --- save/load (S6, port.md section 5) ------------------------------------
- *
- * Hot-seat equivalent of src/spectrum/app/app.c's local_save_game/
- * saveload_apply_snapshot/local_load_game, with everything session-shaped
- * removed (D8: no app.c, no session/network on Sprinter): no host-only
- * gate (local_load_game's own `netchesszx_session_is_host()` check), no
- * host_color round-trip check, no peer RESTORE_TX wire-chunking branch --
- * a load either applies directly or fails outright, matching every other
- * ZX/Next platform's own local (offline) fallback path.
- *
- * host_color is meaningless without a session (there is no host/peer),
- * hardcoded to NETCHESSZX_SAVE_HOST_WHITE on save and ignored on load.
- * game_over/check-state tracking does not exist yet on Sprinter (no
- * checkmate/stalemate detection wired to board_select_or_move) -- flags
- * always report ACTIVE, plus CHECK from spectrum_board_check_state() (a
- * real, if narrow, signal already available cheaply). Timers are zeroed on
- * save and never read back on load (spectrum_gui_game_timer_start/
- * move_timer_reset restart them from zero instead) -- ZX's own app.c does
- * exactly this (local_save_game's own memset(meta.timers, ...)), not a
- * Sprinter shortcut.
- */
-extern spectrum_board_snapshot_t saveload_snapshot;
-extern char saveload_b64_pending[NETCHESSZX_SAVE_WIRE_B64_SIZE];
-
-/* Bridged from main.c (WIN1): net_handle_event's RESTORE_RS branch (below)
- * shares this exact "apply a decoded snapshot" path with main.c's own
- * local_load_game -- see that function's own comment (main.c) for why it
- * stayed resident (net_op_busy/restore_rx_mask, both bridged the other
- * direction) while this caller did not move with it. */
-extern void net_apply_loaded_snapshot(const netchesszx_save_meta_t *meta);
-
-/* Bridged from main.c (WIN1): menu_network (below) closes the join screen
- * through the same full board-area repaint local_load_game/fileui_open/
- * fileui_close use -- see saveload_full_redraw's own comment (main.c) for
- * why it stayed with them rather than moving back here. */
 extern void saveload_full_redraw(void);
 
 /* Bridged from main.c (WIN1): handle_menu_action's THEME/FLIP/ABOUT tabs
@@ -872,7 +804,7 @@ extern unsigned char net_send_takeback_wire(uint16_t ply);
 extern void apply_takeback_snapshot(void);
 extern void net_status_idle(void);
 
-/* PENDING_RETRY_TICKS itself is defined earlier in this file, next to
+/* SPRINTER_RETRY_TICKS itself is defined earlier in this file, next to
    board_select_or_move's forward declarations -- that function (which
    comes first) is the initial arm site, board_select_or_move needs the
    constant in scope there too. */
@@ -903,7 +835,7 @@ static unsigned char net_dispatch(unsigned char entry) {
    already is the true half-move counter (incremented exactly once per
    applied move, local or remote, see that file's own header), so it plays
    app.c's game_ply role directly. pending_retry_timer counts idle
-   frame-loop ticks down from PENDING_RETRY_TICKS to the next retransmit;
+   frame-loop ticks down from SPRINTER_RETRY_TICKS to the next retransmit;
    net_retry_tick owns it. */
 
 void pending_local_clear(void) {
@@ -911,16 +843,7 @@ void pending_local_clear(void) {
     pending_local_move[0] = '\0';
 }
 
-/* app.c's own parse_u16: a thin wrapper so call sites read as a value
-   rather than an out-parameter -- 0 for "not a valid decimal token",
-   which this protocol never uses as a real ply (ply numbers start at 1). */
-static uint16_t net_parse_u16(const char *text) {
-    uint16_t value = 0u;
-
-    return netchess_mqtt_session_parse_u16_token(text, &value) == 0
-               ? 0u : value;
-}
-
+extern uint16_t net_parse_u16(const char *text);
 /* The CONTROL_PENDING_* constants, control_pending and control_retry_count
    are declared earlier in this file, with board_select_or_move's other
    forward declarations -- that function guards a fresh MOVE send on
@@ -954,6 +877,7 @@ static void net_apply_reset(void) {
     render_board_full();
     render_cursor_marker();
     spectrum_gui_reset_move_log();
+    sprinter_journal_reset(0u, 0u);
     spectrum_gui_game_timer_start();
     net_set_turn_label_from_side();
     spectrum_gui_notify_persistent("New game");
@@ -979,9 +903,9 @@ static void net_apply_reset_ack(void) {
    send -- only the notice text differs. */
 /* Every "just sent a fresh outgoing control/move request" site rearms the
    same two-cell retry state (S9 budget valve: one copy instead of six). */
-static void arm_retry(void) {
+void arm_retry(void) {
     control_retry_count = 0u;
-    pending_retry_timer = PENDING_RETRY_TICKS;
+    pending_retry_timer = SPRINTER_RETRY_TICKS;
 }
 
 static void net_start_rematch(const char *notice) {
@@ -1069,7 +993,7 @@ static unsigned char net_send_restore_chunk(unsigned char chunk) {
 /* Sends both chunks in order -- docs/wire-contract.md: "while waiting for
    RA, it retries the two chunks in order", the same shape on every retry
    as on the first send. */
-static unsigned char restore_send_chunks(void) {
+unsigned char restore_send_chunks(void) {
     if (!net_send_restore_chunk(0u)) {
         return 0u;
     }
@@ -1122,11 +1046,11 @@ static unsigned char local_retry_pending(void) {
         control_pending == CONTROL_PENDING_RESET ||
         control_pending == CONTROL_PENDING_DRAW_SENT ||
         (takeback_pending_ply != 0u && takeback_snapshot_local) ||
-        (restore_rx_mask & (RESTORE_TX_PENDING | RESTORE_TX_AWAIT_ACK)) != 0u);
+        (restore_rx_mask & RESTORE_IN_FLIGHT) != 0u);
 }
 
 /* S8 step 4: the retry budget ran out (CONTROL_REPLY_RETRIES retransmits,
-   ~12s at PENDING_RETRY_TICKS apart) with no ACK/NACK at all -- not a
+   ~12s at SPRINTER_RETRY_TICKS apart) with no ACK/NACK at all -- not a
    rejection, just silence. A pending RESET/DRAW is withdrawn with its own
    CANCEL verb so the peer's (if any) incoming-offer prompt clears too; a
    pending RESTORE request (step 6) is withdrawn the same way, but only
@@ -1161,7 +1085,7 @@ static void net_give_up_pending(void) {
         notify_error("Draw cancelled");
         return;
     }
-    if ((restore_rx_mask & RESTORE_TX_PENDING) != 0u) {
+    if (restore_rx_mask & (RESTORE_TX_PENDING | RESTORE_RX_RECEIVE)) {
         restore_net_clear();
         (void)spectrum_link_send_text(NETCHESS_PROTO_RESTORE_RN);
         notify_error("Load cancelled");
@@ -1171,7 +1095,7 @@ static void net_give_up_pending(void) {
 }
 
 /* Called once per frame while net_active (main frame loop, below). Cheap
-   when idle: one comparison. app.c's own PENDING_RETRY_TICKS cadence,
+   when idle: one comparison. app.c's own SPRINTER_RETRY_TICKS cadence,
    re-armed on every fresh send (board_select_or_move and the control
    triggers further down) as well as here. */
 void net_retry_tick(void) {
@@ -1184,7 +1108,7 @@ void net_retry_tick(void) {
         --pending_retry_timer;
         return;
     }
-    pending_retry_timer = PENDING_RETRY_TICKS;
+    pending_retry_timer = SPRINTER_RETRY_TICKS;
     if (control_retry_count >= CONTROL_REPLY_RETRIES) {
         net_give_up_pending();
         return;
@@ -1217,6 +1141,7 @@ static void net_apply_remote_move(const char *payload) {
     char move[6];
     char notation[8];
     uint16_t incoming_ply;
+    uint8_t timers[6];
 
     if (!netchess_proto_parse_move(payload, ply, sizeof(ply),
                                    move, sizeof(move),
@@ -1242,8 +1167,8 @@ static void net_apply_remote_move(const char *payload) {
        takeback, or a RESTORE exchange is outstanding -- a MOVE cannot be
        evaluated against a board that might be about to reset, unwind, or
        be replaced out from under it. */
-    if (control_pending != CONTROL_PENDING_NONE || takeback_pending_ply != 0u ||
-        restore_rx_mask != 0u || restore_prompt_pending) {
+    if (game_over || control_pending != CONTROL_PENDING_NONE || takeback_pending_ply != 0u ||
+        SPRINTER_RESTORE_BUSY()) {
         nack_move_busy(ply);
         return;
     }
@@ -1292,6 +1217,7 @@ static void net_apply_remote_move(const char *payload) {
        matching app.c's own remote-apply ordering (spectrum_gui_prepare_
        move ahead of spectrum_board_apply_trusted_move_with_undo,
        app.c:3233-3234). */
+    sprinter_timer_snapshot(timers);
     spectrum_gui_prepare_move(move);
     /* S8 step 5: the _with_undo variant captures the one-ply undo record
        here too -- this is the remote-apply site, net_apply_pending_local_
@@ -1306,8 +1232,9 @@ static void net_apply_remote_move(const char *payload) {
        replaces net_repaint_move's own bare two-square repaint. The ACK
        below still goes out only after the animation finishes, matching
        app.c:3239-3241. */
-    spectrum_gui_apply_move(move);
     spectrum_gui_move_timer_reset();
+    sprinter_journal_move(&takeback_undo, timers);
+    spectrum_gui_apply_move(move);
     net_set_turn_label_from_side();
     spectrum_gui_notify_persistent(notation[0] != '\0' ? notation : move);
     spectrum_gui_add_move(ply, move);
@@ -1338,6 +1265,7 @@ void net_session_begin(void) {
     render_select_marker();
     render_cursor_marker();
     spectrum_gui_reset_move_log();
+    sprinter_journal_reset(0u, 0u);
     spectrum_gui_game_timer_start();
     net_status_refresh();
     /* S9 chat pass: chat has no menu entry and no static HUD label (render_
@@ -1488,9 +1416,9 @@ static const char *net_link_down_why(void) {
    No protocol change: an unsent MOVE/DRAW/ACK is still retransmitted by
    net_retry_tick on exactly the same cadence, and still ends the session
    through net_give_up_pending once the retry budget really is spent. */
-static void net_send_failed(void) {
+void net_send_failed(void) {
     if (net_send_busy) {
-        pending_retry_timer = PENDING_RETRY_TICKS;
+        pending_retry_timer = SPRINTER_RETRY_TICKS;
         notify_error("Link busy - retrying");
         return;
     }
@@ -1737,9 +1665,7 @@ static void net_handle_event(unsigned char event, const char *payload,
             if (!netchesszx_session_send_ack_move(ply_text)) {
                 net_send_failed();
             }
-        } else if (requested_ply == 0u ||
-                   control_pending != CONTROL_PENDING_NONE ||
-                   pending_local_ply != 0u || takeback_pending_ply != 0u ||
+        } else if (requested_ply == 0u || game_over || net_op_busy() ||
                    takeback_snapshot_local ||
                    requested_ply != spectrum_gui_log_ply_get() ||
                    requested_ply != takeback_snapshot_ply) {
@@ -1781,7 +1707,7 @@ static void net_handle_event(unsigned char event, const char *payload,
             resign_pending = 0u;
             net_apply_reset_ack();
         } else if (control_pending == CONTROL_PENDING_RESET ||
-                   pending_local_ply != 0u) {
+                   pending_local_ply != 0u || SPRINTER_RESTORE_BUSY()) {
             (void)netchesszx_session_send_nack_reset_busy();
         } else if (control_pending != CONTROL_PENDING_NONE) {
             (void)netchesszx_session_send_nack_reset();
@@ -1823,9 +1749,13 @@ static void net_handle_event(unsigned char event, const char *payload,
         }
         resign_pending = 0u;
         if (!game_over) {
+            pending_local_clear();
+            control_pending_clear();
+            takeback_clear();
+            restore_net_clear();
             spectrum_gui_notify_persistent("Opponent resigned");
             spectrum_gui_game_timer_stop();
-            game_over = 1u;
+            game_over = NETCHESSZX_SAVE_FLAG_ACTIVE | NETCHESSZX_SAVE_FLAG_GAME_OVER;
         }
         /* docs/session-core-contract.md:257-264: only HOST drives the
            automatic rematch RESET on a crossed RESIGN (both sides
@@ -1867,8 +1797,7 @@ static void net_handle_event(unsigned char event, const char *payload,
                 return;
             }
             net_start_rematch("Draw agreed - new game");
-        } else if (control_pending != CONTROL_PENDING_NONE ||
-                   pending_local_ply != 0u) {
+        } else if (game_over || net_op_busy()) {
             (void)netchesszx_session_send_nack_move("DRAW");
         } else {
             control_pending = CONTROL_PENDING_DRAW_INCOMING;
@@ -1894,126 +1823,9 @@ static void net_handle_event(unsigned char event, const char *payload,
             control_pending_clear();
             notify_error("Draw offer withdrawn");
         }
-    } else if (event == NETCHESSZX_SESSION_EVENT_RESTORE_RQ) {
-        /* S8 step 6: the peer wants to push a loaded game to us. app.c's
-           own duplicate/busy guard chain, reduced (no game_over/
-           confirm_action -- this section's own header explains why). */
-        if ((restore_rx_mask & RESTORE_RX_APPLIED) != 0u) {
-            /* "A later RQ clears the applied duplicate latch and starts a
-               fresh [exchange]" (docs/session-core-contract.md). */
-            restore_net_clear();
-        }
-        if (restore_prompt_pending ||
-            (restore_rx_mask & RESTORE_RX_RECEIVE) != 0u) {
-            /* Decision still open, or already accepted: re-send RY
-               without a second prompt/decision (contract). */
-            if (!spectrum_link_send_text(NETCHESS_PROTO_RESTORE_RY)) {
-                net_send_failed();
-            }
-            return;
-        }
-        if (net_op_busy()) {
-            /* net_op_busy()'s own restore_rx_mask != 0u already covers the
-               RESTORE_TX_PENDING/_AWAIT_ACK bits this branch used to check
-               separately -- nothing else could set restore_rx_mask while
-               restore_prompt_pending/RESTORE_RX_RECEIVE are both clear
-               (the two branches above already returned). */
-            (void)spectrum_link_send_text(NETCHESS_PROTO_RESTORE_RN);
-            return;
-        }
-        restore_prompt_pending = 1u;
-        notify_info("Opponent wants to load a game: Y/N");
-    } else if (event == NETCHESSZX_SESSION_EVENT_RESTORE_RY) {
-        /* Our own pending RQ was accepted -- start sending chunks. A
-           stray RY with nothing of ours pending is ignored. */
-        if ((restore_rx_mask & RESTORE_TX_PENDING) != 0u) {
-            restore_rx_mask = RESTORE_TX_AWAIT_ACK;
-            arm_retry();
-            if (!restore_send_chunks()) {
-                net_send_failed();
-            }
-        }
-    } else if (event == NETCHESSZX_SESSION_EVENT_RESTORE_RN) {
-        /* Peer rejected our RQ, NACKed a chunk, or cancelled its own
-           pending RQ to us -- either way, nothing of this exchange
-           survives it. A stray RN with nothing pending is a no-op. */
-        if (restore_rx_mask != 0u || restore_prompt_pending) {
-            restore_net_clear();
-            notify_error("Load cancelled");
-        }
-    } else if (event == NETCHESSZX_SESSION_EVENT_RESTORE_RS) {
-        /* One of the two fixed 30-byte chunks (docs/wire-contract.md:
-           exactly two, "RS00"/"RS01", no arbitrary chunk count). Payload
-           shape mirrors src/common/session/session.c's own
-           session_build_restore_chunk byte-for-byte: "RS0" + digit + ' '
-           + 30 bytes, no NUL on the wire (poll.c null-terminates the
-           copy it hands up). */
-        unsigned char chunk;
-
-        if (memcmp(payload, "RS0", 3) != 0 ||
-            (payload[3] != '0' && payload[3] != '1') || payload[4] != ' ') {
-            return;
-        }
-        chunk = (unsigned char)(payload[3] - '0');
-
-        if ((restore_rx_mask & RESTORE_RX_APPLIED) != 0u) {
-            /* Already applied this exchange: an exact resend re-ACKs RA
-               without decoding again; a conflicting one NACKs
-               (docs/session-core-contract.md's accepted-restore
-               duplicate latch -- the same idea as ACK_MOVE's stale-ACK
-               and TAKEBACK's last_accepted_takeback_ply guards). */
-            if (memcmp(payload + 5, saveload_b64_pending +
-                           (chunk == 0u ? 0u : 30u), 30) == 0) {
-                if (!spectrum_link_send_text(NETCHESS_PROTO_RESTORE_RA)) {
-                    net_send_failed();
-                }
-            } else {
-                (void)spectrum_link_send_text(NETCHESS_PROTO_RESTORE_RN);
-            }
-            return;
-        }
-        if ((restore_rx_mask & RESTORE_RX_RECEIVE) == 0u) {
-            /* "RS00/RS01 are accepted only after the receiver has handed
-               off RY" (docs/session-core-contract.md) -- a chunk arriving
-               before our own RY (or after we declined) is simply
-               ignored. */
-            return;
-        }
-        memcpy(saveload_b64_pending + (chunk == 0u ? 0u : 30u), payload + 5,
-               30);
-        restore_chunk_have = (unsigned char)(restore_chunk_have |
-                                             (1u << chunk));
-        if (restore_chunk_have != 3u) {
-            return;                 /* still waiting for the other half */
-        }
-
-        {
-            netchesszx_save_meta_t meta;
-
-            if (!spectrum_restore_decode(saveload_b64_pending,
-                                         &saveload_snapshot, &meta)) {
-                (void)spectrum_link_send_text(NETCHESS_PROTO_RESTORE_RN);
-                restore_net_clear();
-                return;
-            }
-            pending_local_clear();
-            control_pending_clear();
-            takeback_clear();
-            net_apply_loaded_snapshot(&meta);
-            spectrum_gui_notify_success("Loaded from opponent");
-        }
-        restore_rx_mask = RESTORE_RX_APPLIED;
-        restore_chunk_have = 0u;
-        if (!spectrum_link_send_text(NETCHESS_PROTO_RESTORE_RA)) {
-            net_send_failed();
-        }
-    } else if (event == NETCHESSZX_SESSION_EVENT_RESTORE_RA) {
-        /* Peer confirms it applied the game we pushed. A stray RA with
-           nothing of ours pending is ignored. */
-        if ((restore_rx_mask & RESTORE_TX_AWAIT_ACK) != 0u) {
-            restore_rx_mask = 0u;
-            spectrum_gui_notify_success("Opponent loaded the game");
-        }
+    } else if (event >= NETCHESSZX_SESSION_EVENT_RESTORE_RQ &&
+               event <= NETCHESSZX_SESSION_EVENT_RESTORE_RA) {
+        sprinter_net_restore_event(event, payload);
     } else if (event == NETCHESSZX_SESSION_EVENT_BYE) {
         /* On MQTT a peer's BYE ends the GAME, not the connection -- see
            net_mqtt_peer_lost. A host also releases the seat its guest was
@@ -2069,6 +1881,11 @@ static void net_resign_request(void) {
         notify_info("Not connected");
         return;
     }
+    if (control_pending != CONTROL_PENDING_NONE || takeback_pending_ply != 0u ||
+        SPRINTER_RESTORE_BUSY()) {
+        notify_info(NOTICE_WAITING_FOR_ACK);
+        return;
+    }
     resign_confirm = 1u;
     spectrum_gui_notify_persistent("Resign? Y/N");
 }
@@ -2098,7 +1915,7 @@ static void net_resign_confirm_reply(unsigned char accept) {
        local_ply is still set, which this just zeroed). */
     pending_local_clear();
     control_pending_clear();
-    game_over = 1u;
+    game_over = NETCHESSZX_SAVE_FLAG_ACTIVE | NETCHESSZX_SAVE_FLAG_GAME_OVER;
     resign_pending = 1u;
     spectrum_gui_game_timer_stop();
     hints_clear();
@@ -2123,7 +1940,7 @@ static unsigned char net_op_busy_reject(void) {
 }
 
 static void net_draw_offer(void) {
-    if (net_op_busy_reject()) {
+    if (game_over || net_op_busy_reject()) {
         return;
     }
     if (!spectrum_link_send_text(NETCHESS_PROTO_DRAW)) {
@@ -2161,7 +1978,7 @@ static void net_draw_reply(unsigned char accept) {
    receiver's mirror-image guard in net_handle_event's TAKEBACK branch
    checks the same flag from its own point of view). */
 static void net_takeback_request(void) {
-    if (net_op_busy_reject()) {
+    if (game_over || net_op_busy_reject()) {
         return;
     }
     if (!takeback_snapshot_local || takeback_snapshot_ply == 0u) {
@@ -2191,11 +2008,11 @@ static void net_takeback_reply(unsigned char accept) {
     (void)spectrum_append_u16(ply_text, ply);
     if (accept) {
         apply_takeback_snapshot();
+        last_accepted_takeback_ply = ply;
         if (!netchesszx_session_send_ack_move(ply_text)) {
             net_send_failed();
             return;
         }
-        last_accepted_takeback_ply = ply;
     } else {
         (void)netchesszx_session_send_nack_move(ply_text);
         notify_info("Takeback declined");
@@ -2210,12 +2027,14 @@ static void net_restore_reply(unsigned char accept) {
     }
     restore_prompt_pending = 0u;
     if (accept) {
-        restore_rx_mask = RESTORE_RX_RECEIVE;
-        restore_chunk_have = 0u;
         if (!spectrum_link_send_text(NETCHESS_PROTO_RESTORE_RY)) {
+            restore_prompt_pending = net_send_busy;
             net_send_failed();
             return;
         }
+        restore_rx_mask = RESTORE_RX_RECEIVE;
+        restore_chunk_have = 0u;
+        arm_retry();
         notify_info("Waiting for saved game");
     } else {
         (void)spectrum_link_send_text(NETCHESS_PROTO_RESTORE_RN);
@@ -2377,20 +2196,7 @@ static void menu_reset_game(void) {
         notify_info("Reset requested");
         return;
     }
-    spectrum_board_reset();
-    selected_row = NO_SQUARE;
-    selected_col = NO_SQUARE;
-    hints_mask_reset();         /* render_board_full repaints every square
-                                    from scratch, below -- no per-square
-                                    render_square_marked calls to piggyback
-                                    the mask clear on, unlike selection_
-                                    clear's own hints_clear() */
-    render_board_full();
-    render_cursor_marker();
-    spectrum_gui_reset_move_log();
-    spectrum_gui_game_timer_start();
-    spectrum_gui_set_turn_label(SPECTRUM_GUI_TURN_WHITE);
-    spectrum_gui_notify_persistent("New game");
+    net_apply_reset();
 }
 
 

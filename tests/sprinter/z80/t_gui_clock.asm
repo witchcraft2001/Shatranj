@@ -1,44 +1,7 @@
 ; z80 unit test for gui.c's 1 Hz tick, run against the bytes that ship.
 ;
-; WHY THIS EXISTS. spectrum_gui_tick (src/spectrum/ui/gui.c) counts its OWN
-; invocations -- 50 calls == one second -- and that single counter,
-; clock_frames, drives THREE things: the GAME timer, the TURN timer, and the
-; wall clock's seconds. spectrum_gui_set_clock resets it, to re-phase the
-; sub-second boundary onto the time just set.
-;
-; That reset is right where the call comes from a rare, authoritative MQTT
-; SYNC_TIME message (ZX/Next). It is wrong on Sprinter, whose frame loop
-; pushes a LOCAL RTC into the same entry point once a second: the reset then
-; lands roughly as often as the boundary it is resetting, and since this
-; port's loop can advance two frames per pass, the two cadences lock in
-; phase and clock_frames never reaches 50 at all -- the GAME and TURN timers
-; stop dead while every other part of the UI keeps running. gui.c therefore
-; skips the reset under NETCHESSZX_SPRINTER, and this test is what holds
-; that branch in place.
-;
-; The timers on this port have already been wrong twice from couplings that
-; no gate could see (docs/sprinter-testnotes/S9.md: the half-speed tick, then
-; the deleted RTC push), and both were reported from MAME by a human rather
-; than by anything in the build. A source-shape gate now covers the frame
-; loop (tools/check_transport_contract.py); this covers the half that lives
-; in compiled code, the way this port settles arguments about compiled code
-; -- by running the shipped bytes (t_menu_flip.asm's banner has the lesson).
-;
-; WHAT IT DOES. Loads the real WIN1 resident at #4000 and the real WIN3 cold
-; page at #C000 (gui.c lives on the cold page), then drives the shipped
-; spectrum_gui_game_timer_start / spectrum_gui_tick / spectrum_gui_set_clock
-; through the generated cold-call thunks and reads the rendered GAME/TURN
-; text back out of its low-RAM save cell -- the same bytes the renderer
-; would paint. 50 ticks must advance TURN by one second, with or without a
-; wall-clock push landing in the middle of them.
-;
-; WHAT IT CANNOT COVER: that the text then reaches real pixels (MAME/hardware
-; only, the caveat t_draw_tile.asm and t_hint_blit.asm carry), and the RTC
-; itself -- rtc_sample RSTs into DSS, which no test outside MAME can call.
-;
-; The harness's own status cells (#E000-#E003) land inside the cold page
-; image, in session_sprinter.c's _net_handle_mqtt_event -- four bytes of code
-; this test never calls. Same trade t_menu_flip.asm and t_hint_blit.asm make.
+; Drive the real WIN1 thunks and WIN3 clock code with simulated IM2
+; frames. Inspect both the HUD text and the six-byte snapshot metadata.
 
         device  noslot64k
         org     0
@@ -175,8 +138,107 @@ start:
         ld      a,8
         call    t_expect_z
 
+        ; Split GAME and TURN phase at a move. GAME advances by a second
+        ; across the reset and TURN receives only the new turn's 25 frames.
+        ld      b,25
+        call    tick_b
+        call    _spectrum_gui_move_timer_reset
+        ld      b,25
+        call    tick_b
+        call    snapshot
+        ld      a,(timers+2)
+        cp      4
+        ld      a,9
+        call    t_expect_z
+        ld      a,(timers+5)
+        or      a
+        ld      a,10
+        call    t_expect_z
+
+        ; Restore whole seconds across both byte and word frame wrap.
+        ld      hl,#fff0
+        ld      (plat_frame_ticks),hl
+        ld      hl,saved_timers
+        push    hl
+        ld      hl,1
+        push    hl
+        call    _sprinter_timer_restore
+        pop     de
+        pop     de
+        ; No GUI tick is needed for capture to consume elapsed frames.
+        ld      hl,#0022
+        ld      (plat_frame_ticks),hl
+        call    snapshot
+        ld      hl,(timers+1)
+        ld      de,#0000
+        or      a
+        sbc     hl,de
+        ld      a,11
+        call    t_expect_z
+        ld      a,(timers)
+        cp      2
+        ld      a,12
+        call    t_expect_z
+        ld      a,(timers+5)
+        cp      8
+        ld      a,13
+        call    t_expect_z
+        call    snapshot
+        ld      a,(timers+5)
+        cp      8
+        ld      a,14
+        call    t_expect_z
+
+        ld      hl,saved_timers
+        push    hl
+        ld      hl,0
+        push    hl
+        call    _sprinter_timer_restore
+        pop     de
+        pop     de
+        ld      b,60
+        call    tick_b
+        call    snapshot
+        ld      a,(timers+2)
+        cp      59
+        ld      a,15
+        call    t_expect_z
+        ld      a,(timers+5)
+        cp      7
+        ld      a,16
+        call    t_expect_z
+
+        ; Wall clock rolls over at midnight while elapsed time stays stopped.
+        ld      hl,23
+        push    hl
+        ld      hl,59
+        push    hl
+        push    hl
+        call    res_spectrum_gui_set_clock
+        pop     de
+        pop     de
+        pop     de
+        ld      b,50
+        call    tick_b
+        ld      hl,(LOWRAM_CLOCK_SAVE_ADDR)
+        ld      de,#3030
+        or      a
+        sbc     hl,de
+        ld      a,17
+        call    t_expect_z
+
         call    t_end
         halt
+
+snapshot:
+        ld      hl,timers
+        push    hl
+        call    _sprinter_timer_snapshot
+        pop     de
+        ret
+
+timers: ds 6,0
+saved_timers: db 1,59,59,0,2,7
 
 ; B ticks through the shipped cold-call thunk. B survives because the thunk
 ; and gui.c are compiled code that may clobber anything.
@@ -185,6 +247,9 @@ tick_b:
         or      a
         ret     z
 .loop:  push    bc
+        ld      hl,(plat_frame_ticks)
+        inc     hl
+        ld      (plat_frame_ticks),hl
         call    res_spectrum_gui_tick
         pop     bc
         djnz    .loop

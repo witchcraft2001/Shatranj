@@ -135,6 +135,9 @@ import re, sys
 from pathlib import Path
 symbols = dict((m[1], int(m[2],16)) for m in re.finditer(r"^(\S+)\s*=\s*\$([0-9a-fA-F]+)", Path(sys.argv[1]).read_text(), re.M))
 names = ["decode", "phases", "_active", "_held", "_repeat", "_armed", "_last_frame", "_input_poll", "_pad_read", "_frame_counter", "_pad_isa_read"]
+names += ["_sprinter_journal_move", "_sprinter_journal_undo", "_sprinter_journal_reset",
+          "_sprinter_journal_count", "_sprinter_journal_partial", "_sprinter_journal_base_ply",
+          "_sprinter_last_committed_move", "_spectrum_gui_log_ply_get", "_side_to_move"]
 Path(sys.argv[2]).write_text("\n".join("setup"+n+" EQU $%04X" % symbols[n] for n in names)+"\n")
 PYSETUP
 

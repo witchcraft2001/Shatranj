@@ -67,12 +67,26 @@ static uint8_t clock_second;
 static uint8_t clock_valid;
 static uint8_t clock_frames;
 static uint8_t game_timer_active;
+#ifdef NETCHESSZX_SPRINTER
+extern volatile uint16_t frame_ticks;
+static uint16_t timer_frame;
+static uint8_t game_frames;
+static uint8_t turn_frames;
+static uint8_t elapsed_timers[6];
+#define game_timer_hour elapsed_timers[0]
+#define game_timer_minute elapsed_timers[1]
+#define game_timer_second elapsed_timers[2]
+#define move_timer_hour elapsed_timers[3]
+#define move_timer_minute elapsed_timers[4]
+#define move_timer_second elapsed_timers[5]
+#else
 static uint8_t game_timer_hour;
 static uint8_t game_timer_minute;
 static uint8_t game_timer_second;
 static uint8_t move_timer_hour;
 static uint8_t move_timer_minute;
 static uint8_t move_timer_second;
+#endif
 static uint8_t clock_force_redraw;
 static uint8_t timer_force_redraw;
 static uint8_t menu_visible;
@@ -190,7 +204,11 @@ static void reset_move_timer(void)
     move_timer_hour = 0u;
     move_timer_minute = 0u;
     move_timer_second = 0u;
+#ifdef NETCHESSZX_SPRINTER
+    turn_frames = 0u;
+#else
     clock_frames = 0u;
+#endif
 }
 
 #ifndef NETCHESSZX_SDCC_IY
@@ -370,21 +388,8 @@ void spectrum_gui_set_clock(uint8_t hour, uint8_t minute, uint8_t second)
     clock_second = second;
     clock_valid = 1u;
 #if !defined(NETCHESSZX_SPRINTER)
-    /* Re-phase the sub-second counter to the time just set. Correct where
-       this call comes from -- ZX/Next set the clock from an MQTT SYNC_TIME
-       message, which is rare and authoritative, so the arriving second
-       boundary is the one to align to.
-
-       Sprinter must NOT do that: it has a local RTC and pushes it from the
-       frame loop once a second (src/sprinter/main.c), and clock_frames is
-       shared with spectrum_gui_tick's GAME/TURN timers. Resetting it on
-       every push means those timers only ever see the frames between the
-       push and the next one -- and since both cadences are 50 frames, a
-       port whose loop advances two frames per pass locks them exactly in
-       phase and clock_frames never reaches 50 at all: the GAME/TURN
-       timers would stop dead. The pushed value is absolute, so skipping
-       the reset loses nothing -- the display is corrected a second later
-       either way. */
+    /* Keep the ZX/Next software clock aligned to an incoming time sync.
+       Sprinter samples its RTC independently of elapsed frame timers. */
     clock_frames = 0u;
 #endif
     render_clock_only();
@@ -406,9 +411,76 @@ void spectrum_gui_set_status_error(const char *text) NETCHESSZX_FASTCALL
 }
 #endif /* !NETCHESSZX_SPRINTER */
 
+#ifdef NETCHESSZX_SPRINTER
+/* Z80 reads the IM2 counter in a single LD HL,(nn). Frame deltas survive
+ * wraparound and the same frame can be sampled by a key event and a tick. */
+static uint8_t advance_elapsed(uint8_t *timer, uint8_t *phase,
+                               uint16_t seconds, uint8_t remain)
+{
+    *phase += remain;
+    if (*phase >= 50u) {
+        *phase -= 50u;
+        ++seconds;
+    }
+    if (seconds == 0u) {
+        return 0u;
+    }
+    while (seconds-- != 0u) {
+        timer_tick_one_second(timer, timer + 1, timer + 2);
+    }
+    return 1u;
+}
+
+static uint8_t sample_elapsed(void)
+{
+    uint16_t now = frame_ticks;
+    uint16_t frames = now - timer_frame;
+    uint16_t seconds = 0u;
+    uint8_t dirty;
+
+    timer_frame = now;
+    if (!game_timer_active || frames == 0u) {
+        return 0u;
+    }
+    /* Fast path for a regular frame. Long draws are bounded to one
+     * 16-bit interval and paint only once. */
+    if (frames >= 50u) {
+        seconds = frames / 50u;
+        frames -= seconds * 50u;
+    }
+    dirty = advance_elapsed(elapsed_timers, &game_frames, seconds, (uint8_t)frames);
+    return dirty | advance_elapsed(elapsed_timers + 3, &turn_frames,
+                                   seconds, (uint8_t)frames);
+}
+
+uint8_t sprinter_timer_snapshot(uint8_t timers[6])
+{
+    if (sample_elapsed()) {
+        render_game_timer_only();
+    }
+    memcpy(timers, elapsed_timers, sizeof(elapsed_timers));
+    return game_timer_active;
+}
+
+void sprinter_timer_restore(const uint8_t timers[6], uint8_t running)
+{
+    memcpy(elapsed_timers, timers, sizeof(elapsed_timers));
+    timer_frame = frame_ticks;
+    game_frames = 0u;
+    turn_frames = 0u;
+    game_timer_active = running;
+    timer_force_redraw = 1u;
+    render_game_timer_only();
+}
+#endif
+
 void spectrum_gui_game_timer_start(void)
 {
     game_timer_active = 1u;
+#ifdef NETCHESSZX_SPRINTER
+    timer_frame = frame_ticks;
+    game_frames = 0u;
+#endif
     game_timer_hour = 0u;
     game_timer_minute = 0u;
     game_timer_second = 0u;
@@ -420,8 +492,13 @@ void spectrum_gui_game_timer_start(void)
 
 void spectrum_gui_game_timer_stop(void)
 {
+#ifdef NETCHESSZX_SPRINTER
+    (void)sample_elapsed();
+#endif
     game_timer_active = 0u;
+#ifndef NETCHESSZX_SPRINTER
     clock_frames = 0u;
+#endif
     timer_force_redraw = 1u;
     render_game_timer_only();
     spectrum_render_turn_label(SPECTRUM_GUI_TURN_CLEAR);
@@ -430,6 +507,10 @@ void spectrum_gui_game_timer_stop(void)
 
 void spectrum_gui_move_timer_reset(void)
 {
+#ifdef NETCHESSZX_SPRINTER
+    (void)sample_elapsed();
+    game_timer_active = 1u;
+#endif
     reset_move_timer();
     render_game_timer_only();
 }
@@ -498,7 +579,14 @@ void spectrum_gui_tick(void)
         }
     }
 
+#ifdef NETCHESSZX_SPRINTER
+    if (sample_elapsed()) {
+        render_game_timer_only();
+    }
+    if (!clock_valid) {
+#else
     if (!game_timer_active && !clock_valid) {
+#endif
         return;
     }
     ++clock_frames;
@@ -506,6 +594,7 @@ void spectrum_gui_tick(void)
         return;
     }
     clock_frames = 0u;
+#ifndef NETCHESSZX_SPRINTER
     if (game_timer_active) {
         timer_tick_one_second(&game_timer_hour, &game_timer_minute,
                               &game_timer_second);
@@ -513,6 +602,7 @@ void spectrum_gui_tick(void)
                               &move_timer_second);
         render_game_timer_only();
     }
+#endif
 
     if (clock_valid) {
         ++clock_second;

@@ -105,6 +105,7 @@
 
 #include <string.h>
 #include "sprinter/setup_sprinter.h"
+#include "sprinter/game_snapshot.h"
 
 /* gui.c (S5-finish, plan D8) is linked in unmodified -- both render.h
    above's spectrum_render_* declarations and gui.h's own spectrum_gui_*
@@ -230,34 +231,9 @@ extern unsigned char rtc_second;
    must see real frames; see gui_tick_last_frame.) */
 static unsigned char rtc_pass_counter;
 
-/* Real-frame accounting for spectrum_gui_tick() (S9 MQTT-lag round 3,
-   2026-08-19). gui.c's tick is documented and written as "called once per
-   50 Hz frame": it counts its OWN invocations (clock_frames, 50 = one
-   second) to drive the GAME/TURN timers and the notice countdown. ZX/Next
-   honour that structurally -- every frame they wait is paired with a tick,
-   including the ones burned inside the transport (net.c's mqtt_fill_stream
-   and direct_ovl.c both wait through spectrum_net_runtime_wait_frame*(),
-   which is frame_wait + gui_tick together).
-
-   This port could not honour it that way. Its frame loop calls the tick
-   once per ITERATION, while an iteration burns a variable number of real
-   frames: the read path waits one (unet_link.c), the busy/resend send
-   ladder waits more, and a blocking uNet SEND can sit inside the DLL for
-   seconds with no frame_wait at all -- something ZX's UART never does. So
-   the tick count drifted from the frame count and the timers ran slow: the
-   S9 pacing change made an MQTT iteration two frames instead of one, and
-   the GAME/TURN clocks promptly ran at half speed (host 02:29 / move 00:40
-   against Sprinter 00h01m / 00m18s -- human tester, MAME, 2026-08-19).
-
-   frame_counter (im2_s1.asm) is the ISR's own free-running per-frame
-   counter, so the delta since the last pass is exactly the number of frames
-   that really elapsed, wherever they were spent -- inside a frame_wait,
-   inside a blocking DLL call, anywhere. Ticking that many times keeps
-   gui.c's contract exactly as written, rather than giving this target its
-   own timer semantics (architecture decision #0006). Wraps at 256 frames
-   (5.12 s); a single pass that slow means the DLL was blocked for longer
-   than any send this port issues can take, and the counter is the only
-   frame source there is. */
+/* Catch up the HUD wall clock and notices after a loop pass that spans
+   several video frames. GAME and TURN sample the full IM2 counter in
+   gui.c so input and network commits can account for time at the boundary. */
 extern unsigned char frame_counter;
 static unsigned char gui_tick_last_frame;
 
@@ -372,65 +348,19 @@ extern unsigned char net_send_busy;
 static unsigned char chat_input_mode;
 
 
-/* S8 relief pass, second cut: the cold page's own overrun (18190/16384
- * bytes with the whole session driver moved there in one piece) forced a
- * partial reversal -- everything below is the subset of that driver which
- * turned out, once mechanically checked against what it actually
- * references, to touch none of the net_active-guarded session state
- * (control_pending, takeback_*, restore_chunk_have/_prompt_pending,
- * net_ping/_hello_wait/_peer_known): save/load, the file browser, and the
- * three simple menu actions (theme/flip/not-available). It stays WIN1-
- * resident the same way it always was; only the eight state variables it
- * DOES share with the still-cold session driver (pending_local_ply/_move,
- * pending_retry_timer, control_retry_count, restore_rx_mask,
- * saveload_snapshot, saveload_b64_pending, plus net_active itself) moved
- * along with it, bridged back to session_sprinter.c the same way net_active
- * already was. menu_theme_index has no cold-side reader at all (only
- * menu_cycle_theme ever touched it, and that moved here too) -- plain WIN1
- * storage, no bridge entry needed. See session_sprinter.c's own header for
- * the full byte-budget history; the numbers there predate this second cut.
- */
-#define PENDING_RETRY_TICKS 120u
-#define RESTORE_TX_PENDING 0x01u    /* sent RQ, waiting for RY/RN */
-#define RESTORE_TX_AWAIT_ACK 0x02u  /* sent both chunks, waiting for RA/RN */
-#define RESTORE_RX_RECEIVE 0x04u    /* sent RY, waiting for the two chunks */
-#define RESTORE_RX_APPLIED 0x08u    /* applied; a matching resend re-ACKs
-                                        RA, a conflicting one NACKs, neither
-                                        re-decodes (docs/session-core-
-                                        contract.md's accepted-restore
-                                        duplicate latch) */
+/* Shared with the banked session and FILE/RESTORE routines. */
 static uint16_t pending_local_ply;
 static char pending_local_move[6];
-static unsigned char pending_retry_timer;
-static unsigned char control_retry_count;
-static unsigned char restore_rx_mask;
-static spectrum_board_snapshot_t saveload_snapshot;
-static char saveload_b64_pending[NETCHESSZX_SAVE_WIRE_B64_SIZE];
+unsigned char pending_retry_timer;
+unsigned char control_retry_count;
+unsigned char restore_rx_mask;
+unsigned char restore_chunk_have, restore_prompt_pending;
+unsigned char game_over;
+char saveload_b64_pending[NETCHESSZX_SAVE_WIRE_B64_SIZE];
 
-/* Bridged from session_sprinter.c (WIN3 cold page): board_select_or_move,
- * menu_reset_game, net_draw_offer, net_takeback_request and this file's
- * own local_load_game (below) all share the same one-operation-pending
- * guard. Declared here as a plain prototype -- the real definition stays
- * on the cold page, tools/gen_sprinter_cold_thunks.py publishes it under
- * this exact name. */
-extern unsigned char net_op_busy(void);
-/* Bridged the same way: every exit from a session (peer FIN, RXF_LOST, a
- * give-up past the retry budget) lands here, and local_load_game (below)
- * needs the same one-line "link's dead, make WIN1's own state honest
- * again" cleanup a failed RESTORE_RQ send hits. */
 extern void net_drop(const char *why);
-/* Bridged the same way (S9 chat pass): a stricter subset of net_op_busy --
- * only a pending local MOVE or an in-progress RESTORE exchange blocks
- * CHAT (docs/session-core-contract.md:315-318), not a pending RESET/DRAW/
- * RESIGN/TAKEBACK the way net_op_busy's own callers require. Checked both
- * before opening the chat line (below) and again at submit time inside
- * the overlay itself (chat_sprinter.c's own header explains why). */
-extern unsigned char net_chat_blocked(void);
-/* Bridged the same way: net_apply_loaded_snapshot (below) clears the
- * board-cursor highlight before repainting, exactly like every other
- * "the board just changed under us" site in session_sprinter.c. */
 extern void selection_clear(void);
-
+extern unsigned char net_chat_blocked(void);
 /* S8 relief pass, third cut: the second cut alone (save/load, file
  * browser, three simple menu actions) still left the cold page 441 bytes
  * over its fixed 16 KiB ceiling once actually built -- these three more
@@ -473,6 +403,7 @@ static void apply_takeback_snapshot(void) {
        next move went out one ply short and the session deadlocked. That
        file's own comment has the full post-mortem. */
     spectrum_gui_remove_last_move(takeback_snapshot_ply);
+    sprinter_journal_undo();
     takeback_snapshot_ply = 0u;
     takeback_snapshot_local = 0u;
     selection_clear();
@@ -526,6 +457,7 @@ static unsigned char net_send_nack_sync(const char *ply) {
    apply site in this file. */
 static void net_apply_pending_local_move(void) {
     uint16_t applied_ply;
+    uint8_t timers[6];
 
     if (pending_local_ply == 0u) {
         return;
@@ -534,6 +466,7 @@ static void net_apply_pending_local_move(void) {
        applies the move, matching app.c's own ordering (spectrum_gui_
        prepare_move ahead of spectrum_board_apply_trusted_move_with_undo,
        app.c:1639-1640). */
+    sprinter_timer_snapshot(timers);
     spectrum_gui_prepare_move(pending_local_move);
     /* S8 step 5: capture the one-ply undo record here too -- a takeback
        request can only ever be offered for the move just applied, local
@@ -549,8 +482,9 @@ static void net_apply_pending_local_move(void) {
     /* spectrum_gui_apply_move repaints from/to (plus castling rook / en-
        passant capture squares) and flashes TO -- replaces net_repaint_
        move's own bare two-square repaint. */
-    spectrum_gui_apply_move(pending_local_move);
     spectrum_gui_move_timer_reset();
+    sprinter_journal_move(&takeback_undo, timers);
+    spectrum_gui_apply_move(pending_local_move);
     net_set_turn_label_from_side();
     spectrum_gui_notify_persistent(pending_local_move);
     spectrum_gui_add_move("", pending_local_move);
@@ -561,6 +495,17 @@ static void net_apply_pending_local_move(void) {
 /* "TAKEBACK <ply>" -- byte-for-byte app.c's own send_takeback_wire shape,
    reused for both the initial send (net_takeback_request, further down)
    and every retransmit (retry_pending_outgoing below). */
+/* app.c's own parse_u16: a thin wrapper so call sites read as a value
+   rather than an out-parameter -- 0 for "not a valid decimal token",
+   which this protocol never uses as a real ply (ply numbers start at 1). */
+uint16_t net_parse_u16(const char *text) {
+    uint16_t value = 0u;
+
+    return netchess_mqtt_session_parse_u16_token(text, &value) == 0
+               ? 0u : value;
+}
+
+
 static unsigned char net_send_takeback_wire(uint16_t ply) {
     char payload[24];
     char *p = spectrum_append_text(payload, NETCHESS_PROTO_TAKEBACK_PREFIX);
@@ -569,152 +514,7 @@ static unsigned char net_send_takeback_wire(uint16_t ply) {
     return spectrum_link_send_text(payload);
 }
 
-static unsigned char saveload_flags(void) {
-    unsigned char flags = NETCHESSZX_SAVE_FLAG_ACTIVE;
-
-    if (spectrum_board_check_state() == SPECTRUM_BOARD_CHECK) {
-        flags |= NETCHESSZX_SAVE_FLAG_CHECK;
-    }
-    return flags;
-}
-
-/* S6 round 5 (docs/sprinter-testnotes/S6.md "MAME round 5"): the tester's
- * next report was the generic "Save failed" text, which does not say
- * whether saveload_ovl.c's own path build rejected the name, esx_fcreate
- * couldn't open the file, or esx_fwrite/esx_fclose failed against the
- * actual media -- round 4's static audit explicitly could not tell those
- * apart without a live run. saveload_ovl.c already leaves the specific
- * SPECTRUM_OVL_CTX_SAVELOAD_RESULT code (overlay_context.h) in the shared
- * context; surfacing it costs nothing extra (spectrum_overlay_context is
- * already read directly elsewhere in this file) and turns the next
- * screenshot into an answer instead of another guess.
- */
-extern void saveload_notify_failed(const char *, unsigned char);
-
-static void local_save_game(const char *name) {
-    netchesszx_save_meta_t meta;
-
-    spectrum_board_snapshot_save(&saveload_snapshot);
-    meta.ply = spectrum_gui_log_ply_get();
-    meta.flags = saveload_flags();
-    meta.host_color = NETCHESSZX_SAVE_HOST_WHITE;
-    meta.view_flags = spectrum_gui_is_board_flipped()
-        ? NETCHESSZX_SAVE_VIEW_FLIPPED
-        : 0u;
-    memset(meta.timers, 0, sizeof(meta.timers));
-    if (!spectrum_restore_build_b64(&saveload_snapshot, &meta,
-                                    saveload_b64_pending)) {
-        spectrum_gui_notify("Save failed:ENCODE", 1u);
-        return;
-    }
-    if (spectrum_saveload_write(name, saveload_b64_pending)) {
-        spectrum_gui_notify_success("Saved");
-        return;
-    }
-    saveload_notify_failed("Save failed",
-        spectrum_overlay_context[SPECTRUM_OVL_CTX_SAVELOAD_RESULT]);
-}
-
-/* Full post-load repaint: same board-area sequence menu_flip_board/
-   menu_reset_game already use (render_board_full/render_coord_labels plus
-   the selection/cursor markers, plus render_hint_markers_all for a live
-   selection's hint dots -- fileui_close's own call site has no prior
-   selection_clear() to have already cleared them) -- this port's own
-   proven, MAME-tested redraw, not gui.c's spec-based path (see menu_flip_
-   board's own comment for why that one has no live caller here). Also
-   erases whatever the FILEUI panel painted over the board area (S6 plan
-   step 4) -- a full repaint of that same screen region is a correct
-   "close" for either reason, load or plain cancel. S9 budget valve: the
-   body is five plain cold-page thunk calls and nothing else, so it moved
-   to render_shim.asm (asm/sprinter/zcc) as hand-written asm -- a C
-   function paid a full call prologue per call site (three of them) for
-   work that is otherwise just five 3-byte `call`s in a row. */
 extern void saveload_full_redraw(void);
-
-/* Shared by local_load_game's local-apply path and net_handle_event's
-   RESTORE_RS completion (S8 step 6) -- both end up applying a decoded
-   snapshot the exact same way; only the notice text and the pending-state
-   clears around the call site differ. saveload_snapshot is already
-   populated by the caller's own spectrum_restore_decode. */
-static void net_apply_loaded_snapshot(const netchesszx_save_meta_t *meta) {
-    spectrum_board_snapshot_restore(&saveload_snapshot);
-    spectrum_gui_set_board_view((unsigned char)
-        (meta->view_flags & NETCHESSZX_SAVE_VIEW_FLIPPED));
-    selection_clear();
-    saveload_full_redraw();
-    spectrum_gui_reset_move_log();
-    /* app.c's own net_apply_loaded_snapshot equivalent clears BOTH logs
-       here (spectrum_gui_reset_logs, app.c:1121) -- a loaded/restored
-       position has no relationship to whatever chat happened before it.
-       Unlike RESET (session_sprinter.c's menu_reset_game/net_apply_reset,
-       app.c's own game_start_state), which keeps chat across a rematch
-       with the same still-connected peer. */
-    spectrum_gui_reset_chat();
-    spectrum_gui_log_ply_set(meta->ply);
-    spectrum_gui_game_timer_start();
-    spectrum_gui_move_timer_reset();
-    net_set_turn_label_from_side();
-}
-
-static void local_load_game(const char *name) {
-    netchesszx_save_meta_t meta;
-
-    /* S6 round 5: distinguish the two DoD failure modes instead of one
-       generic message (same reasoning as local_save_game's own
-       saveload_notify_failed) -- a missing/unreadable file (esx_fopen/
-       esx_fread failure, specific code from SPECTRUM_OVL_CTX_SAVELOAD_
-       RESULT) versus a corrupt one (CRC/version/board-shape rejected by
-       restore_unpack_wire, which never sets that context code at all). */
-    if (!spectrum_saveload_read(name, saveload_b64_pending)) {
-        saveload_notify_failed("Load failed",
-            spectrum_overlay_context[SPECTRUM_OVL_CTX_SAVELOAD_RESULT]);
-        return;
-    }
-    if (!spectrum_restore_decode(saveload_b64_pending, &saveload_snapshot,
-                                 &meta)) {
-        spectrum_gui_notify("Load failed:DATA", 1u);
-        return;
-    }
-    /* S8 step 6 (app.c's own fileui-while-connected shape): with a peer
-       connected, loading a file pushes the position to them instead of
-       applying it locally -- app.c's send_local_move guard, reused here
-       for the same one-operation invariant. spectrum_restore_decode's b64
-       parameter is const (restore.c), so saveload_b64_pending is still
-       exactly the 60-char wire text read from disk -- no need to rebuild
-       it from the just-decoded snapshot the way app.c does (that
-       rebuild's own comment there is about ITS overlay-local scratch
-       aliasing, which does not apply to this port's shape). */
-    if (net_active) {
-        if (net_op_busy()) {
-            spectrum_gui_notify(NOTICE_WAITING_FOR_ACK, 0u);
-            return;
-        }
-        if (!spectrum_link_send_text(NETCHESS_PROTO_RESTORE_RQ)) {
-            /* net_send_busy: uNet refused for its whole retry budget with
-               NERR_BUSY, which means nothing went out and the link is fine
-               (unet_link.c). session_sprinter.c's net_send_failed does the
-               same discrimination for every send site on its side; this one
-               and the chat send below are the two that live in WIN1, where
-               net_send_busy is a plain neighbour symbol rather than a cold-
-               page bridge. Nothing is pending yet at this point, so there is
-               nothing to retransmit -- the honest answer is to say so and
-               leave the player to press it again. */
-            if (net_send_busy) {
-                spectrum_gui_notify("Link busy - try again", 1u);
-            } else {
-                net_drop("Link down");
-            }
-            return;
-        }
-        restore_rx_mask = RESTORE_TX_PENDING;
-        control_retry_count = 0u;
-        pending_retry_timer = PENDING_RETRY_TICKS;
-        spectrum_gui_notify("Sending to opponent...", 0u);
-        return;
-    }
-    net_apply_loaded_snapshot(&meta);
-    spectrum_gui_notify_success("Loaded");
-}
 
 /* --- file browser (S6 plan step 4) -----------------------------------------
  *
@@ -1387,15 +1187,8 @@ void main(void) {
            2026-08-20). tools/check_transport_contract.py now fails the
            build if the push goes missing again.
 
-           GAME/TURN timers (1 Hz) and the notice-line countdown live
-           inside gui.c's own tick, which counts its own calls and must
-           therefore see one call per REAL frame -- see gui_tick_last_
-           frame's own banner for why a pass is not a frame on this port
-           and what that cost. The two cadences share gui.c's clock_frames
-           counter, which is why spectrum_gui_set_clock does not reset it
-           under NETCHESSZX_SPRINTER (its own comment there has the full
-           reasoning: at two frames per pass the reset would have starved
-           the GAME/TURN timers outright). */
+           Re-read RTC based on loop passes. The wall clock and notices
+           then consume real frames from the 8-bit cursor below. */
         {
             unsigned char frames_now = frame_counter;
             unsigned char frames_elapsed =
