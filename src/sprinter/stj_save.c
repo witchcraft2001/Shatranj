@@ -184,6 +184,7 @@ static uint8_t previous_stem(char *stem)
         esx_readdir();
         if (!esx_result) break;
         spectrum_net_background_drain();
+        if (entry[0] & 0x10u) continue;
         if (name[0] != stem[0] || name[1] != stem[1]) continue;
         for (i = 2u; i < 8u; ++i) {
             char c = name[i];

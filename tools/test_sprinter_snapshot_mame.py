@@ -131,6 +131,7 @@ header = bytearray(b"STJ1" + struct.pack("<BBHHHHH", 1, 1, 76, len(records),
                                        binascii.crc_hqx(body, 0xffff), 0, 0) + start_wire)
 struct.pack_into("<H", header, 14, binascii.crc_hqx(header, 0xffff))
 for name, data in (("026C1800.STJ", header + body),
+                   ("02ZZZZZZ.STJ", b"unrelated file with a valid FAT timestamp"),
                    ("036C1800.STJ", position_fixture(0, timers=(0,)*6).encode()),
                    ("046C1800.SJB", header + body)):
     fixture = output / name
@@ -432,6 +433,25 @@ for transport=0,1 do
  mem:write_u8(VIEW,0)
  local c0="RS00 "..fixture:sub(1,30)
  local c1="RS01 "..fixture:sub(31)
+ -- Losing the RN handoff must not leave an expired or conflicting
+ -- transfer open to late chunks. Retry RN once the transport is ready.
+ for _,abort in ipairs({"timeout","conflict"}) do
+  local before=mem:read_u16(PLY)
+  mem:write_u8(RESTORE_STATE,4)
+  mem:write_u8(RETRY_TIMER,0)
+  mem:write_u8(RETRY_COUNT,5)
+  event(RS,c0)
+  local lo,hi=word(SEND_BUSY)
+  put(send_stub,{0x3e,1,0x32,lo,hi,0x21,0,0,0xc9})
+  if abort=="timeout" then decision_tick(0)
+  else event(RS,c0:sub(1,5).."A"..c0:sub(7)) end
+  put(send_stub,send_ok)
+  mem:write_u8(SEND_BUSY,0)
+  assert(mem:read_u8(PROMPT)==2 and mem:read_u8(RESTORE_STATE)==0,abort.." lost queued RN")
+  assert(event(RS,c1)=="--" and mem:read_u16(PLY)==before,abort.." applied late chunk")
+  assert(decision_tick(0)=="RN" and mem:read_u8(PROMPT)==0,abort.." failed to retry RN")
+ end
+ mem:write_u8(RESTORE_STATE,4)
  assert(event(RS,c0)=="--","first chunk applied restore")
  assert(read_text(RESTORE_WIRE,30)==fixture:sub(1,30),
         "first chunk did not stage: "..read_text(RESTORE_WIRE,30):gsub("%z","~"))

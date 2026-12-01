@@ -283,7 +283,9 @@ static uint8_t query_step(uint8_t stage, sprinter_recovery_info_t *info)
         query = QUERY_SCAN;
         break;
     case QUERY_SCAN:
-        result = scan_step(query_slot, &slots[query_slot], 0u, 0u);
+        /* Rank the manifests first. QUERY_READ validates and stages the
+         * chosen journal in one pass, falling back on a damaged generation. */
+        result = scan_step(query_slot, &slots[query_slot], 0u, 1u);
         if (result == MORE) break;
         if (result == SPRINTER_RECOVERY_IO) return query_done(result);
         if (result == SPRINTER_RECOVERY_INVALID) query_bad = 1u;
@@ -321,6 +323,10 @@ static uint8_t query_step(uint8_t stage, sprinter_recovery_info_t *info)
                     (uint8_t)!(candidate.bytes[FLAGS] & SPRINTER_RECOVERY_PARTIAL), mode);
         if (result == 2u) break;
         if (!result) goto reject;
+        /* Protect the generation that actually replayed, even if a newer
+         * manifest was readable but its journal failed validation. */
+        selected = query_slot;
+        initialized = 1u;
         info->sequence = get_word(candidate.bytes + SEQUENCE);
         info->instance = get_word(candidate.bytes + INSTANCE);
         info->count = get_word(candidate.bytes + COUNT);
@@ -346,7 +352,9 @@ static uint8_t fail_step(void)
             sprinter_recovery_retry();
         }
     }
-    initialized = valid = 0u;
+    /* A failed write only makes its destination uncertain. Keep the
+     * verified source across retries, including an earlier replay fallback. */
+    if (initialized && selected != target) valid &= (uint8_t)~(1u << target);
     scan_phase = READ_HEADER_OPEN;
     phase = opened ? CLEANUP : IDLE;
     sprinter_recovery_working = opened;

@@ -65,7 +65,7 @@ import gen_sprinter_palette as gsp  # noqa: E402
 from build_sprinter_piece_tiles import TILE_W, TILE_H, GEOMETRY
 from sprinter_svg_browser import SvgBrowser
 
-SVG_ROOT = ROOT / "assets/lichess/piece"
+SVG_ROOT = ROOT / "assets/pc-client/piece_sets"
 SELECTED_SETS_JSON = ROOT / "assets/lichess/selected_next_sets.json"
 DEFAULT_PALETTE = ROOT / "assets/sprinter/palette.json"
 DEFAULT_PIECES_OUT = ROOT / "build/sprinter/pieces40-candidates"

@@ -1053,7 +1053,10 @@ static uint8_t close_restore(void) {
     if (!spectrum_link_send_text(NETCHESS_PROTO_RESTORE_RN)) {
         if (!net_send_busy) net_send_failed();
         else if (restore_rx_mask & RESTORE_TX_PENDING) restore_rx_mask |= RESTORE_TX_WITHDRAW;
-        else if (restore_prompt_pending) restore_prompt_pending = RESTORE_PROMPT_DECLINING;
+        else {
+            restore_rx_mask = 0u;
+            restore_prompt_pending = RESTORE_PROMPT_DECLINING;
+        }
         return 0u;
     }
     restore_net_clear();

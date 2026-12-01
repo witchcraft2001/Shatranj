@@ -184,6 +184,11 @@ static uint8_t fileui_entry_stj(const unsigned char *ent, char *out)
         return 0u;
     }
 #ifdef NETCHESSZX_SPRINTER
+    /* The FILE store accepts only base-32 stems. A valid FAT timestamp
+       on an unrelated 8.3 file must not let it shadow a playable slot. */
+    for (n = 2u; n < FILEUI_NAME_MAX; ++n) {
+        if (fileui_b32_value(out[n]) == 0xffu) return 0u;
+    }
     if (((fileui_stamp[2] & 31u) != 0u) && (fileui_stamp[3] != 0u)) return 1u;
     if (fileui_decode_name_stamp(out)) return 1u;
     /* An unset RTC still produces an addressable save. */

@@ -175,6 +175,10 @@ void local_load_game(const char *name)
         file_notice("Finish the pending action", 1u);
         return;
     }
+    if (net_active && !netchesszx_session_is_host()) {
+        file_notice("Only the host can load", 1u);
+        return;
+    }
     sprinter_stj_pending = 0u;
     result = sprinter_stj_io(SPRINTER_STJ_LOAD, name, wire);
     if (result) {
@@ -190,10 +194,6 @@ void local_load_game(const char *name)
         apply_snapshot(&snapshot, &meta, 0u);
         sprinter_recovery_changed();
         file_notice("Loaded", 0u);
-        return;
-    }
-    if (!netchesszx_session_is_host()) {
-        file_notice("Only the host can load", 1u);
         return;
     }
     if (meta.host_color != netchesszx_host_color) {
@@ -239,6 +239,15 @@ void local_erase_game(const char *name)
         return;
     }
     file_result(sprinter_stj_io(SPRINTER_STJ_ERASE, name, 0), "Erased");
+}
+
+static void reject_received_snapshot(void)
+{
+    restore_net_clear();
+    if (!spectrum_link_send_text(NETCHESS_PROTO_RESTORE_RN)) {
+        if (net_send_busy) restore_prompt_pending = RESTORE_PROMPT_DECLINING;
+        net_send_failed();
+    }
 }
 
 void sprinter_net_restore_event(uint8_t event, const char *payload)
@@ -328,8 +337,7 @@ void sprinter_net_restore_event(uint8_t event, const char *payload)
         }
         if ((restore_chunk_have & (1u << chunk)) != 0u &&
             memcmp(saveload_b64_pending + (chunk == 0u ? 0u : 30u), payload + 5, 30)) {
-            (void)spectrum_link_send_text(NETCHESS_PROTO_RESTORE_RN);
-            restore_net_clear();
+            reject_received_snapshot();
             return;
         }
         memcpy(saveload_b64_pending + (chunk == 0u ? 0u : 30u), payload + 5, 30);
@@ -340,8 +348,7 @@ void sprinter_net_restore_event(uint8_t event, const char *payload)
         }
 
         if (!apply_network_snapshot(1u)) {
-            (void)spectrum_link_send_text(NETCHESS_PROTO_RESTORE_RN);
-            restore_net_clear();
+            reject_received_snapshot();
             return;
         }
         takeback_clear();

@@ -28,6 +28,7 @@ uint8_t sprinter_recovery_events, sprinter_recovery_working;
 uint8_t sprinter_recovery_ack_wait, sprinter_recovery_seat;
 uint16_t sprinter_recovery_epoch;
 static uint16_t recovery_ply, journal_written;
+static size_t journal_read;
 extern void sprinter_recovery_test_reboot(void);
 
 static file_t *find(const char *name)
@@ -84,6 +85,7 @@ uint8_t sprinter_stj_dss(stj_dss_request_t *req)
     case 0x13:
         if (amount > file->size - offset) amount = file->size - offset;
         memcpy((void *)req->address, file->data + offset, amount);
+        if (strstr(file->name, ".JRN")) journal_read += amount;
         req->result = (uint16_t)amount;
         offset += amount;
         return 0u;
@@ -173,7 +175,9 @@ uint8_t sprinter_stj_replay(uint16_t count, const spectrum_board_snapshot_t *sna
     (void)snapshot;
     (void)window;
     *visible = 0u;
-    return base ? count != 0u : count == 1u;
+    /* The recovery fixture starts with e2e4. A different first move in
+     * its journal cannot reproduce the saved position. */
+    return base ? count != 0u && stage[base] == 52u : count == 1u;
 }
 
 void sprinter_log_import(const uint16_t *moves, uint8_t count, uint16_t ply)
@@ -268,6 +272,35 @@ static void test_recovery(void)
     calls = operation;
     assert(!sprinter_recovery_working && !sprinter_recovery_events);
     memcpy(both, files, sizeof(files));
+    /* A newer generation can have valid checksums but fail replay. If
+     * the player resumes the older one, it must survive the next write. */
+    {
+        file_t *bad = find("SHATRCV1.JRN");
+        uint8_t *header = find("SHATRCV1.RCV")->data;
+        uint16_t crc;
+        bad->data[0] ^= 1u;
+        crc = netchesszx_crc16_ccitt(0xffffu, bad->data, bad->size);
+        header[12] = (uint8_t)crc;
+        header[13] = (uint8_t)(crc >> 8);
+        rewrite_sequence("SHATRCV1.RCV", 2u);
+        reboot_recovery();
+        assert(sprinter_recovery_io(SPRINTER_RECOVERY_STAGE, &info) == SPRINTER_RECOVERY_OK);
+        assert(info.count == 1u);
+        sprinter_stj_pending = 0u;
+        ++sprinter_recovery_epoch;
+        set_recovery_ply(3u);
+        /* Retry the first failed write without discarding the good source. */
+        fail_at = operation + 1u;
+        for (stop = 0u; stop < 100u && find("SHATRCV0.JRN") && find("SHATRCV1.JRN"); ++stop) {
+            checkpoint_until(1u);
+        }
+        assert(operation > fail_at);
+        fail_at = 0u;
+        assert(stop < 100u);
+        reboot_recovery();
+        assert(sprinter_recovery_io(SPRINTER_RECOVERY_PROBE, &info) == SPRINTER_RECOVERY_OK);
+        assert(info.count == 1u);
+    }
     for (stop = 0u; stop <= steps; ++stop) {
         memcpy(files, checkpoint, sizeof(files));
         reboot_recovery();
@@ -385,12 +418,13 @@ static void test_recovery(void)
     assert(!sprinter_stj_pending && !sprinter_recovery_working);
     {
         uint8_t result = SPRINTER_RECOVERY_MORE;
+        journal_read = 0u;
         for (steps = 0u; steps < 180u && result == SPRINTER_RECOVERY_MORE; ++steps) {
             unsigned before = operation;
             result = sprinter_recovery_io(SPRINTER_RECOVERY_STAGE_TICK, &info);
             assert(operation - before <= 1u);
         }
-        assert(result == SPRINTER_RECOVERY_OK && steps > 128u);
+        assert(result == SPRINTER_RECOVERY_OK && journal_read == sizeof(journal));
     }
     assert(info.count == SPRINTER_JOURNAL_CAPACITY && (info.flags & SPRINTER_RECOVERY_PARTIAL));
     assert(!memcmp(stage + SPRINTER_JOURNAL_BYTES, journal, sizeof(journal)));

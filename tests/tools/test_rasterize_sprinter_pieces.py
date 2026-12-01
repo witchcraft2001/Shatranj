@@ -33,6 +33,15 @@ def pixels(image: Image.Image) -> list[tuple]:
     return [image.getpixel((x, y)) for y in range(image.height) for x in range(image.width)]
 
 
+class SourceCatalogTests(unittest.TestCase):
+    def test_selected_sets_have_all_source_pieces(self) -> None:
+        for name in rsp.load_selected_sets(rsp.SELECTED_SETS_JSON, None):
+            for side in rsp.SIDES:
+                for kind in rsp.PIECE_KINDS:
+                    svg = rsp.SVG_ROOT / name / f"{side}{kind}.svg"
+                    self.assertTrue(svg.is_file(), svg)
+
+
 class DetectBorderClipTests(unittest.TestCase):
     def test_no_clip_when_border_is_transparent(self) -> None:
         img = Image.new("RGBA", (16, 16), (0, 0, 0, 0))

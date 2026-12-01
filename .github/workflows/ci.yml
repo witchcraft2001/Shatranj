@@ -40,10 +40,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: Install Python, mtools and bash
+      - name: Install Python, Pillow, mtools and bash
         # bash: the z88dk container is Alpine and ships none, but
         # tools/run_sprinter_z80_tests.sh needs it.
-        run: apk add --no-cache python3 mtools bash
+        run: apk add --no-cache python3 py3-pillow mtools bash
       - name: Cache sjasmplus
         id: cache-sjasmplus
         uses: actions/cache@v4

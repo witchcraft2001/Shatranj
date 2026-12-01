@@ -678,7 +678,7 @@ ZX-резидент), а не второй банк с межбанковым ш
 
 **Шаг А (вручную, вне сборки) — `tools/rasterize_sprinter_pieces.py`:**
 
-1. Источник — SVG lichess-наборов (`assets/lichess/piece/<set>/`),
+1. Источник — SVG lichess-наборов (`assets/pc-client/piece_sets/<set>/`),
    3 набора из `selected_next_sets.json` (резолюционно-независимый
    источник для первичной генерации).
 2. Растеризация headless Chrome/Edge (как у Next) в 8× целевого размера
