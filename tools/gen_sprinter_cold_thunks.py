@@ -240,7 +240,7 @@ COLD_THUNK_SYMBOLS = [
     "net_session_begin",
 ]
 
-SETUP_PAGE_ENTRIES = {"setup_init": 0xC000, "setup_open": 0xC003, "setup_key": 0xC006, "input_poll": 0xC009, "input_stop": 0xC00C, "saveload_notify_failed": 0xC00F, "exit_now": 0xC015, "setup_startup": 0xC012}
+SETUP_PAGE_ENTRIES = {"setup_init": 0xC000, "setup_open": 0xC003, "setup_key": 0xC006, "input_poll": 0xC009, "input_stop": 0xC00C, "saveload_notify_failed": 0xC00F, "confirm_key": 0xC015, "setup_startup": 0xC012}
 
 COLD_THUNK_SYMBOLS += [n for n in SETUP_PAGE_ENTRIES if n not in COLD_THUNK_SYMBOLS]
 

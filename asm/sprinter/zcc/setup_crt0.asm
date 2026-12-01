@@ -24,9 +24,9 @@ ENDIF
     jp _input_poll
     jp _input_stop
     jp _saveload_notify_failed
-    EXTERN _exit_now, _setup_startup
+    EXTERN _confirm_key, _setup_startup
     jp _setup_startup
-    jp _exit_now
+    jp _confirm_key
 
 start:
     call    crt0_init       ; defensive trap; entry table is the real API

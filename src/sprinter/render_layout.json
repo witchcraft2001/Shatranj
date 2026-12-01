@@ -4,7 +4,7 @@
     "screen_h": 256,
     "bands": [
         {"name": "BANNER", "y": 0, "h": 16, "desc": "Shatranj wordmark left and Sprinter logo right, both hardware-transparent assets."},
-        {"name": "MENU", "y": 16, "h": 12, "desc": "Menu tab row: FILE DISCONNECT RESET FLIP THEME ABOUT."},
+        {"name": "MENU", "y": 16, "h": 12, "desc": "Menu tab row: FILE NET RESET FLIP THEME PIECES SETUP ABOUT."},
         {"name": "MOVE", "y": 28, "h": 12, "desc": "Right (panel column, under the logo): current move + game/turn timers, as on ZX. Left (over the board): the a-h file letters."},
         {"name": "MAIN", "y": 40, "h": 192, "desc": "Board (left) and info panel (right), side by side."},
         {"name": "STATUS", "y": 232, "h": 12, "desc": "Status bar: connection text left, RTC HH:MM right."},

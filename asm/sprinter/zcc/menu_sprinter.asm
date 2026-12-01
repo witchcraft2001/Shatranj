@@ -147,10 +147,10 @@ menu_tab_x_table:
 ; box_left is always even (MENU_LABEL_X/MENU_TAB_PITCH/MENU_BOX_X_PAD all
 ; even) so an even offset is what keeps the sum even. Label widths are the
 ; same font.bin packed-column-width readout fix #3 already used: FILE=20,
-; DISCC=26, RESET=30, FLIP=20, THEME=32, ABOUT=30px.
+; NET=18, RESET=30, FLIP=20, THEME=32, ABOUT=30px.
 menu_label_x_table:
     defw MENU_LABEL_X+0*MENU_TAB_PITCH-MENU_BOX_X_PAD+((MENU_BOX_W-20)/4)*2 ; FILE
-    defw MENU_LABEL_X+1*MENU_TAB_PITCH-MENU_BOX_X_PAD+((MENU_BOX_W-26)/4)*2 ; DISCC
+    defw MENU_LABEL_X+1*MENU_TAB_PITCH-MENU_BOX_X_PAD+((MENU_BOX_W-18)/4)*2 ; NET
     defw MENU_LABEL_X+2*MENU_TAB_PITCH-MENU_BOX_X_PAD+((MENU_BOX_W-30)/4)*2 ; RESET
     defw MENU_LABEL_X+3*MENU_TAB_PITCH-MENU_BOX_X_PAD+((MENU_BOX_W-20)/4)*2 ; FLIP
     defw MENU_LABEL_X+4*MENU_TAB_PITCH-MENU_BOX_X_PAD+((MENU_BOX_W-32)/4)*2 ; THEME
@@ -160,9 +160,9 @@ menu_label_x_table:
     defw MENU_LABEL_X+7*MENU_TAB_PITCH-MENU_BOX_X_PAD+((MENU_BOX_W-30)/4)*2
 
 menu_tab_names:
-    defw @file_msg, @discc_msg, @rest_msg, @flip_msg, @theme_msg, @pieces_msg, @setup_msg, @about_msg
+    defw @file_msg, @net_msg, @rest_msg, @flip_msg, @theme_msg, @pieces_msg, @setup_msg, @about_msg
 @file_msg: defb "FILE",0
-@discc_msg: defb "DISCC",0
+@net_msg: defb "NET",0
 @rest_msg: defb "RESET",0
 @flip_msg: defb "FLIP",0
 @theme_msg: defb "THEME",0

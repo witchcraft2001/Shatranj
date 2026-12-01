@@ -2,6 +2,10 @@
 #define SHATRANJ_SETUP_SPRINTER_H
 #include <stdint.h>
 #define SPRINTER_PAD_CANCEL 0x94u
+#define SPRINTER_CONFIRM_EXIT 1u
+#define SPRINTER_CONFIRM_DISCONNECT 2u
+extern uint8_t confirm_action;
+void confirm_key(uint8_t key) __z88dk_fastcall;
 void setup_init(void);
 void setup_startup(void);
 void setup_open(void);

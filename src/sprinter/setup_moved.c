@@ -3,6 +3,7 @@
 #include <string.h>
 #include "spectrum/ui/gui.h"
 #include "spectrum/overlay/overlay_context.h"
+#include "sprinter/setup_sprinter.h"
 extern const char *spectrum_platform_last_dss_error_text(void);
 static const char *saveload_result_code_text(unsigned char code) {
     if (code == SPECTRUM_OVL_SAVELOAD_ERR_NAME) {
@@ -58,7 +59,7 @@ extern void frame_wait(void), exit_stand(void), input_stop(void);
 extern void handle_menu_action(unsigned char);
 
 
-void exit_now(void) {
+static void exit_now(void) {
     /* Acknowledge the Y on screen BEFORE the teardown, and give it two
        frames to get there. Every painter in this port writes the BACK
        buffer and frame_wait is what flips it, so one frame_wait makes the
@@ -78,13 +79,40 @@ void exit_now(void) {
     frame_wait();
     frame_wait();
     if (net_active) {
-        /* Same teardown menu DISCC already does while connected (BYE, MQTT
-           offline presence, net_drop) -- handle_menu_action's own DISCC
-           branch (session_sprinter.c's menu_network) returns immediately
-           after net_drop when net_active, it does not open the NET
-           screen. */
         handle_menu_action(SPECTRUM_GUI_KEY_MENU_DISCC);
     }
     input_stop();
     exit_stand();          /* does not return */
+}
+
+void confirm_key(uint8_t key) __z88dk_fastcall
+{
+    char *text = (char *)NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR;
+    const char *notice = (const char *)NETCHESSZX_LOWRAM_INPUT_HISTORY_END;
+    uint8_t action = confirm_action;
+
+    if (action == SPRINTER_CONFIRM_DISCONNECT && !net_active) {
+        confirm_action = 0u;
+        return;
+    }
+    if (key == 'y' || key == 'Y') {
+        confirm_action = 0u;
+        if (action == SPRINTER_CONFIRM_EXIT) {
+            exit_now();
+        } else {
+            handle_menu_action(SPECTRUM_GUI_KEY_MENU_DISCC);
+        }
+    } else if (key == 'n' || key == 'N') {
+        confirm_action = 0u;
+        text[0] = '\0';
+        spectrum_gui_notify(text, 0u);
+    } else {
+        const char *prompt = action == SPRINTER_CONFIRM_EXIT
+            ? "Exit to DSS? Y/N" : "Disconnect? Y/N";
+        /* Network events can replace the notice while a prompt is active. */
+        if (strcmp(notice, prompt) != 0) {
+            strcpy(text, prompt);
+            spectrum_gui_notify(text, 1u);
+        }
+    }
 }

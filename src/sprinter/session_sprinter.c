@@ -2394,13 +2394,8 @@ static void menu_reset_game(void) {
 }
 
 
-/* S7 step 5: the tab ZX/Next label DISCONNECT is this port's NETWORK tab
-   (there is nothing to disconnect from until there is something to
-   connect to, and one tab has to do both jobs until SETUP arrives in S9).
-   It toggles: with no session it opens the modal join screen, with a live
-   one it hangs up. The modal owns the whole screen while it runs, so the
-   board area is repainted on the way back either way -- the same "close"
-   fileui_close already does, for the same reason. */
+/* NET opens network setup offline and tears down an active session after
+   confirmation. The Setup page also uses this teardown on exit to DSS. */
 static void menu_network(void) {
     if (net_active) {
         direct_host.enabled = 0u;

@@ -67,7 +67,7 @@
  * branch). See the frame loop below and chat_sprinter.c's own header.
  *
  * S9 exit + move-flash pass: ESC on the plain board screen arms a Y/N
- * exit-to-DSS prompt (exit_confirm/exit_now below -- the first and only
+ * exit-to-DSS prompt (confirm_action and setup_moved.c -- the first and only
  * caller of im2_s1.asm's exit_stand; ZX/Next have no exit at all), and
  * every move-apply site now runs gui.c's own spectrum_gui_prepare_move/
  * apply_move (the ZX/Next from/to blink) instead of a bare two-square
@@ -929,7 +929,7 @@ static void chat_stop_clear(void) {
 
 #define CHAT_OPEN_KEY 0x0du   /* ENTER, im2_s1.asm's key_poll */
 
-/* --- exit to DSS (S9) -------------------------------------------------
+/* --- exit and disconnect confirmation ---------------------------------
  *
  * ZX/Next have no exit at all (hard reset only) -- this is Sprinter-only,
  * modelled on app.c's own confirm_action Y/N pattern (a persistent
@@ -948,11 +948,7 @@ static void chat_stop_clear(void) {
    own blocking flash animation. */
 #define KEY_BURST_MAX 4u
 
-static unsigned char exit_confirm;
-/* One copy, two call sites (arm + re-paint, both in the frame loop). */
-static const char exit_prompt_msg[] = "Exit to DSS? Y/N";
-
-extern void exit_now(void);
+uint8_t confirm_action;
 
 /* PRELOAD installs these gateways in the always-mapped HDR tail. */
 extern void HDR_BOOT_BEGIN(void), HDR_BOOT_STEP(void), HDR_BOOT_FINISH(void);
@@ -1200,56 +1196,17 @@ void main(void) {
             key_poll();
             if (!key_code) {
                 key_code = input_poll();
-                if (exit_confirm && key_code == KEY_SELECT) key_code = 'y';
+                if (confirm_action && key_code == KEY_SELECT) key_code = 'y';
             }
             key = key_code;
             pad_cancel = key == SPRINTER_PAD_CANCEL;
-            if (pad_cancel) key_code = key = exit_confirm ? 'n' : KEY_CANCEL;
+            if (pad_cancel) key_code = key = confirm_action ? 'n' : KEY_CANCEL;
             if (key != 0u) {
-                if (exit_confirm) {
-                    /* Highest-priority layer, same as app.c's own confirm_
-                       action (CONFIRM > OVERLAY > MENU > GAME): swallows
-                       every key except the answer, so fileui/menu/chat/
-                       board can never see a press while this prompt is up
-                       -- exit_confirm can only ever have been set (below)
-                       from the plain board screen with nothing else open,
-                       so this can never itself interrupt one of those. */
+                if (confirm_action) {
+                    /* Consume all keys while confirming. A repeated Esc
+                       must not cancel a prompt opened by the same key. */
                     key_code = 0u;
-                    if (key == 'y' || key == 'Y') {
-                        exit_now();                /* does not return */
-                    } else if (key == 'n' || key == 'N') {
-                        exit_confirm = 0u;
-                        spectrum_gui_notify("", 0u);
-                    } else {
-                        /* ESC deliberately does NOT answer this prompt, even
-                           though it is the key that raised it and cancels
-                           every other overlay in this file. DSS's keyboard
-                           FIFO delivers auto-repeat, so one held ESC arrives
-                           as a burst -- with ESC meaning "cancel" here, the
-                           burst armed and cancelled the prompt over and over
-                           and the tester saw the notice line blink and clear
-                           itself ("нажатие на Esc приводит к скрытию
-                           сообщения", S9 MAME run 2026-08-16). Repeats now
-                           just re-paint the same prompt, which is stable
-                           whatever the repeat rate. Y or N answers it, as
-                           the prompt itself says. */
-                        /* Swallowed -- but re-paint the prompt rather than
-                           stay silent. The session keeps polling below
-                           while this is armed, so an incoming event
-                           (opponent's move, "Disconnected", a draw offer)
-                           can overwrite the notice text while the prompt
-                           state stays up; without this, the next key
-                           press would vanish into a screen that no longer
-                           shows any prompt at all -- the exact "invisible
-                           modal state reads as broken input" failure this
-                           port has already shipped once (S5 menu focus,
-                           docs/sprinter-testnotes/S5.md). ZX sidesteps it
-                           differently: its incoming-event paths check
-                           confirm_action and refuse to raise a competing
-                           notice, which this port's state-based net_
-                           control_key does not do. */
-                        spectrum_gui_notify(exit_prompt_msg, 1u);
-                    }
+                    confirm_key(key);
                 } else if (spectrum_gui_fileui_visible()) {
                     key_code = 0u;
                     if (about_screen == 2u) {
@@ -1291,7 +1248,11 @@ void main(void) {
                                     spectrum_gui_show_fileui();
                                     about_screen = 2u;
                                     setup_open();
-                                } else handle_menu_action(handled);
+                                } else if (handled == SPECTRUM_GUI_KEY_MENU_DISCC && net_active) {
+                                    confirm_action = SPRINTER_CONFIRM_DISCONNECT;
+                                } else {
+                                    handle_menu_action(handled);
+                                }
                             }
                         } else if (chat_input_mode) {
                             /* The line is open -- every key that reaches
@@ -1373,24 +1334,14 @@ void main(void) {
                                 spectrum_gui_notify("Type chat", 0u);
                             }
                         } else if (key == KEY_CANCEL) {
-                            /* ESC on the plain board screen (fileui/chat/
-                               menu all intercept ESC themselves above, so
-                               this is only ever reached with none of them
-                               open): arm the exit prompt. is_error=1 makes
-                               it red and persistent (ticks=0), same as
-                               app.c's own notify_error_msg for a CONFIRM
-                               prompt -- it does not auto-expire, it waits
-                               for Y or N. A repeat of this same ESC lands
-                               in the exit_confirm branch above instead,
-                               which re-paints the prompt rather than
-                               answering it (see there for why). */
+                            /* Outside file, chat and menu input, Esc asks
+                               for confirmation before returning to DSS. */
                             key_code = 0u;
                             if (pad_cancel) {
                                 if (selected_row != NO_SQUARE) selection_clear();
                                 else spectrum_gui_handle_menu_key(SPECTRUM_GUI_KEY_MENU);
                             } else {
-                                exit_confirm = 1u;
-                                spectrum_gui_notify(exit_prompt_msg, 1u);
+                                confirm_action = SPRINTER_CONFIRM_EXIT;
                             }
                         } else {
                             /* S8 step 4: not a menu key -- gui.c returned it
@@ -1483,6 +1434,9 @@ void main(void) {
         }
         if (net_active) {
             net_retry_tick();
+        }
+        if (confirm_action) {
+            confirm_key(0u);
         }
     }
 }

@@ -107,9 +107,10 @@ internet, the guest must be able to reach the host's TCP port.
 
 During a game
 -------------
-Tab opens the menu. Use FILE to save or load a game. Choose DISCC to
-open Network Setup. If you're already connected, the first selection
-disconnects you. Choose DISCC again to open Network Setup.
+Tab opens the menu. Use FILE to save or load a game. Choose NET to open
+Network Setup. During an active connection, NET asks for confirmation.
+Press Y to disconnect or N to stay connected. After disconnecting,
+choose NET again to open Network Setup.
 To chat with your opponent, press Enter, type your message and press
 Enter again. The same line also accepts these commands.
 

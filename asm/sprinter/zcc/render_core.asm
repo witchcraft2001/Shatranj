@@ -696,16 +696,9 @@ render_status_clock:
 ; internal to the paint loop, not a standalone query) -- so this uses a
 ; fixed pitch instead, sized against extern/sprinter-libs/afnt640/
 ; font.bin's own packed-column-width table (byte-columns * 2 = px):
-; FILE=20, DISCC=26, RESET=30, FLIP=20, THEME=32, ABOUT=30px, all
+; FILE=20, NET=18, RESET=30, FLIP=20, THEME=32, ABOUT=30px, all
 ; comfortably inside the 40px box below (32px widest label + 4px pad each
 ; side).
-;
-; DISCONNECT -> DISCC: the real ZX/Next tab (NETCHESSZX_MENU_DISCC_COL,
-; tab_label_discc) and the old Sprinter attempt both use the 5-letter
-; form; this port's own gui.c already names the action SPECTRUM_GUI_KEY_
-; MENU_DISCC, so spelling it out in full in the joined string was the odd
-; one out, not the abbreviation. DISCONNECT's own width (56px) would have
-; forced a pitch wide enough to overflow past PANEL_X=408 before ABOUT.
 ;
 ; S14 menu painting lives in MENU_CONFIG. WIN3 is restored by dispatch
 ; before this cold-page caller resumes.
