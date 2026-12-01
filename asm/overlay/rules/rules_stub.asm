@@ -1,19 +1,5 @@
 SECTION code_user
 
-PUBLIC _rules_hints_ovl
-PUBLIC _rules_hints_clear_ovl
-EXTERN _spectrum_board_view_redraw_square
-EXTERN _netchesszx_board_theme_index
-EXTERN _netchesszx_hinted_rows
-EXTERN _spectrum_board_view_flipped
-EXTERN board_theme_hint_inks
-EXTERN compute_square_bc
-EXTERN compute_attr_base
-EXTERN set_square_attr_2x2
-EXTERN compute_screen_base
-EXTERN board_row
-EXTERN board_col
-EXTERN tmp_attr
 PUBLIC _rules_play_ovl
 PUBLIC _rules_check_ovl
 
@@ -58,195 +44,9 @@ rules_import_board:
     inc hl
     ret
 
-_rules_hints_ovl:
-    push ix
-    push iy
-    call rules_import_board
-    ld de, r_side
-    ldi
-    ldi
-    inc de
-    ldi
-    ldi
-    ld a, (_netchesszx_board_theme_index)
-    ld hl, board_theme_hint_inks
-    ld e, a
-    ld d, 0
-    add hl, de
-    ld a, (hl)
-    ld (r_hint_ink), a
-    xor a
-rh_loop:
-    ld (r_to), a
-    push af
-    call rules_current_legal
-    or a
-    call nz, rh_draw_to
-    pop af
-    inc a
-    cp 64
-    jr nz, rh_loop
-    ld l, 1
-    pop iy
-    pop ix
-    ret
+INCLUDE "asm/app/rules_hints_coordinator.inc"
 
-rh_draw_to:
-    ld a, (r_to)
-    ld c, a
-    rrca
-    rrca
-    rrca
-    and 7
-    ld b, a
-    ld a, c
-    and 7
-    ld c, a
-    ld hl, _netchesszx_hinted_rows
-    ld e, b
-    ld d, 0
-    add hl, de
-    ld d, c
-    inc d
-    scf
-    ld a, 0
-rh_rot_loop:
-    rla
-    dec d
-    jr nz, rh_rot_loop
-    or (hl)
-    ld (hl), a
-    ld a, (_spectrum_board_view_flipped)
-    or a
-    jr z, rh_store_spec
-    ld a, 7
-    sub b
-    ld b, a
-    ld a, 7
-    sub c
-    ld c, a
-rh_store_spec:
-    ld hl, r_tmp
-    ld (hl), b
-    inc hl
-    ld (hl), c
-    inc hl
-    ld a, (r_hint_ink)
-    ld d, a
-    ld a, (r_dst)
-    or a
-    ld a, d
-    jr z, rh_store_hint_mode
-    or 0x80
-rh_store_hint_mode:
-    ld (hl), a
-    dec hl
-    dec hl
-    jp draw_square_hint
-
-_rules_hints_clear_ovl:
-    ld hl, _netchesszx_hinted_rows
-    ld d, 0
-rhc_row_loop:
-    ld c, (hl)
-    ld (hl), 0
-    ld a, c
-    or a
-    jr z, rhc_next_row
-    ld e, 0
-rhc_col_loop:
-    srl c
-    jr nc, rhc_skip_square
-    push hl
-    push de
-    push bc
-    ld l, d
-    ld h, e
-    push hl
-    call _spectrum_board_view_redraw_square
-    pop bc
-    pop bc
-    pop de
-    pop hl
-rhc_skip_square:
-    inc e
-    ld a, c
-    or a
-    jr nz, rhc_col_loop
-rhc_next_row:
-    inc hl
-    inc d
-    ld a, d
-    cp 8
-    jr nz, rhc_row_loop
-    ld l, 1
-    ret
-
-draw_square_hint:
-    ld a, (hl)
-    ld (board_row), a
-    inc hl
-    ld a, (hl)
-    ld (board_col), a
-    inc hl
-    ld a, (hl)
-    ld (tmp_attr), a
-
-    call compute_square_bc
-    ld a, b
-    call compute_attr_base
-    ld a, c
-    add a, l
-    ld l, a
-    ld a, (hl)
-    and 0x78
-    ld d, a
-    ld a, (tmp_attr)
-    and 0x07
-    or d
-    call set_square_attr_2x2
-
-    ld a, (tmp_attr)
-    add a, a
-    ret c
-
-    ld a, b
-    call compute_screen_base
-    ld a, 6
-    add a, h
-    ld h, a
-    ld a, c
-    add a, l
-    ld l, a
-
-    ld de, 0x8001
-    call draw_dot_row
-    dec l
-    inc h
-    ld de, 0xc003
-    call draw_dot_row
-
-    ld a, b
-    inc a
-    call compute_screen_base
-    ld a, c
-    add a, l
-    ld l, a
-
-    ld de, 0xc003
-    call draw_dot_row
-    dec l
-    inc h
-    ld de, 0x8001
-draw_dot_row:
-    ld a, (hl)
-    or e
-    ld (hl), a
-    inc l
-    ld a, (hl)
-    or d
-    ld (hl), a
-    ret
+INCLUDE "asm/spectrum/rules_hints_view.inc"
 
 
 _rules_play_ovl:
@@ -448,40 +248,48 @@ rules_pseudo_dst_ok:
 rules_pawn:
     ld a, (r_side)
     or a
-    jp nz, rules_pawn_black
-rules_pawn_white:
+    ; b = start rank, c = forward rank delta, d = board offset,
+    ; e = opposing pawn. Keep DE live across rules_get_active probes.
+    ld bc, 0x06ff
+    ld de, 0xf8ff
+    jr z, rules_pawn_side_ok
+    ld bc, 0x0101
+    ld de, 0x0801
+rules_pawn_side_ok:
     ld a, (r_df)
     or a
-    jr nz, rules_pawn_white_capture
+    jr nz, rules_pawn_capture
     ld a, (r_dr)
-    cp 255
-    jr nz, rules_pawn_white_double
+    cp c
+    jr nz, rules_pawn_double
     ld a, (r_dst)
     or a
 rules_return_z:
     jp z, rules_ret1
     jp rules_ret0
-rules_pawn_white_double:
+rules_pawn_double:
     ld a, (r_fr)
-    cp 6
+    cp b
     jp nz, rules_ret0
-    ld a, (r_dr)
-    cp 254
+    ld a, c
+    add a, a
+    ld hl, r_dr
+    cp (hl)
     jp nz, rules_ret0
     ld a, (r_dst)
     or a
     jp nz, rules_ret0
     ld a, (r_from)
-    sub 8
+    add a, d
     call rules_get_active
     or a
     jp rules_return_z
-rules_pawn_white_capture:
+rules_pawn_capture:
     ld a, (r_adf)
     cp 1
     jp nz, rules_ret0
     ld a, (r_dr)
-    cp 255
+    cp c
     jp nz, rules_ret0
     ld a, (r_dst)
     or a
@@ -490,53 +298,13 @@ rules_pawn_white_capture:
     ld hl, r_ep
     cp (hl)
     jp nz, rules_ret0
-    add a, 8
-    call rules_get_active
-    cp RULE_BP
-    jp rules_return_z
-
-rules_pawn_black:
-    ld a, (r_df)
-    or a
-    jr nz, rules_pawn_black_capture
-    ld a, (r_dr)
-    cp 1
-    jr nz, rules_pawn_black_double
-    ld a, (r_dst)
-    or a
-    jp rules_return_z
-rules_pawn_black_double:
-    ld a, (r_fr)
-    cp 1
-    jp nz, rules_ret0
-    ld a, (r_dr)
-    cp 2
-    jp nz, rules_ret0
-    ld a, (r_dst)
-    or a
-    jp nz, rules_ret0
-    ld a, (r_from)
-    add a, 8
-    call rules_get_active
-    or a
-    jp rules_return_z
-rules_pawn_black_capture:
-    ld a, (r_adf)
-    cp 1
-    jp nz, rules_ret0
-    ld a, (r_dr)
-    cp 1
-    jp nz, rules_ret0
-    ld a, (r_dst)
-    or a
-    jp nz, rules_ret1
+    ld a, d
+    neg
+    ld d, a
     ld a, (r_to)
-    ld hl, r_ep
-    cp (hl)
-    jp nz, rules_ret0
-    sub 8
+    add a, d
     call rules_get_active
-    cp RULE_WP
+    cp e
     jp rules_return_z
 
 rules_knight:
@@ -853,47 +621,41 @@ rules_make_ep_clear:
 rules_make_castle:
     ld a, (r_moving)
     cp RULE_WK
-    jr nz, rules_make_castle_black
-    ld a, (r_from)
-    cp 60
-    ret nz
-    ld a, (r_to)
-    cp 62
-    jr z, rules_make_wk
-    cp 58
-    ret nz
-    ld a, RULE_WR
-    ld (r_tmp + 59), a
-    xor a
-    ld (r_tmp + 56), a
-    ret
-rules_make_wk:
-    ld a, RULE_WR
-    ld (r_tmp + 61), a
-    xor a
-    ld (r_tmp + 63), a
-    ret
-rules_make_castle_black:
+    ld bc, 0x3804
+    jr z, rules_make_castle_side_ok
     cp RULE_BK
     ret nz
+    ld bc, 0x00fc
+rules_make_castle_side_ok:
     ld a, (r_from)
+    sub b
     cp 4
     ret nz
     ld a, (r_to)
+    sub b
     cp 6
-    jr z, rules_make_bk
+    jr z, rules_make_castle_king_side
     cp 2
     ret nz
-    ld a, RULE_BR
-    ld (r_tmp + 3), a
-    xor a
-    ld (r_tmp + 0), a
-    ret
-rules_make_bk:
-    ld a, RULE_BR
-    ld (r_tmp + 5), a
-    xor a
-    ld (r_tmp + 7), a
+    ld d, 0
+    ld e, 3
+    jr rules_make_castle_move_rook
+rules_make_castle_king_side:
+    ld d, 7
+    ld e, 5
+rules_make_castle_move_rook:
+    ; r_tmp + 63 remains on the same page as r_tmp.
+    ld h, r_tmp >> 8
+    ld a, r_tmp & 0xff
+    add a, b
+    add a, e
+    ld l, a
+    ld (hl), c
+    ld a, r_tmp & 0xff
+    add a, b
+    add a, d
+    ld l, a
+    ld (hl), RULE_EMPTY
     ret
 
 rules_find_king:
@@ -1161,8 +923,11 @@ r_ar:           DEFB 0
 r_af:           DEFB 0
 r_scan_piece:   DEFB 0
 ; Must equal the linked _overlay_scratch_base; check_lowmem_layout.py proves it.
+IFDEF NETCHESSZX_NEXT_BANKING
+r_tmp           EQU 0x3C78
+ELSE
 r_tmp           EQU 0x672B
+ENDIF
 rules_tmp_size  EQU 64
 
-r_hint_ink:
-    DEFB 0
+INCLUDE "asm/app/rules_hints_state.inc"

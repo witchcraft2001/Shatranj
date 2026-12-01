@@ -1,49 +1,65 @@
-# Shatranj technical documentation
+# Building Shatranj
 
 [Español](README.es.md) · [User guide](../README.md) · [Qt client guide](../client/README.md)
 
-This directory contains the maintained engineering documentation for Shatranj
-1.1. The two normative contracts are deliberately transport- and client-neutral:
+The repository includes the shared game code, all four client targets, assets,
+packaging tools and tests. Download ready-to-run packages from the
+[latest release](https://github.com/IgnacioMonge/shatranj/releases/latest).
 
-- [`wire-contract.md`](wire-contract.md) — payloads, Direct newline-delimited
-  TCP framing, MQTT topics, restore exchange, and compatibility rules.
-- [`session-core-contract.md`](session-core-contract.md) — session state,
-  reducers, retries, acknowledgements, and cross-client semantics.
+## Requirements
 
-## Architecture and ownership
+- GNU Make, a POSIX shell and a C99 compiler for the host tests.
+- Python 3.10 or later with Pillow for asset generation and tool tests.
+- z88dk `v24860-762578732` for Spectrum builds. CI pins the matching toolchain.
+- Qt 6, CMake and a supported C++ compiler for desktop builds; see the
+  [platform instructions](../client/README.md).
+- The SpectraNext driver SDK for cartridge builds, selected with `SPXN_DIR`.
 
-- [`source-layout.md`](source-layout.md) — module boundaries and ownership.
-- [`architecture-decisions.md`](architecture-decisions.md) — accepted
-  cross-cutting decisions and their rationale.
-- [`maintenance.md`](maintenance.md) — supported build, validation, and
-  release-maintenance rules.
+## Build and test
 
-The implementation is shared across Qt Windows/macOS/Linux, ZX Spectrum
-Classic, and Spectrum Next. Common C owns chess, protocol, session, and save
-format rules; desktop code adapts them to Qt and the Spectrum clients use the
-compact target-specific runtime. Keep protocol parsing/building in common code
-and treat the two contracts above as the source of truth.
-
-Sprinter integration guidance:
-
-- [`sprinter-unet-best-practices.md`](sprinter-unet-best-practices.md) — UNET
-  interrupt safety, timing limits and main-loop scheduling.
-
-## Build and validation entry points
-
-Run from the repository root:
+Run these targets from the repository root:
 
 ```sh
-make test          # host tests
-make client-test   # Qt build and tests
-make tap           # Classic TAP/OVL/DAT
-make nex           # Next self-contained NEX
-make full-check    # release-level cross-target guards
+make test          # Host tests and Z80 vectors
+make client-test   # Build and test the Qt client
+make tap           # Classic: release/SHATRANJ.tap, .OVL and .DAT
+make nex           # Next: self-contained NEX
+make client        # Package the desktop client
+make full-check    # Host tests, module boundaries, ABI and size limits
 ```
 
-Spectrum configuration variables are `PORT`, `MQTT_HOST`, `MQTT_PORT`, and
-`MQTT_CODE`; use them only for a configured Spectrum build. The Linux Qt client
-is supported and tested against the system Qt. The **Build Linux AppImage**
-workflow packages x86_64, keeps manual-run artifacts, and attaches the package
-to a published release. The public Qt workflow is CMake through the repository
-targets; do not document a qmake or raw CMake fallback.
+`full-check` already rebuilds Classic and Next. For release packages, use
+`make release-check`: the same gate with the release compiler optimization
+budget. Keep the Classic TAP, OVL and DAT from the same build together.
+
+Spectranext installer and HTTP(S) packages:
+
+```sh
+make spectranext-port-build spectranext-direct SPXN_DIR=/path/to/SpectraNext/driver
+make spectranext-pages SPXN_DIR=/path/to/SpectraNext/driver
+```
+
+See [Spectranext HTTP(S) launch](spectranext-direct.md) for resource layout and
+firmware requirements. `PORT`, `MQTT_HOST`, `MQTT_PORT` and `MQTT_CODE` may be
+passed to Make when building preconfigured Spectrum packages.
+
+## Source map
+
+| Directory | Contents |
+| --- | --- |
+| `src/common/` | Shared chess, protocol, session and save-format code |
+| `src/spectrum/`, `asm/` | Spectrum runtime, overlays and target-specific assembly |
+| `src/pc/`, `client/` | Qt application and desktop build entry points |
+| `assets/` | Game graphics, fonts and icons |
+| `tools/`, `packaging/` | Asset generation, validation and release packaging |
+| `tests/` | Regression tests and fixtures |
+
+## Reference
+
+- [Wire protocol](wire-contract.md): Direct TCP and MQTT messages and compatibility.
+- [ABI checks](abi-guard.md): Classic and Next overlay contracts.
+- [Size checks](size-report.md): memory budgets and baseline comparison.
+- [1.4 Open Match](releases/1.4.md): release notes.
+- [Changelog](../CHANGELOG.md): released and upcoming changes.
+- [ZX Next emulator](zxnext-emulator.md).
+- [Sprinter compatibility layer](../src/sprinter/compat/README.md).

@@ -141,6 +141,7 @@ def scan_asm(text: str) -> list[tuple[int, str]]:
 def sprinter_c_sources(makefile: Path) -> list[str]:
     """The C files the Sprinter target actually compiles with sccz80."""
     text = makefile.read_text(encoding="utf-8")
+    text = text.replace("$(SPRINTER_COMPAT_DIR)", "src/sprinter/compat")
     srcs: set[str] = set()
     for var in ("SPRINTER_RESIDENT_C_SRC", "SPRINTER_NET_FRAME_C_SRC"):
         m = re.search(re.escape(var) + r"\s*:?=\s*((?:.*\\\n)*.*)", text)
@@ -157,6 +158,7 @@ CFLAGS = [
     "+pps",
     "-clib=default",
     "-SO3",
+    "-Isrc/sprinter/compat",
     "-Isrc",
     "-Iasm/sprinter/zcc",
     "-Ibuild/sprinter/generated",

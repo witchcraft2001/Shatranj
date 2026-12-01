@@ -65,7 +65,7 @@ addresses = {
     "MQTT_FLAGS": resident["_net_mqtt_flags"],
     "ROOM_STATUS": platform["LOWRAM_STATUS_ADDR"],
 }
-event_source = (root / "src/spectrum/session/event.h").read_text().split("} netchesszx_session_event_t", 1)[0]
+event_source = (root / "src/sprinter/compat/spectrum/session/event.h").read_text().split("} netchesszx_session_event_t", 1)[0]
 events = [line.strip().split(" ")[0].rstrip(",") for line in event_source.splitlines()
           if line.startswith("    NETCHESSZX_SESSION_EVENT_")]
 addresses["MOVE"] = events.index("NETCHESSZX_SESSION_EVENT_MOVE")

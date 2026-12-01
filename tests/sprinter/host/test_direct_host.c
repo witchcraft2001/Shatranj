@@ -6,7 +6,7 @@
 #define SPRINTER_HOST_TEST 1
 #define __z88dk_fastcall
 #include "../../../src/sprinter/net_ui_sprinter.c"
-#include "../../session/direct_parity.h"
+#include "tests/session/direct_parity.h"
 
 direct_host_state_t direct_host;
 unsigned char net_active, key_code, ng_up_reason, ng_v_call_status, ng_v_call_cf;

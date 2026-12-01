@@ -3,8 +3,9 @@
 
 #include <stdint.h>
 
-#include "common/protocol/game_protocol.h"
+#include "spectrum/session/identity.h"
 #include "spectrum/lowram_map.h"
+#include "common/protocol/platform_protocol.h"
 
 #ifndef NETCHESSZX_FASTCALL
 #ifdef NETCHESSZX_SDCC_IY
@@ -21,6 +22,10 @@
 #ifndef NETCHESSZX_TZ
 #define NETCHESSZX_TZ 2
 #endif
+
+#define NETCHESSZX_TIMEZONE_MIN (-11)
+#define NETCHESSZX_TIMEZONE_MAX 13
+#define NETCHESSZX_TIME_RTC 127
 
 #define NETCHESSZX_STRINGIFY_2(x) #x
 #define NETCHESSZX_STRINGIFY(x) NETCHESSZX_STRINGIFY_2(x)
@@ -41,43 +46,20 @@
 #ifdef NETCHESSZX_MQTT_CODE_TOKEN
 #define NETCHESSZX_MQTT_CODE NETCHESSZX_STRINGIFY(NETCHESSZX_MQTT_CODE_TOKEN)
 #else
-#define NETCHESSZX_MQTT_CODE "DEVROOM"
+#define NETCHESSZX_MQTT_CODE "NC0000"
 #endif
 #endif
 
-#define NETCHESSZX_MQTT_HOST_MAX 47u
 #define NETCHESSZX_MQTT_CODE_MAX 16u
 #define NETCHESSZX_DIRECT_HOST_MAX 15u
-
-#define NETCHESSZX_SESSION_ROLE_HOST 0u
-#define NETCHESSZX_SESSION_ROLE_JOIN 1u
-
-#define NETCHESSZX_TRANSPORT_DIRECT 0u
-#define NETCHESSZX_TRANSPORT_MQTT 1u
-
-#define NETCHESSZX_COLOR_WHITE 0u
-#define NETCHESSZX_COLOR_BLACK 1u
 
 #define NETCHESSZX_NOTATION_COORD 0u
 #define NETCHESSZX_NOTATION_SAN 1u
 
-#define NETCHESSZX_BOARD_THEME_CLASSIC 0u
-#define NETCHESSZX_BOARD_THEME_BLUE 1u
-#define NETCHESSZX_BOARD_THEME_GREEN 2u
-#define NETCHESSZX_BOARD_THEME_CYAN 3u
-#define NETCHESSZX_BOARD_THEME_MAGENTA 4u
-#define NETCHESSZX_BOARD_THEME_COUNT 5u
 
 #define NETCHESSZX_PIECE_SET_STD 0u
-#define NETCHESSZX_PIECE_SET_SPCY 1u
-#define NETCHESSZX_PIECE_SET_PIXL 2u
 #define NETCHESSZX_PIECE_SET_COUNT 3u
 
-extern uint8_t netchesszx_session_role;
-extern uint8_t netchesszx_transport;
-extern uint8_t netchesszx_local_color;
-extern uint8_t netchesszx_host_color;
-extern uint8_t netchesszx_host_color_ready;
 extern uint8_t netchesszx_notation;
 extern uint8_t netchesszx_movement_hints;
 extern uint8_t netchesszx_board_theme_index;
@@ -85,69 +67,51 @@ extern uint8_t netchesszx_piece_set_index;
 extern uint8_t netchesszx_board_light_attr;
 extern uint8_t netchesszx_board_dark_attr;
 #if defined(NETCHESSZX_FIXED_LOW_RAM)
-#if defined(NETCHESSZX_SPRINTER)
-/* sccz80's __at extern still allocates storage per translation unit (unlike
-   SDCC's, which the ZX/Next branch below relies on), so a second Sprinter
-   TU including this header would collide with config/session.c's own
-   definition. Same raw-pointer-macro idiom board.c's chess_board and
-   overlay_context.h's spectrum_overlay_context already use for fixed Sprinter
-   addresses -- no storage declaration needed on either side. */
-#define netchesszx_hinted_rows ((uint8_t *)NETCHESSZX_LOWRAM_HINTED_ROWS_ADDR)
-#else
 extern __at(NETCHESSZX_LOWRAM_HINTED_ROWS_ADDR) uint8_t netchesszx_hinted_rows[8];
-#endif
 #else
 extern uint8_t netchesszx_hinted_rows[8];
 #endif
-extern uint16_t netchesszx_mqtt_session_id;
-#define netchesszx_text_game_start NETCHESS_PROTO_GAME_START
 
-void netchesszx_session_configure(uint8_t role,
-                                  uint8_t transport,
-                                  uint8_t host_color);
 void netchesszx_board_theme_apply(uint8_t theme);
 uint8_t netchesszx_piece_set_load(uint8_t set) NETCHESSZX_FASTCALL;
-const char *netchesszx_session_start_text(void);
 
-#define netchesszx_session_is_host() \
-    (netchesszx_session_role == NETCHESSZX_SESSION_ROLE_HOST)
-#define netchesszx_session_can_start_game() \
-    netchesszx_session_is_host()
-#define netchesszx_transport_is_mqtt() \
-    (netchesszx_transport == NETCHESSZX_TRANSPORT_MQTT)
-#define netchesszx_local_is_white() \
-    (netchesszx_local_color == NETCHESSZX_COLOR_WHITE)
-#define netchesszx_session_has_local_turn(white_turn) \
-    ((uint8_t)((white_turn) == netchesszx_local_is_white()))
-#define netchesszx_remote_color() \
-    (netchesszx_local_color ^ 1u)
-#define netchesszx_local_side_char() \
-    (netchesszx_local_is_white() ? 'W' : 'B')
-#define netchesszx_remote_side_char() \
-    (netchesszx_local_is_white() ? 'B' : 'W')
-#define netchesszx_local_side_name() \
-    (netchesszx_local_is_white() ? "WHITE" : "BLACK")
 #define netchesszx_notation_is_san() \
     (netchesszx_notation == NETCHESSZX_NOTATION_SAN)
 
-/* Sprinter (S8 step 8c): the NET overlay's own editor lets the user retype
-   the broker host/port at runtime (no build-time macro can stand in for a
-   bring-your-own-broker screen the way NETCHESSZX_MQTT_HOST/PORT's Makefile
-   token does for ZX/Next), so these two are mutable there -- an explicit
-   fixed-size buffer, not a string-literal-sized const array, since the
-   edited value will not in general be the same length as the compiled-in
-   default. netchesszx_mqtt_code is already mutable on every platform
-   (SETUP/MENU_CONFIG overlay edits the room code today); ZX/Next's own
-   host/port stay const, resolved only from the build-time macro. */
-#if defined(NETCHESSZX_SPRINTER)
-extern char netchesszx_mqtt_host[NETCHESSZX_MQTT_HOST_MAX + 1u];
-extern uint16_t netchesszx_mqtt_port;
-#else
 extern const char netchesszx_mqtt_host[];
-extern const uint16_t netchesszx_mqtt_port;
-#endif
 extern char netchesszx_mqtt_code[NETCHESSZX_MQTT_CODE_MAX + 1u];
+extern const uint16_t netchesszx_mqtt_port;
 extern char netchesszx_direct_host[NETCHESSZX_DIRECT_HOST_MAX + 1u];
 extern uint16_t netchesszx_direct_port;
+#ifdef NETCHESSZX_SPECTRANEXT
+/* MATCH: the DIRECT wire protocol over a peer chosen in the firmware
+   matchmaking menu. Both roles connect to the service; neither listens. */
+#define NETCHESSZX_MATCH_HOST "shatranj@match.spx"
+#if defined(NETCHESSZX_FIXED_LOW_RAM)
+#define netchesszx_link_match \
+    (*(uint8_t *)NETCHESSZX_LOWRAM_SPXN_LINK_MATCH_ADDR)
+#else
+extern uint8_t netchesszx_link_match;
+#endif
+#define netchesszx_transport_is_match() \
+    (!netchesszx_transport_is_mqtt() && netchesszx_link_match != 0u)
+#endif
+/* "MNAME " followed by the configured player name (empty when unset): the
+   advisory line is sent as-is and the name is read in place. The peer name
+   is the last valid MNAME accepted from the current peer, or empty. */
+#if defined(NETCHESSZX_FIXED_LOW_RAM)
+/* Fixed low-RAM addresses, so resident and overlay code share no symbol. */
+#define netchesszx_player_name_line \
+    ((char *)NETCHESSZX_LOWRAM_PLAYER_NAME_LINE_ADDR)
+#define netchesszx_peer_name ((char *)NETCHESSZX_LOWRAM_PEER_NAME_ADDR)
+#else
+extern char netchesszx_player_name_line[NETCHESS_PROTO_NAME_LINE_SIZE];
+extern char netchesszx_peer_name[NETCHESS_PLAYER_NAME_SIZE];
+#endif
+#define netchesszx_player_name \
+    (netchesszx_player_name_line + NETCHESS_PROTO_NAME_PREFIX_LEN)
+extern int8_t netchesszx_timezone;
+extern int8_t netchesszx_timezone_last;
+extern uint8_t netchesszx_rtc_available;
 
 #endif

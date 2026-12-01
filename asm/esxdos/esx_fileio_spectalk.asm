@@ -1,5 +1,10 @@
 ; esxDOS FILE I/O - copied from SpectalkZX 60_protocol_storage.asm method.
 ; Parameter passing via globals; callers set esx_buf/esx_count before I/O.
+; esx_handle stores the raw esxDOS handle + 1; zero means open failed.
+
+IFDEF NETCHESSZX_NEXT_BANKING
+INCLUDE "asm/next/extension_bank_layout.asm"
+ENDIF
 
 IFDEF ESX_FILEUI
 PUBLIC _esx_fclose
@@ -10,8 +15,10 @@ PUBLIC _esx_fopen
 PUBLIC _esx_fread
 PUBLIC _esx_fclose
 PUBLIC _esx_fcreate
+PUBLIC _esx_fcreate_new
 PUBLIC _esx_fwrite
 PUBLIC _esx_funlink
+PUBLIC _esx_mkdir
 ENDIF
 
 PUBLIC _esx_handle
@@ -38,14 +45,21 @@ _esx_fclose:
     push iy
     push ix
     ld a, (_esx_handle)
+    dec a
+IFDEF NETCHESSZX_NEXT_BANKING
+    DEFB 0xed, 0x91, 0x51, 0xff
+ENDIF
     rst 8
     defb 0x9B           ; F_CLOSE
+IFDEF NETCHESSZX_NEXT_BANKING
+    DEFB 0xed, 0x91, 0x51, next_extension_page
+ENDIF
     sbc a, a
     ld l, a
     jr esx_pop_ix_iy_ret
 
 ; void esx_opendir(const char *path) __z88dk_fastcall
-; Output: _esx_handle = dir handle (0 on error). Preserves IY and IX.
+; Output: _esx_handle = dir handle + 1 (0 on error). Preserves IY and IX.
 _esx_opendir:
     push iy
     push ix
@@ -53,11 +67,18 @@ _esx_opendir:
     pop ix
     ld b, 0x00          ; short-name entries only
     ld a, '*'
+IFDEF NETCHESSZX_NEXT_BANKING
+    DEFB 0xed, 0x91, 0x51, 0xff
+ENDIF
     rst 8
     defb 0xA3           ; F_OPENDIR
+IFDEF NETCHESSZX_NEXT_BANKING
+    DEFB 0xed, 0x91, 0x51, next_extension_page
+ENDIF
     jr nc, esx_open_ok
-    xor a
+    ld a, 0xff
 esx_open_ok:
+    inc a
     ld (_esx_handle), a
     jr esx_pop_ix_iy_ret
 
@@ -68,9 +89,16 @@ _esx_readdir:
     push iy
     push ix
     ld a, (_esx_handle)
+    dec a
     ld ix, (_esx_buf)
+IFDEF NETCHESSZX_NEXT_BANKING
+    DEFB 0xed, 0x91, 0x51, 0xff
+ENDIF
     rst 8
     defb 0xA4           ; F_READDIR
+IFDEF NETCHESSZX_NEXT_BANKING
+    DEFB 0xed, 0x91, 0x51, next_extension_page
+ENDIF
     jr c, esx_rd_none
     ld c, a
     ld b, 0
@@ -86,29 +114,49 @@ esx_pop_ix_iy_ret:
 
 ELSE
 
-; void esx_fopen(const char *path) __z88dk_fastcall
+; uint8_t esx_fopen(const char *path) __z88dk_fastcall
 ; Input: HL = path string
-; Output: _esx_handle = file handle (0 on error)
-; Preserves IY. Sets IX = HL (esxDOS needs both).
+; Output: _esx_handle = file handle + 1 (0 on error), L = 0 or esxDOS error
+; Preserves IY and IX. Sets IX = HL during esxDOS calls (esxDOS needs both).
 _esx_fopen:
     ld b, 0x01          ; FA_READ
     jr esx_open_common
 
 _esx_fcreate:
+IFDEF ESX_JOURNAL
+    ld b, 0x0F          ; FA_READ | FA_WRITE | FA_CREATE_AL: SAVE rereads TMP
+ELSE
     ld b, 0x0E          ; FA_WRITE | FA_CREATE_AL (0x02 write + 0x0C create/trunc)
+ENDIF
+    jr esx_open_common
 
+_esx_fcreate_new:
+    ld b, 0x06          ; FA_WRITE | FA_CREATE_NEW: never truncate an old file
+
+PUBLIC esx_open_common
 esx_open_common:
     push iy
     push ix
     push hl
     pop ix              ; IX = HL = path (esxDOS wants both)
     ld a, '*'           ; default drive
+IFDEF NETCHESSZX_NEXT_BANKING
+    DEFB 0xed, 0x91, 0x51, 0xff
+ENDIF
     rst 8
     defb 0x9A           ; F_OPEN
+IFDEF NETCHESSZX_NEXT_BANKING
+    DEFB 0xed, 0x91, 0x51, next_extension_page
+ENDIF
     jr nc, esx_open_ok
+    ld l, a
     xor a               ; error -> handle = 0
-esx_open_ok:
     ld (_esx_handle), a
+    jr esx_pop_ix_iy_ret
+esx_open_ok:
+    inc a
+    ld (_esx_handle), a
+    ld l, 0
     jr esx_pop_ix_iy_ret
 
 ; void esx_fread(void)
@@ -119,10 +167,17 @@ _esx_fread:
     push iy
     push ix
     ld a, (_esx_handle)
+    dec a
     ld ix, (_esx_buf)
     ld bc, (_esx_count)
+IFDEF NETCHESSZX_NEXT_BANKING
+    DEFB 0xed, 0x91, 0x51, 0xff
+ENDIF
     rst 8
     defb 0x9D           ; F_READ
+IFDEF NETCHESSZX_NEXT_BANKING
+    DEFB 0xed, 0x91, 0x51, next_extension_page
+ENDIF
     jr esx_io_epilogue
 
 ; uint8_t esx_fclose(void)
@@ -133,8 +188,15 @@ _esx_fclose:
     push iy
     push ix
     ld a, (_esx_handle)
+    dec a
+IFDEF NETCHESSZX_NEXT_BANKING
+    DEFB 0xed, 0x91, 0x51, 0xff
+ENDIF
     rst 8
     defb 0x9B           ; F_CLOSE
+IFDEF NETCHESSZX_NEXT_BANKING
+    DEFB 0xed, 0x91, 0x51, next_extension_page
+ENDIF
     sbc a, a
     ld l, a
     jr esx_pop_ix_iy_ret
@@ -147,10 +209,17 @@ _esx_fwrite:
     push iy
     push ix
     ld a, (_esx_handle)
+    dec a
     ld ix, (_esx_buf)
     ld bc, (_esx_count)
+IFDEF NETCHESSZX_NEXT_BANKING
+    DEFB 0xed, 0x91, 0x51, 0xff
+ENDIF
     rst 8
     defb 0x9E           ; F_WRITE
+IFDEF NETCHESSZX_NEXT_BANKING
+    DEFB 0xed, 0x91, 0x51, next_extension_page
+ENDIF
 
 esx_io_epilogue:
     jr nc, esx_io_ok
@@ -170,11 +239,36 @@ _esx_funlink:
     push hl
     pop ix
     ld a, '*'
+IFDEF NETCHESSZX_NEXT_BANKING
+    DEFB 0xed, 0x91, 0x51, 0xff
+ENDIF
     rst 8
     defb 0xAD           ; F_UNLINK
+IFDEF NETCHESSZX_NEXT_BANKING
+    DEFB 0xed, 0x91, 0x51, next_extension_page
+ENDIF
     ld bc, 1
     jr nc, esx_io_ok
     ld bc, 0
     jr esx_io_ok
+
+; void esx_mkdir(const char *path) __z88dk_fastcall
+; Existing-directory errors are intentionally left to the following F_OPEN.
+; Preserves IY and IX.
+_esx_mkdir:
+    push iy
+    push ix
+    push hl
+    pop ix
+    ld a, '*'
+IFDEF NETCHESSZX_NEXT_BANKING
+    DEFB 0xed, 0x91, 0x51, 0xff
+ENDIF
+    rst 8
+    defb 0xAA           ; F_MKDIR
+IFDEF NETCHESSZX_NEXT_BANKING
+    DEFB 0xed, 0x91, 0x51, next_extension_page
+ENDIF
+    jr esx_pop_ix_iy_ret
 
 ENDIF

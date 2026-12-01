@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Guard the broker-only MQTT ClientId contract on PC and Spectrum."""
+"""Guard the broker-only MQTT ClientId and CONNECT policy on PC/Spectrum."""
 
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ def main() -> None:
         encoding="utf-8"
     )
     session_h = (root / "src/spectrum/config/session.h").read_text(encoding="utf-8")
+    identity_h = (root / "src/spectrum/session/identity.h").read_text(encoding="utf-8")
     pc = (root / "src/pc/client/main_window.cpp").read_text(encoding="utf-8")
 
     room_match = re.search(r"#define NETCHESSZX_MQTT_CODE_MAX\s+(\d+)u", session_h)
@@ -36,19 +37,24 @@ def main() -> None:
         fail("missing Spectrum room limit")
     room_max = int(room_match.group(1))
     if (
-        "#define NETCHESSZX_SESSION_ROLE_HOST 0u" not in session_h
-        or "#define NETCHESSZX_SESSION_ROLE_JOIN 1u" not in session_h
+        "#define NETCHESSZX_SESSION_ROLE_HOST 0u" not in identity_h
+        or "#define NETCHESSZX_SESSION_ROLE_JOIN 1u" not in identity_h
     ):
         fail("Spectrum H/J role encoding no longer matches session roles")
     fixed = equ(asm, "mqtt_client_id_fixed")
     if fixed + room_max > 23:
         fail("Spectrum ClientId exceeds the portable 23-byte limit")
-    remaining = equ(asm, "mqtt_remaining_base")
-    packet = equ(asm, "mqtt_packet_base")
-    if remaining != fixed + 40 or packet != remaining + 2:
-        fail("Spectrum CONNECT lengths do not match the ClientId layout")
-    if 'DEFB 0, 4, "MQTT", 4, $06' not in asm:
-        fail("Spectrum retry identity requires CONNECT Clean Session")
+    if 'DEFB 0, 4, "MQTT", 4, $02' not in asm:
+        fail("Spectrum guest CONNECT must be clean and omit Will")
+    for token in (
+        "ld a, $26",
+        "ld (mqtt_packet_ovl + 9), a",
+        "jr z, mqtt_conn_finish",
+        "call _spectrum_append_u16",
+        "ld (mqtt_packet_ovl + 1), a",
+    ):
+        if token not in asm:
+            fail(f"Spectrum role-specific CONNECT misses {token}")
 
     try:
         client_body = asm.split("mqtt_client_id_begin:", 1)[1].split(
@@ -62,7 +68,8 @@ def main() -> None:
         "add a, a",
         "add a, 'H'",
         "_netchesszx_mqtt_code",
-        "_netchesszx_session_role",
+        "_spectrum_overlay_context + mqtt_connect_flags",
+        "mqtt_connect_will",
         "ld hl, ($5c78)",
         "ld a, h",
         "ld h, l",

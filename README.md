@@ -1,27 +1,23 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/shatranj-logo-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/shatranj-logo-light.png">
-    <img src="docs/assets/shatranj-logo-light.png" alt="Shatranj" width="520">
-  </picture>
+  <img src="docs/assets/shatranj-banner.png" alt="Shatranj" width="760">
 </p>
 
 <p align="center">
-  <strong>Network chess from 48K to modern desktops.</strong><br>
-  Direct TCP or MQTT · ZX Spectrum Classic and Next · Windows, macOS, and Linux
+  <strong>Online chess across the ZX Spectrum family and modern desktops.</strong><br>
+  Direct TCP or MQTT · ZX Spectrum Classic, Next, and Spectranext · Windows, macOS, and Linux
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.1-blue" alt="Version 1.1">
+  <img src="https://img.shields.io/badge/version-1.4-blue" alt="Version 1.4">
   <img src="https://img.shields.io/badge/protocols-Direct%20TCP%20%7C%20MQTT-2ea44f" alt="Protocols: Direct TCP and MQTT">
   <img src="https://img.shields.io/badge/desktop-Windows%20%7C%20macOS%20%7C%20Linux-41cd52" alt="Desktop: Windows, macOS, and Linux">
-  <img src="https://img.shields.io/badge/Spectrum-Classic%20%7C%20Next-d52b1e" alt="Spectrum: Classic and Next">
+  <img src="https://img.shields.io/badge/Spectrum-Classic%20%7C%20Next%20%7C%20Spectranext-d52b1e" alt="Spectrum: Classic, Next, and Spectranext">
   <img src="https://img.shields.io/badge/license-GPL--2.0-555" alt="License: GPL 2.0">
 </p>
 
 <p align="center">
   <a href="README.es.md">Español</a> ·
-  <a href="https://github.com/IgnacioMonge/Shatranj/releases/latest">Download</a> ·
+  <a href="https://github.com/IgnacioMonge/shatranj/releases/latest">Download</a> ·
   <a href="docs/README.md">Developer documentation</a> ·
   <a href="client/README.md">Qt client guide</a>
 </p>
@@ -29,9 +25,9 @@
 ---
 
 Shatranj lets two people play network chess from an original 48K Spectrum, a
-Spectrum Next, or the Qt desktop client on Windows, macOS, and Linux. Every
-client uses the same game protocol and chess rules, so any supported platform
-can play against any other.
+Spectrum Next, a Spectrum fitted with a Spectranext cartridge, or the Qt
+desktop client on Windows, macOS, and Linux. Every client uses the same game
+protocol and chess rules, so any supported platform can play against any other.
 
 Play Spectrum-to-Spectrum, Spectrum-to-desktop, or desktop-to-desktop. Use a
 direct connection when the guest can reach the host, or meet in an MQTT room
@@ -43,22 +39,46 @@ required.
 |  |  |
 | --- | --- |
 | **Play** | Spectrum ↔ Spectrum, Spectrum ↔ desktop, or desktop ↔ desktop |
-| **Connect** | Direct TCP without a broker, or MQTT through a shared broker and room |
-| **Platforms** | ZX Spectrum Classic, Spectrum Next, Windows, macOS, and Linux |
-| **In game** | Legal-move hints, clocks, history, chat, draw, resign, takeback, and save/restore |
-| **Consistent play** | The same rules, protocol, saved games, and session behavior on every client |
-| **Native retro builds** | TAP + OVL + DAT for Classic; one self-contained NEX for Next |
+| **Connect** | Direct TCP, MQTT through a shared broker and room, or MATCH on Spectranext |
+| **Platforms** | ZX Spectrum Classic, Spectrum Next, Spectranext, Windows, macOS, and Linux |
+| **In game** | Legal-move hints, clocks, history, chat, draw, resign, takeback, save/restore, and end-of-game statistics |
+| **Stockfish** | The desktop client can let Stockfish play your side against any opponent |
+| **Resilient** | Spectrum clients resume a game interrupted by a crash, reset, or power cut |
+| **Consistent play** | The same rules, protocol, and session behavior on every client |
+| **Native retro builds** | TAP + OVL + DAT for Classic and Spectranext; one self-contained NEX for Next |
+
+## What's new in 1.4 — Open Match
+
+- **Meet and play from your Spectrum.** MATCH brings an opponent lobby to
+  Spectranext: no IP addresses to exchange, router ports to open or MQTT room
+  to agree on. Choose a player in Shatranj and connect.
+- **Host a game your way.** Choose CREATE, your player name and whether you
+  play white or black. Other players see your name and colour in the lobby.
+- **Join a waiting opponent.** Choose JOIN to browse the live host list, then
+  press ENTER or SPACE on the player you want to challenge.
+- **Keep the full game.** MATCH includes the same clocks, chat, takebacks,
+  save/restore and statistics as other Shatranj games. DIRECT and MQTT still
+  connect Spectrums to the desktop clients, including Stockfish opponents.
+
+MATCH needs **Spectranext firmware 1.2 or later** and players on different
+public IP addresses. Older supported firmware keeps DIRECT and MQTT.
+Stockfish, recovery, statistics and existing saved games remain available.
+
+See the [release notes](https://github.com/IgnacioMonge/shatranj/releases/tag/v1.4)
+for downloads and the [changelog](CHANGELOG.md) for the complete changes.
 
 ## Contents
 
+- [What's new in 1.4 — Open Match](#whats-new-in-14--open-match)
 - [Platforms and protocols](#platforms-and-protocols)
 - [Download](#download)
+- [Installation](#installation)
 - [Quick start](#quick-start)
 - [Gallery](#gallery)
 - [Piece sets and board themes](#piece-sets-and-board-themes)
 - [Using Shatranj](#using-shatranj)
 - [Build from source](#build-from-source)
-- [Documentation for developers](#documentation-for-developers)
+- [Development](#development)
 - [Credits and license](#credits-and-license)
 
 ## Platforms and protocols
@@ -68,6 +88,7 @@ required.
 | Qt desktop | Windows, macOS, Linux | Direct TCP, MQTT | Platform package or executable |
 | ZX Spectrum Classic | 48K ZX Spectrum | Direct TCP, MQTT | `SHATRANJ.tap` + `SHATRANJ.OVL` + `SHATRANJ.DAT` |
 | Spectrum Next | ZX Spectrum Next | Direct TCP, MQTT | `SHATRANJ.nex` |
+| Spectranext | ZX Spectrum with Spectranext cartridge | Direct TCP, MQTT, MATCH (firmware 1.2+) | Direct launch or guided installer from the web |
 
 Direct TCP is a peer connection: the guest must be able to reach the host's
 address and port. MQTT avoids requiring a direct inbound connection; both
@@ -75,17 +96,68 @@ clients connect to the same broker and room instead.
 
 ### Spectrum hardware
 
-Network play on Spectrum uses a supported UART-to-ESP link with ESP-AT firmware
-1.7.6. The Classic build also needs divMMC/esxDOS to load its OVL and DAT
-companions. The Next release is self-contained, so only its NEX file needs to
-be copied to the target.
+Network play on Classic and Next uses a supported UART-to-ESP link with ESP-AT
+firmware. The Classic build also needs divMMC/esxDOS to load its OVL and
+DAT companions. A ZX-Uno-compatible UART requires ESP transmit flow control
+via CTS; [NetManZX](https://github.com/IgnacioMonge/NetManZX) configures the
+required setting. The Next release is self-contained, so only its NEX file
+needs to be copied. The Spectranext edition uses the cartridge's own
+networking, requires cartridge firmware 1.0 or later (1.2+ for MATCH), and
+starts from its web address, either directly or through a guided installer.
 
 ## Download
 
 Download ready-to-run builds from the
-[latest public release](https://github.com/IgnacioMonge/Shatranj/releases/latest).
+[latest public release](https://github.com/IgnacioMonge/shatranj/releases/latest).
 Choose the desktop package for your operating system, the three-file Classic
-set, or the self-contained Next NEX.
+set, or the self-contained Next NEX. The Spectranext edition starts from its
+web address instead; see [Spectranext cartridge](#spectranext-cartridge).
+
+## Installation
+
+### Desktop
+
+Download the package for Windows, macOS, or Linux, extract it if necessary,
+and start Shatranj. No Spectrum hardware is required for desktop-to-desktop
+games.
+
+### ZX Spectrum Classic
+
+Copy `SHATRANJ.tap`, `SHATRANJ.OVL`, and `SHATRANJ.DAT` into the same directory
+on the divMMC card, keep their names unchanged, and load `SHATRANJ.tap`.
+
+### Spectrum Next
+
+Copy `SHATRANJ.nex` to the Next SD card and launch it from the NextZXOS browser.
+
+### Spectranext cartridge
+
+1. Update the cartridge to **Spectranext firmware 1.0 or later** (older
+   firmware stops at `FIRMWARE OUTDATED: SEE README`), then configure the
+   cartridge and Wi-Fi using the
+   [official Spectranext instructions](https://docs.spectranext.net/tutorials/setting-up-mounts).
+2. In the Spectranext menu, select **Load Resource URL** and enter one of these
+   addresses:
+   - <code>https://ignaciomonge.github.io/shatranj/</code> to play straight
+     away without installing anything. Shatranj is downloaded from the web at
+     every start, so you always run the latest release.
+   - <code>https://ignaciomonge.github.io/shatranj/install/</code> to run the
+     guided installer, which installs Shatranj in the cartridge's local storage and
+     launches it. Afterwards, start `SHATRANJ.ZX` from local XFS; to update,
+     load the address again.
+3. Either way, your configuration and saved games stay in the cartridge's
+   local storage. Both ways of starting share them, and updates preserve them.
+4. To use **MATCH**, update to firmware **1.2 or later**. With older supported
+   firmware, LINK offers DIRECT and MQTT and shows `MATCH NEEDS FIRMWARE 1.2+`
+   when focused. A previously saved MATCH setup opens as DIRECT.
+
+<p align="center">
+  <img src="docs/screenshots/shatranj-1.2-spectranext-installer.png" alt="Shatranj 1.2 guided installer on Spectranext" width="400"><br>
+  <sub>The guided Spectranext resource installer.</sub>
+</p>
+
+A GitHub Release ZIP is not a mountable Spectranext resource; enter one of the
+HTTPS addresses above instead.
 
 ## Quick start
 
@@ -98,22 +170,23 @@ set, or the self-contained Next NEX.
    connection and then plays when the turn indicator allows it.
 6. Use the chat panel or the Spectrum text input to communicate during the game.
 
+### MATCH (Spectranext)
+
+Both players need a Spectranext cartridge with firmware 1.2 or later, on
+different public IP addresses. In Setup, select **LINK MATCH**. The host
+chooses **CREATE**, a name and a colour, then starts; its lobby entry shows
+`NAME (W)` or `NAME (B)`. The other player chooses **JOIN**, starts, selects
+that host with UP/DOWN and presses ENTER or SPACE. BREAK cancels.
+
+MATCH pairs the cartridges through the firmware service, then uses Shatranj's
+DIRECT game protocol. To play against Classic, Next or Qt, select DIRECT or
+MQTT on both clients.
+
 ### Direct TCP
 
 The host listens on the configured TCP port. Share that endpoint with the
 guest and make sure firewalls and routing allow the connection. Direct mode
 does not use an MQTT broker.
-
-On Sprinter, NETWORK → DIRECT offers HOST and JOIN. HOST takes a port and
-WHITE/BLACK (WHITE by default), displays the local IP, and waits for a guest.
-It starts a fresh game automatically after the handshake and returns to the
-same listening port after the guest leaves. ESC while waiting, DISCONNECT,
-or exiting stops hosting. JOIN retains its address and port fields. `NETPORT`
-seeds the port; otherwise the build's `PORT` value is used (default 5000).
-HOST requires `CAP_LISTEN` from the loaded uNet DLL; JOIN and MQTT do not.
-See [S7 tester notes](docs/sprinter-testnotes/S7.md#direct-host-acceptance) for
-artifacts and validation: ESP Direct runtime acceptance is currently blocked
-by RXF_LOST; hardware checks remain pending.
 
 ### MQTT
 
@@ -122,27 +195,101 @@ peer connection is inconvenient, provided both clients can reach that broker.
 
 ## Gallery
 
+### New in 1.4 — MATCH on Spectranext
+
+Captured from the 1.4 release in FuseX, showing the Spectranext edition.
+
+<table>
+  <tr>
+    <td align="center" width="50%"><strong>Choose MATCH in Setup</strong><br><img src="docs/screenshots/shatranj-1.4-spectranext-match-setup.png" alt="Shatranj 1.4 Spectranext setup with JOIN and MATCH selected" width="400"></td>
+    <td align="center" width="50%"><strong>Host your own game</strong><br><img src="docs/screenshots/shatranj-1.4-spectranext-match-host.png" alt="Shatranj 1.4 MATCH host waiting for an opponent" width="400"></td>
+  </tr>
+  <tr>
+    <td align="center" width="50%"><strong>Find a waiting opponent</strong><br><img src="docs/screenshots/shatranj-1.4-spectranext-match-lobby.png" alt="Shatranj 1.4 MATCH host list showing player names and colours" width="400"></td>
+    <td align="center" width="50%"><strong>Paired and playing</strong><br><img src="docs/screenshots/shatranj-1.4-spectranext-match-game.png" alt="Shatranj 1.4 game between two players connected through MATCH" width="400"></td>
+  </tr>
+</table>
+
+### New in 1.3
+
+<table>
+  <tr>
+    <td align="center" width="50%"><strong>Stockfish playing your side (macOS)</strong><br><img src="docs/screenshots/shatranj-1.3-qt-stockfish.jpg" alt="Shatranj 1.3 Qt client on macOS with Stockfish playing and the game statistics shown" width="400"></td>
+    <td align="center" width="50%"><strong>Preferences: Stockfish engine</strong><br><img src="docs/screenshots/shatranj-1.3-qt-preferences.png" alt="Shatranj 1.3 Preferences dialog with the Stockfish engine settings" width="400"></td>
+  </tr>
+  <tr>
+    <td align="center" width="50%"><strong>End-of-game statistics</strong><br><img src="docs/screenshots/shatranj-1.3-classic-stats.png" alt="Shatranj 1.3 end-of-game statistics on ZX Spectrum Classic" width="400"></td>
+    <td align="center" width="50%"><strong>Playing Stockfish from a Spectrum</strong><br><img src="docs/screenshots/shatranj-1.3-classic-stockfish.png" alt="Shatranj 1.3 on ZX Spectrum Classic playing Stockfish through the macOS client" width="400"></td>
+  </tr>
+  <tr>
+    <td align="center" width="50%"><strong>Player names and the rolling menu</strong><br><img src="docs/screenshots/shatranj-1.3-next-names-menu.png" alt="Shatranj 1.3 player names and the OFFER menu group on Spectrum Next" width="400"></td>
+    <td align="center" width="50%"><strong>Resuming after a power cut</strong><br><img src="docs/screenshots/shatranj-1.3-next-resume.png" alt="Shatranj 1.3 asking to resume the last game on Spectrum Next" width="400"></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2"><strong>What's new, from the About screen</strong><br><img src="docs/screenshots/shatranj-1.3-classic-whats-new.png" alt="Shatranj 1.3 what's new page on ZX Spectrum Classic" width="400"></td>
+  </tr>
+</table>
+
 ### Desktop
 
-| macOS — MQTT game | Windows — MQTT game | Linux — takeback |
-| --- | --- | --- |
-| ![Shatranj 1.1 Qt client on macOS during an MQTT game](docs/screenshots/shatranj-qt-macos.png) | ![Shatranj 1.1 Qt client on Windows during an MQTT game](docs/screenshots/shatranj-qt-windows.jpg) | ![Shatranj 1.1 Qt client on Linux confirming a takeback](docs/screenshots/shatranj-qt-linux.jpg) |
+<table>
+  <tr>
+    <td align="center" width="50%"><strong>macOS — Direct guest</strong><br><img src="docs/screenshots/shatranj-1.2-qt-macos.jpg" alt="Shatranj 1.2 Qt client on macOS in a Direct game" width="400"></td>
+    <td align="center" width="50%"><strong>Windows — MQTT game</strong><br><img src="docs/screenshots/shatranj-1.2-qt-windows.png" alt="Shatranj 1.2 Qt client on Windows during an MQTT game" width="400"></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2"><strong>Linux — restored game</strong><br><img src="docs/screenshots/shatranj-1.2-qt-linux.jpg" alt="Shatranj 1.2 Qt client on Linux with a restored game" width="400"></td>
+  </tr>
+</table>
 
-### Spectrum
+### ZX Spectrum Classic
 
-| ZX Spectrum Classic — Direct | Spectrum Next — MQTT |
-| --- | --- |
-| ![Shatranj 1.1 Direct game on ZX Spectrum Classic](docs/screenshots/shatranj-classic-game.png) | ![Shatranj 1.1 MQTT game on Spectrum Next](docs/screenshots/shatranj-next-game.png) |
+<table>
+  <tr>
+    <td align="center" width="50%"><strong>Setup and live preview</strong><br><img src="docs/screenshots/shatranj-1.2-classic-setup.png" alt="Shatranj 1.2 setup on ZX Spectrum Classic" width="400"></td>
+    <td align="center" width="50%"><strong>Network game</strong><br><img src="docs/screenshots/shatranj-1.2-classic-game.png" alt="Shatranj 1.2 network game on ZX Spectrum Classic" width="400"></td>
+  </tr>
+  <tr>
+    <td align="center"><strong>About</strong><br><img src="docs/screenshots/shatranj-1.2-classic-about.png" alt="Shatranj 1.2 About screen on ZX Spectrum Classic" width="400"></td>
+    <td align="center"><strong>Alternative board theme</strong><br><img src="docs/screenshots/shatranj-1.2-classic-theme.png" alt="Shatranj 1.2 alternative board theme on ZX Spectrum Classic" width="400"></td>
+  </tr>
+</table>
+
+### Spectrum Next
+
+<table>
+  <tr>
+    <td align="center" width="50%"><strong>Setup with hardware sprites</strong><br><img src="docs/screenshots/shatranj-1.2-next-setup.png" alt="Shatranj 1.2 setup on Spectrum Next" width="400"></td>
+    <td align="center" width="50%"><strong>Direct game and chat</strong><br><img src="docs/screenshots/shatranj-1.2-next-chat.png" alt="Shatranj 1.2 Direct game and chat on Spectrum Next" width="400"></td>
+  </tr>
+  <tr>
+    <td align="center" width="50%"><strong>Green board theme</strong><br><img src="docs/screenshots/shatranj-1.2-next-theme-save.png" alt="Shatranj 1.2 green board theme on Spectrum Next" width="400"></td>
+    <td align="center" width="50%"><strong>In-game options</strong><br><img src="docs/screenshots/shatranj-1.2-next-in-game-options.png" alt="Shatranj 1.2 in-game options on Spectrum Next" width="400"></td>
+  </tr>
+</table>
+
+### Spectranext
+
+<table>
+  <tr>
+    <td align="center" width="50%"><strong>Legal-move hints</strong><br><img src="docs/screenshots/shatranj-1.2-spectranext-hints.png" alt="Shatranj 1.2 legal-move hints on Spectranext" width="400"></td>
+    <td align="center" width="50%"><strong>Red and white theme</strong><br><img src="docs/screenshots/shatranj-1.2-spectranext-promotion.png" alt="Shatranj 1.2 red and white board theme on Spectranext" width="400"></td>
+  </tr>
+  <tr>
+    <td align="center" width="50%"><strong>Saved games</strong><br><img src="docs/screenshots/shatranj-1.2-spectranext-saved-games.png" alt="Shatranj 1.2 saved-game browser on Spectranext" width="400"></td>
+    <td align="center" width="50%"><strong>In-game options</strong><br><img src="docs/screenshots/shatranj-1.2-spectranext-tab-options.png" alt="Shatranj 1.2 in-game options on Spectranext" width="400"></td>
+  </tr>
+</table>
 
 ## Piece sets and board themes
 
 Themes and pieces are selected during Spectrum game setup.
 
-### ZX Spectrum Classic
+### ZX Spectrum Classic and Spectranext
 
-The classic client includes three 16×16 piece sets — **BRRY**, **SPCY**, and
-**PIXL** — plus five board palettes: **Classic**, **Blue**, **Green**, **Cyan**,
-and **Magenta**.
+The Classic and Spectranext clients include three 16×16 piece sets — **BRRY**,
+**SPCY**, and **PIXL** — plus five board palettes: **Classic**, **Blue**,
+**Green**, **Cyan**, and **Magenta**.
 
 <table>
   <tr>
@@ -174,8 +321,17 @@ sets — **California**, **MPChess**, and **TotoY** — and five RGB333 board th
 
 ## Using Shatranj
 
-The host owns game start and reset; the guest joins the running session.
-Moves are accepted only from the side whose turn is shown.
+The host starts the game; either player can request a draw, takeback or
+restoration of a compatible saved game. Moves are accepted only from the
+side whose turn is shown.
+
+Games finish without an automatic rematch. Only the host asks for a new
+game. Spectrum shows the result, then on the next key the host sees
+`S:STATS  RESTART? Y/N` and the guest `S:STATS  WAITING OPPONENT`: S opens
+statistics, any key returns, and the host's Y requests a restart. Declining a
+new game, or BREAK, ends the session for both players. Qt offers
+**Game stats** to both players and **Restart Game** to the host. Statistics include completed-turn times
+and captured pieces; loaded games start a partial sample.
 
 ### Desktop controls
 
@@ -186,7 +342,10 @@ Moves are accepted only from the side whose turn is shown.
 | Send text or a coordinate move | Type in the chat/input line and press Enter |
 | Save or restore | Use the save/load buttons or `/save [name]` and `/load [name]` |
 | Inspect traffic | Open **Log** to view readable RX/TX protocol messages |
-| Change appearance | Open **Settings** for board, pieces, notation, and hints |
+| Change appearance or your name | Open **Preferences** (gear button, Ctrl+, or Cmd+,) for board, pieces, hints, player name, and Stockfish |
+| Let Stockfish play your side | Install it in **Preferences > Engine** (optionally with a pause before each move), then press the **♞** button next to the gear; it turns violet while Stockfish plays |
+| See statistics | Press **Game stats** (bar-chart button) during or after the game |
+| Read the manual | Press **?** or F1 |
 
 The client remembers connection settings and recent valid Direct guest
 addresses. It also shows game, turn, and move clocks.
@@ -203,9 +362,13 @@ addresses. It also shows game, turn, and move clocks.
 | Open and submit text input | Enter |
 | Open the in-game menu | **EDIT** (`Caps Shift` + `1` on a classic keyboard) |
 | FILE menu | `Q`/`A` selects a slot; Enter/Space loads or saves; `E` erases |
+| After a game | `S` opens the statistics; the host answers `RESTART? Y/N` |
+| About screen | `C` shows what is new (Classic and Spectranext) |
 
-The in-game menu provides **FILE**, **DISCONNECT**, **RESET**, **FLIP**,
-**THEME**, and **ABOUT**. In the menu, use Left/Right or `O`/`P`, then
+The in-game menu has the **FILE**, **FLIP**, and **ABOUT** tabs and three
+rolling groups: **NTWRK** (disconnect, reset), **OFFER** (takeback, draw,
+resign), and **THEME** (board, piece set, hints). Use Left/Right or `O`/`P` to
+choose a tab or group, Up/Down or `Q`/`A` to cycle a group's actions, then
 Space/Enter.
 
 ### Text commands
@@ -217,10 +380,13 @@ Space/Enter.
 | `/resign` | Resign the current game | Qt and Spectrum |
 | `/takeback` | Request undo of the last move | Qt and Spectrum |
 | `/save [name]` | Save the current position locally | Qt; use FILE on Spectrum |
-| `/load [name]` | Request restoration of a saved position | Qt host; use FILE as host on Spectrum |
+| `/load [name]` | Request restoration of a saved position | Qt; use FILE on Spectrum |
 
 Any other submitted text is sent as chat. Qt asks for `q`, `r`, `b`, or `n`
-on promotion; Spectrum clients promote to a queen automatically.
+on promotion; Spectrum clients promote to a queen automatically. The Spectrum
+menu's OFFER group sends the same `/takeback`, `/draw`, and `/resign`
+commands. While Stockfish plays your side, Qt refuses those three: the
+decisions belong to the engine.
 
 ## Build from source
 
@@ -229,73 +395,25 @@ The repository Makefile is the supported entry point:
 ```sh
 make tap              # classic TAP + OVL + DAT
 make nex              # self-contained Spectrum Next NEX
-make zxnext           # build NEX and run the Next emulator with ESP8266
+make zxnext           # build and launch Next with the ESP-enabled MAME
+make exe              # Sprinter EXE and uNet libraries
 make client-test      # Qt build and tests
-make client           # Qt release packaging
 make test             # shared and Spectrum host tests
 ```
 
 `make tap` writes the Classic files to `release/`; keep its TAP, OVL, and DAT
 together. `make nex` writes the self-contained Next image to
-`release/Next/SHATRANJ.nex`. Configured Spectrum builds accept:
+`release/Next/SHATRANJ.nex`.
 
-```sh
-PORT=5000 MQTT_HOST=broker.example MQTT_PORT=1883 MQTT_CODE=ABC123 make tap
-```
+See the [ZX Next emulator guide](docs/zxnext-emulator.md) for the local
+MAME and ROM setup. The Sprinter distribution includes
+[English](readme.txt) and [Russian](readmeru.txt) player guides.
 
-`make zxnext` launches the Next build with ESP8266 emulation in its own MAME
-profile. See [`docs/zxnext-emulator.md`](docs/zxnext-emulator.md) for the
-emulator build, first-run ROM preparation and network testing.
+## Development
 
-For prerequisites, the Qt development loop, and platform-specific packaging,
-see [`client/README.md`](client/README.md). The complete validation and release
-procedure lives in [`docs/maintenance.md`](docs/maintenance.md).
-
-## Documentation for developers
-
-### Layering
-
-```text
-user input
-  -> Spectrum app FSM or Qt controller
-  -> Direct/MQTT session policy
-  -> shared payload grammar and chess rules
-  -> ESP-UART or Qt TCP/MQTT transport
-  -> peer validation, ACK/NACK, and board update
-  -> UI feedback
-```
-
-Portable common C owns chess, protocol construction/parsing, MQTT grammar,
-session reducers, and the save-game wire format. The Spectrum clients keep
-compact production FSMs; the Qt application adapts the same contracts to
-desktop networking, persistence, and Widgets UI. Transcript tests judge the
-implementations against the same target-neutral behavior.
-
-### Repository map
-
-| Path | Responsibility |
-| --- | --- |
-| `src/common/` | Shared chess, protocol, MQTT, session, and save-game code |
-| `src/spectrum/` | Classic/Next application, board, setup, session, transport, UI, and overlays |
-| `asm/` | Z80 rendering, UART, esxDOS, overlay, and low-level runtime code |
-| `src/pc/`, `client/` | Desktop core, Qt Widgets client, build presets, and packaging |
-| `assets/` | Runtime fonts, sprites, piece sets, and generated asset sources |
-| `tests/` | Host, transcript, layering, ABI, size, and desktop tests |
-| `tools/` | Asset generation, guards, packaging helpers, and size reports |
-
-### Canonical documents
-
-- [`docs/README.md`](docs/README.md): documentation index and reading order.
-- [`docs/wire-contract.md`](docs/wire-contract.md): normative Direct/MQTT wire contract.
-- [`docs/session-core-contract.md`](docs/session-core-contract.md): shared session semantics and state transitions.
-- [`docs/source-layout.md`](docs/source-layout.md): source ownership and layer boundaries.
-- [`docs/architecture-decisions.md`](docs/architecture-decisions.md): durable architectural decisions.
-- [`docs/maintenance.md`](docs/maintenance.md): validation, release, and hardware-test policy.
-- [`docs/zesarux-zxespemu.md`](docs/zesarux-zxespemu.md): local software integration loop for Classic and Next.
-
-The wire and session contracts are authoritative; this README intentionally
-does not duplicate their complete grammar. A lost link ends the active
-session, and a later connection starts a fresh handshake.
+See the [developer documentation](docs/README.md) for build requirements,
+architecture, protocol specifications, and validation. Desktop-specific build
+instructions are in the [Qt client guide](client/README.md).
 
 ## Credits and license
 
@@ -303,17 +421,17 @@ session, and a later connection starts a fresh handshake.
 - **SPCY pieces:** based on [Chess Pieces](https://spicygame.itch.io/chess-pieces) by [Spicy Game](https://spicygame.itch.io).
 - **PIXL pieces:** based on [Pixel Art Chess Pieces](https://benrosen.github.io/posts/pixel-art-chess-pieces/) by [Ben Rosen](https://benrosen.github.io).
 - **Ikkle font:** [Ikkle 4](https://www.dafont.com/es/ikkle-4.font) by Brixdee, used as the basis for the compact Spectrum UI text.
-- **mcu-max:** MIT-licensed low-resource chess engine by [Gissio](https://github.com/Gissio), retained with its upstream license.
 - Third-party source and art retain their upstream licenses and notices.
 
 Shatranj is free software released under the
-[GNU General Public License v2.0](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html).
+[GNU General Public License v2.0](LICENSE). Third-party terms are listed in
+[the notices file](THIRD_PARTY_NOTICES.md).
 
 ## Author
 
 **M. Ignacio Monge Garcia — 2026**
 
 Issues and contributions are welcome in the
-[official repository](https://github.com/IgnacioMonge/Shatranj).
+[official repository](https://github.com/IgnacioMonge/shatranj).
 
 <p align="center"><sub>Connecting the ZX Spectrum to online chess since 2026.</sub></p>

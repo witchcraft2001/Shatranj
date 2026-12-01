@@ -20,6 +20,24 @@
       "reason": "BOARD apply overlay mutates the resident board singleton."
     },
     {
+      "path": "src/spectrum/overlay/recovery_ovl.c",
+      "symbol": "side_to_move",
+      "owner": "board",
+      "reason": "RECOVERY RETIRE reads the live position; the BOARD snapshot helper would be a nested overlay call."
+    },
+    {
+      "path": "src/spectrum/overlay/recovery_ovl.c",
+      "symbol": "castle_rights",
+      "owner": "board",
+      "reason": "RECOVERY RETIRE reads the live position; the BOARD snapshot helper would be a nested overlay call."
+    },
+    {
+      "path": "src/spectrum/overlay/recovery_ovl.c",
+      "symbol": "ep_square",
+      "owner": "board",
+      "reason": "RECOVERY RETIRE reads the live position; the BOARD snapshot helper would be a nested overlay call."
+    },
+    {
       "path": "src/spectrum/overlay/direct_ovl.c",
       "symbol": "line_buf",
       "owner": "transport/direct",
@@ -78,6 +96,30 @@
       "symbol": "direct_rx_payload_len",
       "owner": "transport/direct",
       "reason": "DIRECT overlay updates resident receive payload state."
+    },
+    {
+      "path": "src/spectrum/overlay/direct_ovl.c",
+      "symbol": "direct_rx_discard",
+      "owner": "transport/direct",
+      "reason": "DIRECT overlay tracks rejection of an oversized Spectranext stream frame until its newline."
+    },
+    {
+      "path": "src/spectrum/overlay/direct_ovl.c",
+      "symbol": "spxn_direct_pending_cursor",
+      "owner": "transport/direct-test",
+      "reason": "DIRECT host tests share the staged Spectranext receive cursor with the resident transport."
+    },
+    {
+      "path": "src/spectrum/overlay/direct_ovl.c",
+      "symbol": "spxn_direct_pending_length",
+      "owner": "transport/direct-test",
+      "reason": "DIRECT host tests share the staged Spectranext receive length with the resident transport."
+    },
+    {
+      "path": "src/spectrum/overlay/direct_ovl.c",
+      "symbol": "spxn_direct_pending_scratch",
+      "owner": "transport/direct-test",
+      "reason": "DIRECT host tests share the staged Spectranext receive bytes with the resident transport."
     },
     {
       "path": "src/spectrum/overlay/direct_ovl.c",
@@ -147,9 +189,21 @@
     },
     {
       "path": "src/spectrum/overlay/gui_log_ovl.c",
-      "symbol": "chat_line_count",
-      "owner": "ui/gui-log",
-      "reason": "GUI_LOG overlay owns cold mutation of chat log counters."
+      "symbol": "spectrum_gui_board_pieces_visible",
+      "owner": "ui/gui",
+      "reason": "Spectranext GUI_LOG owns the cold board reveal animation outside resident code."
+    },
+    {
+      "path": "src/spectrum/overlay/gui_log_ovl.c",
+      "symbol": "spectrum_gui_about_visible_state",
+      "owner": "ui/gui",
+      "reason": "Spectranext GUI_LOG restores cold side-panel visibility outside nested overlay paths."
+    },
+    {
+      "path": "src/spectrum/overlay/gui_log_ovl.c",
+      "symbol": "spectrum_gui_side_panels_visible_state",
+      "owner": "ui/gui",
+      "reason": "Spectranext GUI_LOG restores cold side-panel visibility outside nested overlay paths."
     },
     {
       "path": "src/spectrum/overlay/menu_logic_ovl.c",
@@ -204,6 +258,24 @@
       "symbol": "mqtt_stream_len",
       "owner": "transport/mqtt",
       "reason": "MQTT_CONNECT overlay uses resident MQTT transparent stream state."
+    },
+    {
+      "path": "src/spectrum/overlay/mqtt_connect_ovl.c",
+      "symbol": "mqtt_stream_active",
+      "owner": "transport/mqtt",
+      "reason": "MQTT_CONNECT packet wait stops when a PUBACK failure aborts the resident stream."
+    },
+    {
+      "path": "src/spectrum/overlay/mqtt_connect_ovl.c",
+      "symbol": "mqtt_payload_count",
+      "owner": "transport/mqtt",
+      "reason": "MQTT_CONNECT packet wait queues PUBLISH payloads seen before CONNACK/SUBACK."
+    },
+    {
+      "path": "src/spectrum/overlay/mqtt_connect_ovl.c",
+      "symbol": "mqtt_payload_head",
+      "owner": "transport/mqtt",
+      "reason": "MQTT_CONNECT packet wait queues PUBLISH payloads seen before CONNACK/SUBACK."
     },
     {
       "path": "src/spectrum/overlay/mqtt_connect_ovl.c",
@@ -278,6 +350,12 @@
       "reason": "INPUT_EDIT overlay owns cold input history navigation."
     },
     {
+      "path": "src/spectrum/overlay/input_edit_ovl.c",
+      "symbol": "spectrum_gui_about_visible_state",
+      "owner": "ui/gui",
+      "reason": "INPUT_EDIT paints the input row itself and must not draw over the About pages."
+    },
+    {
       "path": "src/spectrum/overlay/saveload_ovl.c",
       "symbol": "esx_handle",
       "owner": "saveload/esxdos",
@@ -300,6 +378,36 @@
       "symbol": "esx_result",
       "owner": "saveload/esxdos",
       "reason": "SAVELOAD overlay links esxDOS file I/O state from its overlay-local asm object."
+    },
+    {
+      "path": "src/spectrum/overlay/config_ovl.c",
+      "symbol": "esx_handle",
+      "owner": "config/esxdos",
+      "reason": "CONFIG overlay links esxDOS file I/O state from its overlay-local asm object."
+    },
+    {
+      "path": "src/spectrum/overlay/config_ovl.c",
+      "symbol": "esx_buf",
+      "owner": "config/esxdos",
+      "reason": "CONFIG overlay links esxDOS file I/O state from its overlay-local asm object."
+    },
+    {
+      "path": "src/spectrum/overlay/config_ovl.c",
+      "symbol": "esx_count",
+      "owner": "config/esxdos",
+      "reason": "CONFIG overlay links esxDOS file I/O state from its overlay-local asm object."
+    },
+    {
+      "path": "src/spectrum/overlay/config_ovl.c",
+      "symbol": "esx_result",
+      "owner": "config/esxdos",
+      "reason": "CONFIG overlay links esxDOS file I/O state from its overlay-local asm object."
+    },
+    {
+      "path": "src/spectrum/overlay/config_ovl.c",
+      "symbol": "setup_config_record",
+      "owner": "app/setup",
+      "reason": "CONFIG serializes the connection record in Setup's phase-exclusive workspace."
     },
     {
       "path": "src/spectrum/overlay/fileui_ovl.c",

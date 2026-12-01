@@ -1,47 +1,64 @@
-# Documentación técnica de Shatranj
+# Compilar Shatranj
 
 [English](README.md) · [Guía de usuario](../README.es.md) · [Guía del cliente Qt](../client/README.es.md)
 
-Este directorio contiene la documentación de ingeniería mantenida para
-Shatranj 1.1. Los dos contratos normativos son deliberadamente independientes
-del transporte y del cliente:
+El repositorio incluye el código compartido del juego, los cuatro clientes,
+recursos, herramientas de empaquetado y pruebas. Los paquetes listos para usar
+están en la [última release](https://github.com/IgnacioMonge/shatranj/releases/latest).
 
-- [`wire-contract.md`](wire-contract.md): payloads, framing TCP Direct por
-  líneas, topics MQTT, intercambio restore y reglas de compatibilidad.
-- [`session-core-contract.md`](session-core-contract.md): estado de sesión,
-  reducers, reintentos, acknowledgements y semántica entre clientes.
+## Requisitos
 
-## Arquitectura y responsabilidades
+- GNU Make, una shell POSIX y un compilador C99 para las pruebas de host.
+- Python 3.10 o posterior con Pillow para generar recursos y probar herramientas.
+- z88dk `v24860-762578732` para Spectrum. CI fija esa versión de la herramienta.
+- Qt 6, CMake y un compilador C++ compatible para escritorio; consulta las
+  [instrucciones por plataforma](../client/README.es.md).
+- El SDK del driver SpectraNext para el cartucho, indicado mediante `SPXN_DIR`.
 
-- [`source-layout.md`](source-layout.md): límites y propiedad de los módulos.
-- [`architecture-decisions.md`](architecture-decisions.md): decisiones
-  transversales aceptadas y su motivo.
-- [`maintenance.md`](maintenance.md): reglas soportadas de build, validación y
-  mantenimiento de releases.
+## Compilación y pruebas
 
-La implementación es común para Qt Windows/macOS/Linux, ZX Spectrum Classic y
-Spectrum Next. El C común posee las reglas de ajedrez, protocolo, sesión y
-formato de guardado; el código de escritorio las adapta a Qt y los clientes
-Spectrum usan su runtime compacto por target. El parseo y la construcción del
-protocolo deben permanecer en common; los dos contratos anteriores son la
-fuente de verdad.
-
-## Puntos de entrada de compilación y validación
-
-Ejecuta desde la raíz del repositorio:
+Ejecuta los targets desde la raíz del repositorio:
 
 ```sh
-make test          # pruebas de host
-make client-test   # build y pruebas Qt
-make tap           # TAP/OVL/DAT de Classic
-make nex           # NEX autocontenido de Next
-make full-check    # guards cross-target de release
+make test          # Pruebas de host y vectores Z80
+make client-test   # Compilar y probar el cliente Qt
+make tap           # Classic: release/SHATRANJ.tap, .OVL y .DAT
+make nex           # Next: NEX autocontenido
+make client        # Empaquetar el cliente de escritorio
+make full-check    # Host, límites de módulos, ABI y memoria
 ```
 
-El cliente Linux está soportado y probado; se compila contra el Qt del sistema.
-El workflow **Build Linux AppImage** empaqueta x86_64, conserva los artefactos
-de ejecuciones manuales y adjunta el paquete a una release publicada. Las
-variables de configuración Spectrum son `PORT`, `MQTT_HOST`, `MQTT_PORT`
-y `MQTT_CODE`; úsalas solo para un build Spectrum configurado. El flujo
-público Qt usa CMake mediante los targets del repositorio; no documentamos
-fallback qmake ni CMake raw.
+`full-check` ya recompila Classic y Next. Para paquetes de release se usa
+`make release-check`: las mismas comprobaciones con el presupuesto de
+optimización del compilador de release. Conserva juntos el TAP, OVL y DAT
+de Classic de una misma compilación.
+
+Instalador y paquetes HTTP(S) de Spectranext:
+
+```sh
+make spectranext-port-build spectranext-direct SPXN_DIR=/path/to/SpectraNext/driver
+make spectranext-pages SPXN_DIR=/path/to/SpectraNext/driver
+```
+
+La [guía de arranque HTTP(S)](spectranext-direct.md) explica la distribución de
+recursos y los requisitos de firmware. Puedes pasar `PORT`, `MQTT_HOST`,
+`MQTT_PORT` y `MQTT_CODE` a Make para generar paquetes Spectrum preconfigurados.
+
+## Mapa del código
+
+| Directorio | Contenido |
+| --- | --- |
+| `src/common/` | Ajedrez, protocolo, sesión y formato de partidas compartidos |
+| `src/spectrum/`, `asm/` | Runtime Spectrum, overlays y ensamblador por plataforma |
+| `src/pc/`, `client/` | Aplicación Qt y entradas de compilación de escritorio |
+| `assets/` | Gráficos, fuentes e iconos del juego |
+| `tools/`, `packaging/` | Generación de recursos, validación y empaquetado |
+| `tests/` | Pruebas de regresión y fixtures |
+
+## Referencia
+
+- [Protocolo de red](wire-contract.md): mensajes Direct TCP y MQTT, y compatibilidad.
+- [Comprobaciones ABI](abi-guard.md): contratos de overlays Classic y Next.
+- [Comprobaciones de tamaño](size-report.md): límites de memoria y referencias.
+- [1.4 Open Match](releases/1.4.md): notas de la release.
+- [Changelog](../CHANGELOG.md): cambios publicados y pendientes.

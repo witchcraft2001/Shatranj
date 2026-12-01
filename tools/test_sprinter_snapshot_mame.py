@@ -54,7 +54,7 @@ addresses = {
     "RESUME": resident["_sprinter_resume_state"],
 }
 lua += "\n" + "\n".join(f"local {name}={value}" for name, value in addresses.items()) + "\n"
-event_source = (root / "src/spectrum/session/event.h").read_text().split("} netchesszx_session_event_t", 1)[0]
+event_source = (root / "src/sprinter/compat/spectrum/session/event.h").read_text().split("} netchesszx_session_event_t", 1)[0]
 events = [line.strip().split(" ")[0].rstrip(",") for line in event_source.splitlines()
           if line.startswith("    NETCHESSZX_SESSION_EVENT_")]
 for event in ("RQ", "RY", "RN", "RS", "RA"):

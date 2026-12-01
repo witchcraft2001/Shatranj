@@ -1,5 +1,6 @@
 #include "mqtt_session_transcripts.h"
 
+#include "common/protocol/platform_protocol.h"
 #include "common/session/session.h"
 
 #define CHAT_MAX_SAMPLE "123456789012345678901234567890123456789012"
@@ -34,40 +35,39 @@
 
 #define OBS_SEND(text, route_value, retain_value, id) \
     {(text), 0u, MQTT_OBSERVE_SEND, 0u, 0u, (route_value), \
-     (retain_value), (id)}
+     (retain_value), (id), 0u}
 #define OBS_SEND_NACK_COMPAT(text, route_value, retain_value, id) \
     {(text), 0u, MQTT_OBSERVE_SEND, 0u, \
      MQTT_OBSERVE_DETAIL_NACK_COMPAT, (route_value), \
-     (retain_value), (id)}
-#define OBS_SEND_NACK_ROUTE_COMPAT(text, route_value, retain_value, id) \
-    {(text), 0u, MQTT_OBSERVE_SEND, 0u, \
-     MQTT_OBSERVE_DETAIL_NACK_ROUTE_COMPAT, (route_value), \
-     (retain_value), (id)}
+     (retain_value), (id), 0u}
 #define OBS_TIMER_SET(timer, ticks) \
-    {0, (ticks), MQTT_OBSERVE_TIMER_SET, (timer), 0u, 0u, 0u, 0u}
+    {0, (ticks), MQTT_OBSERVE_TIMER_SET, (timer), 0u, 0u, 0u, 0u, 0u}
 #define OBS_TIMER_CANCEL(timer) \
-    {0, 0u, MQTT_OBSERVE_TIMER_CANCEL, (timer), 0u, 0u, 0u, 0u}
+    {0, 0u, MQTT_OBSERVE_TIMER_CANCEL, (timer), 0u, 0u, 0u, 0u, 0u}
 #define OBS_INTERNAL_TIMER_SET(timer, ticks) \
     {0, (ticks), MQTT_OBSERVE_TIMER_SET, (timer), \
-     MQTT_OBSERVE_DETAIL_INTERNAL, 0u, 0u, 0u}
+     MQTT_OBSERVE_DETAIL_INTERNAL, 0u, 0u, 0u, 0u}
 #define OBS_INTERNAL_TIMER_CANCEL(timer) \
     {0, 0u, MQTT_OBSERVE_TIMER_CANCEL, (timer), \
-     MQTT_OBSERVE_DETAIL_INTERNAL, 0u, 0u, 0u}
+     MQTT_OBSERVE_DETAIL_INTERNAL, 0u, 0u, 0u, 0u}
 #define OBS_CLOSE(id) \
-    {0, 0u, MQTT_OBSERVE_LINK_CLOSE, 0u, 0u, 0u, 0u, (id)}
+    {0, 0u, MQTT_OBSERVE_LINK_CLOSE, 0u, 0u, 0u, 0u, (id), 0u}
 #define OBS_SESSION(status) \
-    {0, 0u, MQTT_OBSERVE_SESSION, (status), 0u, 0u, 0u, 0u}
+    {0, 0u, MQTT_OBSERVE_SESSION, (status), 0u, 0u, 0u, 0u, 0u}
+#define OBS_SESSION_END(reason) \
+    {0, 0u, MQTT_OBSERVE_SESSION, SESSION_CHANGED_ENDED, 0u, 0u, 0u, 0u, \
+     (reason)}
 #define OBS_SIDE(color_value, sid) \
-    {0, (sid), MQTT_OBSERVE_SIDE, (color_value), 0u, 0u, 0u, 0u}
+    {0, (sid), MQTT_OBSERVE_SIDE, (color_value), 0u, 0u, 0u, 0u, 0u}
 #define OBS_DECISION(control_value, number) \
-    {0, (number), MQTT_OBSERVE_DECISION, (control_value), 0u, 0u, 0u, 0u}
+    {0, (number), MQTT_OBSERVE_DECISION, (control_value), 0u, 0u, 0u, 0u, 0u}
 #define OBS_GAME(kind_value, result_value, number, text) \
     {(text), (number), MQTT_OBSERVE_GAME, (kind_value), (result_value), \
-     0u, 0u, 0u}
+     0u, 0u, 0u, 0u}
 
 #define NO_OBSERVATIONS {{0}}, 0u
 #define NO_STATE_CHANGE \
-    {{0, 0u, MQTT_OBSERVE_STATE_UNCHANGED, 0u, 0u, 0u, 0u, 0u}}, 1u
+    {{0, 0u, MQTT_OBSERVE_STATE_UNCHANGED, 0u, 0u, 0u, 0u, 0u, 0u}}, 1u
 
 #define GUEST_READY_PREFIX \
     {"guest link up", EV_LINK_UP(1u), NO_OBSERVATIONS}, \
@@ -131,6 +131,79 @@
         }, \
         3u \
     }
+
+static const MqttTranscriptStep mach_platform_steps[] = {
+    GUEST_ACTIVE_PREFIX,
+    {
+        "live game MACH emits typed platform",
+        EV_RX("MACH PC", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        {OBS_GAME(SESSION_DELIVER_PLATFORM, 0u, NETCHESS_PLAT_PC, 0)},
+        1u
+    },
+    {
+        "live game MACH SPCX emits typed platform",
+        EV_RX("MACH SPCX", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        {OBS_GAME(SESSION_DELIVER_PLATFORM, 0u, NETCHESS_PLAT_SPCX, 0)},
+        1u
+    },
+    {
+        "unknown MACH is ignored",
+        EV_RX("MACH ZZ", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        NO_STATE_CHANGE
+    },
+    {
+        "malformed MACH is ignored",
+        EV_RX("MACH PC ", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        NO_STATE_CHANGE
+    },
+    {
+        "live game MNAME emits typed peer name",
+        EV_RX("MNAME IGNACIO", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        {OBS_GAME(SESSION_DELIVER_PEER_NAME, 0u, 0u, "IGNACIO")},
+        1u
+    },
+    {
+        "ten-character MNAME emits typed peer name",
+        EV_RX("MNAME ZX-81_2026", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        {OBS_GAME(SESSION_DELIVER_PEER_NAME, 0u, 0u, "ZX-81_2026")},
+        1u
+    },
+    {
+        "lowercase MNAME is ignored",
+        EV_RX("MNAME ignacio", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        NO_STATE_CHANGE
+    },
+    {
+        "eleven-character MNAME is ignored",
+        EV_RX("MNAME CONSTANTINO", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        NO_STATE_CHANGE
+    },
+    {
+        "empty MNAME is ignored",
+        EV_RX("MNAME ", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        NO_STATE_CHANGE
+    },
+    {
+        "retained MNAME is ignored",
+        EV_RX("MNAME PEPE", SESSION_ROUTE_GAME,
+              SESSION_RX_LIVE | SESSION_RX_RETAINED, 1u),
+        NO_STATE_CHANGE
+    }
+};
+
+static const MqttTranscriptStep mach_pre_ready_steps[] = {
+    {"guest broker link up", EV_LINK_UP(1u), NO_OBSERVATIONS},
+    {
+        "pre-ready game MACH is ignored",
+        EV_RX("MACH ZX", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        NO_STATE_CHANGE
+    },
+    {
+        "pre-ready game MNAME is ignored",
+        EV_RX("MNAME PEPE", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        NO_STATE_CHANGE
+    }
+};
 
 #define PROMOTION_CYCLE(ply_number, ply_text, move_text) \
     { \
@@ -1088,6 +1161,47 @@ static const MqttTranscriptStep start_role_guards_steps[] = {
     }
 };
 
+static const MqttTranscriptStep start_guest_busy_steps[] = {
+    GUEST_ACTIVE_PREFIX,
+    {
+        "local reset occupies guest",
+        EV_LOCAL(SESSION_REQUEST_RESET, 0u, 0, SESSION_PHASE_ACTIVE),
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
+            OBS_SEND("RESET", SESSION_ROUTE_GAME, 0u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
+        },
+        3u
+    },
+    {
+        "reset handoff arms reply",
+        EV_TX_OK,
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u)
+        },
+        2u
+    },
+    {
+        "occupied guest refuses game start on control route",
+        EV_RX("GAME START", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        {
+            OBS_SEND("NACK GAME START BUSY", SESSION_ROUTE_CONTROL, 0u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
+        },
+        2u
+    },
+    {
+        "busy start reply completion rearms liveness",
+        EV_TX_OK,
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
+        },
+        2u
+    }
+};
+
 static const MqttTranscriptStep move_local_ack_steps[] = {
     GUEST_ACTIVE_PREFIX,
     {
@@ -1192,16 +1306,6 @@ static const MqttTranscriptStep move_local_nack_steps[] = {
 static const MqttTranscriptStep move_remote_accept_steps[] = {
     GUEST_ACTIVE_PREFIX,
     {
-        "optional peer name has no legacy gameplay action",
-        EV_RX("MNAME NEXT_1", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
-        NO_STATE_CHANGE
-    },
-    {
-        "retained identity has no gameplay action",
-        EV_RX("MNAME OLD_PEER", SESSION_ROUTE_GAME, SESSION_RX_RETAINED, 1u),
-        NO_STATE_CHANGE
-    },
-    {
         "retained remote move is ignored",
         EV_RX("MOVE 1 e2e4 e4", SESSION_ROUTE_GAME, SESSION_RX_RETAINED, 1u),
         NO_STATE_CHANGE
@@ -1209,6 +1313,11 @@ static const MqttTranscriptStep move_remote_accept_steps[] = {
     {
         "cross-topic meta move is inert",
         EV_RX("MOVE 1 e2e4 e4", SESSION_ROUTE_META, SESSION_RX_LIVE, 1u),
+        NO_STATE_CHANGE
+    },
+    {
+        "move with a second notation token is inert",
+        EV_RX("MOVE 1 e2e4 e4 junk", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
         NO_STATE_CHANGE
     },
     {
@@ -1312,6 +1421,27 @@ static const MqttTranscriptStep move_remote_reject_steps[] = {
             OBS_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
         },
         2u
+    },
+    {
+        "corrected move at rejected ply is delivered",
+        EV_RX("MOVE 1 e2e4", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        {
+            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
+            OBS_GAME(SESSION_DELIVER_REMOTE_MOVE, 2u, 1u, "e2e4"),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u)
+        },
+        3u
+    },
+    {
+        "corrected move acceptance is acknowledged",
+        EV_GAME_RESULT(SESSION_GAME_ACCEPTED, 1u, 0),
+        {
+            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
+            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL),
+            OBS_SEND("ACK 1", SESSION_ROUTE_ACK, 0u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
+        },
+        4u
     }
 };
 
@@ -1327,8 +1457,7 @@ static const MqttTranscriptStep move_sync_and_tx_fail_steps[] = {
         EV_RX("MOVE 2 e7e5", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
         {
             OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
-            OBS_SEND_NACK_ROUTE_COMPAT("NACK 2 SYNC",
-                                       SESSION_ROUTE_ACK, 0u, 1u),
+            OBS_SEND("NACK 2 SYNC", SESSION_ROUTE_ACK, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
         3u
@@ -1385,9 +1514,11 @@ static const MqttTranscriptStep move_promotion_steps[] = {
 #define RESTORE_CHUNK0 "uazam4iIiIgAAAAAAAAAAAAAAAAAAA"
 #define RESTORE_CHUNK0_OVER "qqzam4iIiIgAAAAAAAAAAAAAAAAAAA"
 #define RESTORE_CHUNK1_READY "AAEREREUI1YyR8_wAAAAEAAAAAOwG1"
+#define RESTORE_CHUNK1_READY_BLACK "AAEREREUI1YyR-_wAAAAEAAAAAOwEP"
 #define RESTORE_CHUNK1_ACTIVE "AAEREREUI1YyR8_wIAAQEAAAAAOwF2"
 #define RESTORE_CHUNK1_OVER "AAEREREUI1YyR8_wQAAwEAAAAAOwGX"
 #define RESTORE_READY RESTORE_CHUNK0 RESTORE_CHUNK1_READY
+#define RESTORE_READY_BLACK RESTORE_CHUNK0 RESTORE_CHUNK1_READY_BLACK
 #define RESTORE_ACTIVE RESTORE_CHUNK0 RESTORE_CHUNK1_ACTIVE
 #define RESTORE_OVER RESTORE_CHUNK0_OVER RESTORE_CHUNK1_OVER
 #define RESTORE_RS00 "RS00 " RESTORE_CHUNK0
@@ -1508,7 +1639,7 @@ static const MqttTranscriptStep restore_local_active_steps[] = {
 };
 
 static const MqttTranscriptStep restore_remote_fresh_steps[] = {
-    GUEST_READY_PREFIX,
+    GUEST_ACTIVE_PREFIX,
     {
         "remote restore request asks application",
         EV_RX("RQ", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
@@ -1569,6 +1700,27 @@ static const MqttTranscriptStep restore_remote_fresh_steps[] = {
             OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
         },
         2u
+    },
+    {
+        "local chat preserves applied restore cache",
+        EV_LOCAL(SESSION_REQUEST_CHAT, 0u, "still here", SESSION_PHASE_READY),
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
+            OBS_SEND("CHAT still here", SESSION_ROUTE_GAME, 0u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
+        },
+        3u
+    },
+    {
+        "local chat handoff rearms liveness",
+        EV_TX_OK,
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
+            OBS_GAME(SESSION_DELIVER_CHAT, 0u, SESSION_CHAT_LOCAL,
+                     "still here"),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
+        },
+        3u
     },
     {
         "duplicate final half repeats acknowledgement",
@@ -1655,8 +1807,7 @@ static const MqttTranscriptStep restore_remote_fresh_steps[] = {
         EV_RX("DRAW", SESSION_ROUTE_CONTROL, SESSION_RX_LIVE, 1u),
         {
             OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
-            OBS_SEND_NACK_ROUTE_COMPAT("NACK DRAW",
-                                       SESSION_ROUTE_CONTROL, 0u, 1u),
+            OBS_SEND("NACK DRAW", SESSION_ROUTE_ACK, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD,
                           SESSION_TX_GUARD_TICKS)
         },
@@ -1797,8 +1948,8 @@ static const MqttTranscriptStep restore_wait_ry_retry_limit_steps[] = {
     RESTORE_RQ_RETRY,
     RESTORE_RQ_RETRY,
     {
-        "restore permission exhaustion cancels without disconnecting",
-        EV_TIMEOUT(SESSION_TIMER_CONTROL),
+        "restore human deadline cancels without disconnecting",
+        EV_TIMEOUT(SESSION_TIMER_DECISION),
         {
             OBS_SEND("RN", SESSION_ROUTE_GAME, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD,
@@ -1820,20 +1971,524 @@ static const MqttTranscriptStep restore_wait_ry_retry_limit_steps[] = {
     }
 };
 
-static const MqttTranscriptStep restore_host_reject_steps[] = {
+static const MqttTranscriptStep restore_host_remote_prompt_steps[] = {
     HOST_ACTIVE_PREFIX,
     {
-        "host rejects remote restore request",
+        "remote restore request asks application",
         EV_RX("RQ", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        {OBS_DECISION(SESSION_REQUEST_RESTORE, 0u)},
+        1u
+    }
+};
+
+static const MqttTranscriptStep restore_guest_local_active_steps[] = {
+    GUEST_ACTIVE_PREFIX,
+    {
+        "guest restore requests permission",
+        EV_LOCAL(SESSION_REQUEST_RESTORE, 2u, RESTORE_ACTIVE,
+                 SESSION_PHASE_ACTIVE),
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
+            OBS_SEND("RQ", SESSION_ROUTE_GAME, 0u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD,
+                          SESSION_TX_GUARD_TICKS)
+        },
+        3u
+    },
+    {
+        "guest restore request completion arms reply",
+        EV_TX_OK,
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u)
+        },
+        2u
+    },
+    {
+        "guest restore permission sends first half",
+        EV_RX("RY", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        {
+            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL),
+            OBS_SEND(RESTORE_RS00, SESSION_ROUTE_GAME, 0u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD,
+                          SESSION_TX_GUARD_TICKS)
+        },
+        3u
+    },
+    {
+        "guest first restore half completion sends second half",
+        EV_TX_OK,
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
+            OBS_SEND(RESTORE_RS01_ACTIVE, SESSION_ROUTE_GAME, 0u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD,
+                          SESSION_TX_GUARD_TICKS)
+        },
+        3u
+    },
+    {
+        "guest second restore half completion arms acknowledgement",
+        EV_TX_OK,
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u)
+        },
+        2u
+    },
+    {
+        "guest restore acknowledgement applies active snapshot",
+        EV_RX("RA", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        {
+            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL),
+            OBS_GAME(SESSION_DELIVER_RESTORE, 0u, 2u, RESTORE_ACTIVE),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
+        },
+        3u
+    }
+};
+
+static const MqttTranscriptStep restore_second_chunk_tx_fail_steps[] = {
+    GUEST_ACTIVE_PREFIX,
+    {
+        "guest restore requests permission",
+        EV_LOCAL(SESSION_REQUEST_RESTORE, 2u, RESTORE_ACTIVE,
+                 SESSION_PHASE_ACTIVE),
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
+            OBS_SEND("RQ", SESSION_ROUTE_GAME, 0u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD,
+                          SESSION_TX_GUARD_TICKS)
+        },
+        3u
+    },
+    {
+        "guest restore request completion arms reply",
+        EV_TX_OK,
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u)
+        },
+        2u
+    },
+    {
+        "guest restore permission sends first half",
+        EV_RX("RY", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        {
+            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL),
+            OBS_SEND(RESTORE_RS00, SESSION_ROUTE_GAME, 0u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD,
+                          SESSION_TX_GUARD_TICKS)
+        },
+        3u
+    },
+    {
+        "guest first restore half completion sends second half",
+        EV_TX_OK,
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
+            OBS_SEND(RESTORE_RS01_ACTIVE, SESSION_ROUTE_GAME, 0u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD,
+                          SESSION_TX_GUARD_TICKS)
+        },
+        3u
+    },
+    {
+        "failed second restore half publishes offline cleanup",
+        EV_TX_FAILED,
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
+            OBS_SEND("F B 77", SESSION_ROUTE_PRESENCE, 1u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD,
+                          SESSION_TX_GUARD_TICKS)
+        },
+        3u
+    },
+    {
+        "offline cleanup closes failed restore",
+        EV_TX_OK,
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
+            OBS_CLOSE(1u),
+            OBS_SESSION(SESSION_CHANGED_ENDED)
+        },
+        3u
+    }
+};
+
+#define GUEST_READY_RESTORE_WAIT_RA_PREFIX \
+    GUEST_READY_PREFIX, \
+    { \
+        "local ready restore requests permission", \
+        EV_LOCAL(SESSION_REQUEST_RESTORE, 0u, RESTORE_READY, \
+                 SESSION_PHASE_READY), \
+        { \
+            OBS_TIMER_CANCEL(SESSION_TIMER_LIVENESS), \
+            OBS_SEND("RQ", SESSION_ROUTE_GAME, 0u, 1u), \
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS) \
+        }, \
+        3u \
+    }, \
+    { \
+        "restore request handoff arms reply", EV_TX_OK, \
+        { \
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD), \
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u) \
+        }, \
+        2u \
+    }, \
+    { \
+        "restore permission sends first half", \
+        EV_RX("RY", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u), \
+        { \
+            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL), \
+            OBS_SEND(RESTORE_RS00, SESSION_ROUTE_GAME, 0u, 1u), \
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS) \
+        }, \
+        3u \
+    }, \
+    { \
+        "first restore half handoff sends second half", EV_TX_OK, \
+        { \
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD), \
+            OBS_SEND(RESTORE_RS01_READY, SESSION_ROUTE_GAME, 0u, 1u), \
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS) \
+        }, \
+        3u \
+    }, \
+    { \
+        "second restore half handoff waits for RA", EV_TX_OK, \
+        { \
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD), \
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u) \
+        }, \
+        2u \
+    }
+
+#define GUEST_REPLACEMENT_HANDSHAKE(join) \
+    { \
+        "replacement online handoff sends join", EV_TX_OK, \
+        { \
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD), \
+            OBS_SEND((join), SESSION_ROUTE_META, 0u, 1u), \
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS) \
+        }, \
+        3u \
+    }, \
+    { \
+        "replacement join handoff rearms ready", EV_TX_OK, \
+        { \
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD), \
+            OBS_TIMER_SET(SESSION_TIMER_LIVENESS, 250u), \
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 250u) \
+        }, \
+        3u \
+    }
+
+#define RESTORE_REPLACEMENT_WAIT_RA_STEPS(host, color, sid, online, join, fresh) \
+    GUEST_READY_RESTORE_WAIT_RA_PREFIX, \
+    { \
+        "replacement host cancels old restore", \
+        EV_RX((host), SESSION_ROUTE_META, SESSION_RX_LIVE, 1u), \
+        { \
+            OBS_GAME(SESSION_DELIVER_CONTROL_RESULT, \
+                     SESSION_CONTROL_CANCELLED, SESSION_REQUEST_RESTORE, 0), \
+            OBS_SIDE((color), (sid)), \
+            OBS_SEND((online), SESSION_ROUTE_PRESENCE, 1u, 1u), \
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS) \
+        }, \
+        4u \
+    }, \
+    GUEST_REPLACEMENT_HANDSHAKE((join)), \
+    { \
+        "old restore acknowledgement is inert", \
+        EV_RX("RA", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u), \
+        NO_STATE_CHANGE \
+    }, \
+    { \
+        "new peer can start a fresh restore", \
+        EV_LOCAL(SESSION_REQUEST_RESTORE, 0u, (fresh), SESSION_PHASE_READY), \
+        { \
+            OBS_TIMER_CANCEL(SESSION_TIMER_LIVENESS), \
+            OBS_SEND("RQ", SESSION_ROUTE_GAME, 0u, 1u), \
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS) \
+        }, \
+        3u \
+    }
+
+static const MqttTranscriptStep restore_replace_same_color_steps[] = {
+    RESTORE_REPLACEMENT_WAIT_RA_STEPS("H W 78", SESSION_COLOR_BLACK, 78u,
+                                      "O B 78", "J 78", RESTORE_READY)
+};
+
+static const MqttTranscriptStep restore_replace_other_color_steps[] = {
+    RESTORE_REPLACEMENT_WAIT_RA_STEPS("H B 79", SESSION_COLOR_WHITE, 79u,
+                                      "O W 79", "J 79",
+                                      RESTORE_READY_BLACK)
+};
+
+static const MqttTranscriptStep restore_replace_same_session_other_color_steps[] = {
+    RESTORE_REPLACEMENT_WAIT_RA_STEPS("H B 77", SESSION_COLOR_WHITE, 77u,
+                                      "O W 77", "J 77",
+                                      RESTORE_READY_BLACK)
+};
+
+static const MqttTranscriptStep restore_duplicate_host_wait_ra_steps[] = {
+    GUEST_READY_RESTORE_WAIT_RA_PREFIX,
+    {
+        "duplicate current host preserves restore wait",
+        EV_RX("H W 77", SESSION_ROUTE_META, SESSION_RX_LIVE, 1u),
+        NO_STATE_CHANGE
+    },
+    {
+        "current restore acknowledgement applies once",
+        EV_RX("RA", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        {
+            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL),
+            OBS_GAME(SESSION_DELIVER_RESTORE, 0u, 0u, RESTORE_READY),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
+        },
+        3u
+    },
+    {
+        "duplicate restore acknowledgement is inert",
+        EV_RX("RA", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        NO_STATE_CHANGE
+    }
+};
+
+static const MqttTranscriptStep restore_replace_prompt_steps[] = {
+    GUEST_READY_PREFIX,
+    {
+        "old peer restore request opens prompt",
+        EV_RX("RQ", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        {OBS_DECISION(SESSION_REQUEST_RESTORE, 0u)},
+        1u
+    },
+    {
+        "replacement closes old restore prompt",
+        EV_RX("H W 78", SESSION_ROUTE_META, SESSION_RX_LIVE, 1u),
+        {
+            OBS_GAME(SESSION_DELIVER_CONTROL_RESULT,
+                     SESSION_CONTROL_CANCELLED, SESSION_REQUEST_RESTORE, 0),
+            OBS_SIDE(SESSION_COLOR_BLACK, 78u),
+            OBS_SEND("O B 78", SESSION_ROUTE_PRESENCE, 1u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
+        },
+        4u
+    },
+    GUEST_REPLACEMENT_HANDSHAKE("J 78"),
+    {
+        "old prompt decision is inert",
+        EV_DECISION_ID(SESSION_DECISION_ACCEPT, 1u),
+        NO_STATE_CHANGE
+    },
+    {
+        "new peer restore request opens a fresh prompt",
+        EV_RX("RQ", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        {OBS_DECISION(SESSION_REQUEST_RESTORE, 0u)},
+        1u
+    }
+};
+
+#define GUEST_REMOTE_RESTORE_RECEIVE_PREFIX \
+    GUEST_READY_PREFIX, \
+    { \
+        "remote restore request opens prompt", \
+        EV_RX("RQ", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u), \
+        {OBS_DECISION(SESSION_REQUEST_RESTORE, 0u)}, \
+        1u \
+    }, \
+    { \
+        "accepted restore request sends permission", \
+        EV_DECISION(SESSION_CONTROL_ACCEPTED), \
+        { \
+            OBS_SEND("RY", SESSION_ROUTE_GAME, 0u, 1u), \
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS) \
+        }, \
+        2u \
+    }, \
+    { \
+        "restore permission handoff starts receive", EV_TX_OK, \
+        { \
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD), \
+            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS), \
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u) \
+        }, \
+        3u \
+    }
+
+static const MqttTranscriptStep restore_replace_partial_steps[] = {
+    GUEST_REMOTE_RESTORE_RECEIVE_PREFIX,
+    {
+        "old peer first restore half is cached",
+        EV_RX(RESTORE_RS00, SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        {OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u)},
+        1u
+    },
+    {
+        "replacement discards partial restore",
+        EV_RX("H W 78", SESSION_ROUTE_META, SESSION_RX_LIVE, 1u),
+        {
+            OBS_GAME(SESSION_DELIVER_CONTROL_RESULT,
+                     SESSION_CONTROL_CANCELLED, SESSION_REQUEST_RESTORE, 0),
+            OBS_SIDE(SESSION_COLOR_BLACK, 78u),
+            OBS_SEND("O B 78", SESSION_ROUTE_PRESENCE, 1u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
+        },
+        4u
+    },
+    GUEST_REPLACEMENT_HANDSHAKE("J 78"),
+    {
+        "new peer can open restore after partial discard",
+        EV_RX("RQ", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        {OBS_DECISION(SESSION_REQUEST_RESTORE, 0u)},
+        1u
+    }
+};
+
+static const MqttTranscriptStep restore_replace_applied_cache_steps[] = {
+    GUEST_REMOTE_RESTORE_RECEIVE_PREFIX,
+    {
+        "first restore half is cached",
+        EV_RX(RESTORE_RS00, SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        {OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u)},
+        1u
+    },
+    {
+        "second restore half is delivered",
+        EV_RX(RESTORE_RS01_READY, SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        {
+            OBS_GAME(SESSION_DELIVER_RESTORE, 2u, 0u, RESTORE_READY),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u)
+        },
+        2u
+    },
+    {
+        "restore apply sends acknowledgement",
+        EV_GAME_RESULT(SESSION_CONTROL_ACCEPTED, 1u, restore_phase_ready),
+        {
+            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL),
+            OBS_SEND("RA", SESSION_ROUTE_GAME, 0u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
+        },
+        3u
+    },
+    {
+        "restore acknowledgement handoff caches apply", EV_TX_OK,
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
+        },
+        2u
+    },
+    {
+        "replacement discards applied duplicate cache",
+        EV_RX("H W 78", SESSION_ROUTE_META, SESSION_RX_LIVE, 1u),
+        {
+            OBS_SIDE(SESSION_COLOR_BLACK, 78u),
+            OBS_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
+            OBS_SEND("O B 78", SESSION_ROUTE_PRESENCE, 1u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
+        },
+        4u
+    },
+    GUEST_REPLACEMENT_HANDSHAKE("J 78"),
+    {
+        "old cached chunk is refused instead of re-acked",
+        EV_RX(RESTORE_RS00, SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
         {
             OBS_SEND("RN", SESSION_ROUTE_GAME, 0u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
+        },
+        2u
+    }
+};
+
+static const MqttTranscriptStep restore_over_replacement_inert_steps[] = {
+    GUEST_ACTIVE_PREFIX,
+    {
+        "remote resign is acked before over",
+        EV_RX("RESIGN", SESSION_ROUTE_CONTROL, SESSION_RX_LIVE, 1u),
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
+            OBS_SEND("ACK RESIGN", SESSION_ROUTE_ACK, 0u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
+        },
+        3u
+    },
+    {
+        "remote resign handoff enters over", EV_TX_OK,
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u),
+            OBS_GAME(SESSION_DELIVER_CONTROL, 0u, SESSION_REQUEST_RESIGN, 0),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
+        },
+        4u
+    },
+    {
+        "new host session is inert in over",
+        EV_RX("H B 78", SESSION_ROUTE_META, SESSION_RX_LIVE, 1u),
+        NO_STATE_CHANGE
+    }
+};
+
+static const MqttTranscriptStep restore_host_remote_apply_steps[] = {
+    HOST_ACTIVE_PREFIX,
+    {
+        "remote restore request asks host",
+        EV_RX("RQ", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        {OBS_DECISION(SESSION_REQUEST_RESTORE, 0u)},
+        1u
+    },
+    {
+        "host accepted restore request sends permission",
+        EV_DECISION(SESSION_CONTROL_ACCEPTED),
+        {
+            OBS_SEND("RY", SESSION_ROUTE_GAME, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD,
                           SESSION_TX_GUARD_TICKS)
         },
         2u
     },
     {
-        "host refusal completion rearms liveness",
+        "host restore permission completion starts receive",
+        EV_TX_OK,
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
+            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u)
+        },
+        3u
+    },
+    {
+        "host caches first restore half",
+        EV_RX(RESTORE_RS00, SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        {OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u)},
+        1u
+    },
+    {
+        "host second restore half delivers ready snapshot",
+        EV_RX(RESTORE_RS01_READY, SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        {
+            OBS_GAME(SESSION_DELIVER_RESTORE, 2u, 0u, RESTORE_READY),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u)
+        },
+        2u
+    },
+    {
+        "host successful restore apply sends acknowledgement",
+        EV_GAME_RESULT(SESSION_CONTROL_ACCEPTED, 1u, restore_phase_ready),
+        {
+            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL),
+            OBS_SEND("RA", SESSION_ROUTE_GAME, 0u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD,
+                          SESSION_TX_GUARD_TICKS)
+        },
+        3u
+    },
+    {
+        "host restore acknowledgement completion rearms liveness",
         EV_TX_OK,
         {
             OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
@@ -2064,7 +2719,7 @@ static const MqttTranscriptStep control_remote_reset_steps[] = {
         EV_DECISION(SESSION_DECISION_REJECT),
         {
             OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
-            OBS_SEND("NACK RESET", SESSION_ROUTE_GAME, 0u, 1u),
+            OBS_SEND("NACK RESET", SESSION_ROUTE_ACK, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
         3u
@@ -2151,49 +2806,42 @@ static const MqttTranscriptStep control_local_draw_crossed_steps[] = {
         3u
     },
     {
-        "crossed draw handoff advances to reset",
+        "crossed draw handoff leaves game over",
         EV_TX_OK,
         {
             OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
-            OBS_GAME(SESSION_DELIVER_CONTROL_RESULT,
-                     SESSION_CONTROL_ACCEPTED,
-                     SESSION_REQUEST_DRAW, 0),
-            OBS_SEND("RESET", SESSION_ROUTE_GAME, 0u, 1u),
-            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
-        },
-        4u
-    },
-    {
-        "crossed draw reset handoff",
-        EV_TX_OK,
-        {
-            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
-            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u),
+            OBS_GAME(SESSION_DELIVER_CONTROL_RESULT, SESSION_CONTROL_ACCEPTED, SESSION_REQUEST_DRAW, 0),
             OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
         },
         3u
     },
     {
-        "crossed reset is acked after draw",
+        "manual restart asks consent",
         EV_RX("RESET", SESSION_ROUTE_CONTROL, SESSION_RX_LIVE, 1u),
         {
-            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL),
+            OBS_DECISION(SESSION_REQUEST_RESET, 0u),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
+        },
+        2u
+    },
+    {
+        "manual restart accepted",
+        EV_DECISION(SESSION_DECISION_ACCEPT),
+        {
             OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
             OBS_SEND("ACK RESET", SESSION_ROUTE_ACK, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
-        4u
+        3u
     },
     {
-        "crossed reset handoff starts board",
+        "consented reset handoff starts board",
         EV_TX_OK,
         {
             OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
-            OBS_GAME(SESSION_DELIVER_CONTROL_RESULT,
-                     SESSION_CONTROL_ACCEPTED,
-                     SESSION_REQUEST_RESET, 0),
+            OBS_GAME(SESSION_DELIVER_CONTROL, 0u, SESSION_REQUEST_RESET, 0),
             OBS_SESSION(SESSION_CHANGED_STARTED),
-            OBS_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
         },
         4u
     },
@@ -2217,14 +2865,147 @@ static const MqttTranscriptStep control_local_draw_crossed_steps[] = {
         2u
     },
     {
-        "draw nack is typed",
-        EV_RX("NACK DRAW", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        "draw nack with reason is typed",
+        EV_RX("NACK DRAW BUSY", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
         {
             OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL),
             OBS_GAME(SESSION_DELIVER_CONTROL_RESULT,
                      SESSION_CONTROL_REJECTED,
-                     SESSION_REQUEST_DRAW, "NACK DRAW"),
+                     SESSION_REQUEST_DRAW, "NACK DRAW BUSY"),
             OBS_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
+        },
+        3u
+    },
+    {
+        "local draw sends again",
+        EV_LOCAL(SESSION_REQUEST_DRAW, 0u, 0, SESSION_PHASE_ACTIVE),
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
+            OBS_SEND("DRAW", SESSION_ROUTE_GAME, 0u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
+        },
+        3u
+    },
+    {
+        "local draw handoff waits for application ack",
+        EV_TX_OK,
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u)
+        },
+        2u
+    },
+    {
+        "local draw application ack leaves game over",
+        EV_RX("ACK DRAW", SESSION_ROUTE_ACK, SESSION_RX_LIVE, 1u),
+        {
+            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL),
+            OBS_GAME(SESSION_DELIVER_CONTROL_RESULT,
+                     SESSION_CONTROL_ACCEPTED, SESSION_REQUEST_DRAW, 0),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
+        },
+        3u
+    },
+    {
+        "accepted local draw duplicate is reacked",
+        EV_RX("DRAW", SESSION_ROUTE_CONTROL, SESSION_RX_LIVE, 1u),
+        {
+            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
+            OBS_SEND("ACK DRAW", SESSION_ROUTE_ACK, 0u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
+        },
+        3u
+    },
+    {
+        "local draw duplicate handoff leaves game over",
+        EV_TX_OK,
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
+        },
+        2u
+    }
+};
+
+static const MqttTranscriptStep control_crossed_draw_reset_tx_fail_steps[] = {
+    HOST_ACTIVE_PREFIX,
+    {
+        "local draw sends",
+        EV_LOCAL(SESSION_REQUEST_DRAW, 0u, 0, SESSION_PHASE_ACTIVE),
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
+            OBS_SEND("DRAW", SESSION_ROUTE_GAME, 0u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
+        },
+        3u
+    },
+    {
+        "draw handoff arms reply",
+        EV_TX_OK,
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u)
+        },
+        2u
+    },
+    {
+        "crossed draw is acked",
+        EV_RX("DRAW", SESSION_ROUTE_CONTROL, SESSION_RX_LIVE, 1u),
+        {
+            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL),
+            OBS_SEND("ACK DRAW", SESSION_ROUTE_ACK, 0u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
+        },
+        3u
+    },
+    {
+        "crossed draw handoff leaves game over",
+        EV_TX_OK,
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
+            OBS_GAME(SESSION_DELIVER_CONTROL_RESULT, SESSION_CONTROL_ACCEPTED, SESSION_REQUEST_DRAW, 0),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
+        },
+        3u
+    },
+    {
+        "manual reset sends",
+        EV_LOCAL(SESSION_REQUEST_RESET, 0u, 0, SESSION_PHASE_OVER),
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
+            OBS_SEND("RESET", SESSION_ROUTE_GAME, 0u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
+        },
+        3u
+    },
+    {
+        "failed crossed-draw reset publishes offline cleanup",
+        EV_TX_FAILED,
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
+            OBS_SEND("F W 77", SESSION_ROUTE_PRESENCE, 1u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
+        },
+        3u
+    },
+    {
+        "seat release handoff clears retained metadata",
+        EV_TX_OK,
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
+            OBS_SEND("", SESSION_ROUTE_META, 1u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD,
+                          SESSION_TX_GUARD_TICKS)
+        },
+        3u
+    },
+    {
+        "offline cleanup closes failed crossed draw",
+        EV_TX_OK,
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
+            OBS_CLOSE(1u),
+            OBS_SESSION(SESSION_CHANGED_ENDED)
         },
         3u
     }
@@ -2252,13 +3033,34 @@ static const MqttTranscriptStep control_remote_draw_steps[] = {
         EV_DECISION(SESSION_DECISION_REJECT),
         {
             OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
-            OBS_SEND("NACK DRAW", SESSION_ROUTE_GAME, 0u, 1u),
+            OBS_SEND("NACK DRAW", SESSION_ROUTE_ACK, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
         3u
     },
     {
-        "draw nack handoff clears latch",
+        "draw nack handoff keeps the rejection",
+        EV_TX_OK,
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
+        },
+        2u
+    },
+    /* A retransmission that crossed the NACK looks like a repeated offer:
+       the same position answers NACK DRAW again without a second prompt. */
+    {
+        "rejected draw in same position is renacked",
+        EV_RX("DRAW", SESSION_ROUTE_CONTROL, SESSION_RX_LIVE, 1u),
+        {
+            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
+            OBS_SEND("NACK DRAW", SESSION_ROUTE_ACK, 0u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
+        },
+        3u
+    },
+    {
+        "renack handoff rearms liveness",
         EV_TX_OK,
         {
             OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
@@ -2267,7 +3069,37 @@ static const MqttTranscriptStep control_remote_draw_steps[] = {
         2u
     },
     {
-        "rejected draw prompts again",
+        "remote move changes the position",
+        EV_RX("MOVE 1 e2e4 e4", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        {
+            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
+            OBS_GAME(SESSION_DELIVER_REMOTE_MOVE, 2u, 1u, "e2e4"),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u)
+        },
+        3u
+    },
+    {
+        "remote move accepted",
+        EV_GAME_RESULT(SESSION_GAME_ACCEPTED, 1u, 0),
+        {
+            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
+            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL),
+            OBS_SEND("ACK 1", SESSION_ROUTE_ACK, 0u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
+        },
+        4u
+    },
+    {
+        "remote move ack handoff",
+        EV_TX_OK,
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
+            OBS_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
+        },
+        2u
+    },
+    {
+        "draw after a move prompts again",
         EV_RX("DRAW", SESSION_ROUTE_CONTROL, SESSION_RX_LIVE, 1u),
         {
             OBS_DECISION(SESSION_REQUEST_DRAW, 0u),
@@ -2286,27 +3118,32 @@ static const MqttTranscriptStep control_remote_draw_steps[] = {
         3u
     },
     {
-        "draw ack handoff enters rematch reset",
+        "draw ack handoff leaves game over",
         EV_TX_OK,
         {
             OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
             OBS_GAME(SESSION_DELIVER_CONTROL, 0u, SESSION_REQUEST_DRAW, 0),
-            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
-            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u)
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
         },
-        4u
+        3u
+    },
+    {
+        "obsolete draw control timeout is inert",
+        EV_TIMEOUT(SESSION_TIMER_CONTROL),
+        NO_STATE_CHANGE
     },
     {
         "accepted draw duplicate is reacked",
         EV_RX("DRAW", SESSION_ROUTE_CONTROL, SESSION_RX_LIVE, 1u),
         {
+            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
             OBS_SEND("ACK DRAW", SESSION_ROUTE_ACK, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
-        2u
+        3u
     },
     {
-        "duplicate draw ack preserves reset wait",
+        "reply handoff preserves finished game",
         EV_TX_OK,
         {
             OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
@@ -2315,18 +3152,45 @@ static const MqttTranscriptStep control_remote_draw_steps[] = {
         2u
     },
     {
-        "peer reset completes accepted draw",
+        "accepted draw duplicate is reacked",
+        EV_RX("DRAW", SESSION_ROUTE_CONTROL, SESSION_RX_LIVE, 1u),
+        {
+            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
+            OBS_SEND("ACK DRAW", SESSION_ROUTE_ACK, 0u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
+        },
+        3u
+    },
+    {
+        "reply handoff preserves finished game",
+        EV_TX_OK,
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
+        },
+        2u
+    },
+    {
+        "manual restart asks consent",
         EV_RX("RESET", SESSION_ROUTE_CONTROL, SESSION_RX_LIVE, 1u),
         {
-            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL),
+            OBS_DECISION(SESSION_REQUEST_RESET, 0u),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
+        },
+        2u
+    },
+    {
+        "manual restart accepted",
+        EV_DECISION(SESSION_DECISION_ACCEPT),
+        {
             OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
             OBS_SEND("ACK RESET", SESSION_ROUTE_ACK, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
-        4u
+        3u
     },
     {
-        "rematch reset handoff starts board",
+        "consented reset handoff starts board",
         EV_TX_OK,
         {
             OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
@@ -2339,7 +3203,7 @@ static const MqttTranscriptStep control_remote_draw_steps[] = {
 };
 
 static const MqttTranscriptStep control_local_resign_steps[] = {
-    GUEST_ACTIVE_PREFIX,
+    HOST_ACTIVE_PREFIX,
     {
         "local resign sends",
         EV_LOCAL(SESSION_REQUEST_RESIGN, 0u, 0, SESSION_PHASE_ACTIVE),
@@ -2397,20 +3261,27 @@ static const MqttTranscriptStep control_local_resign_steps[] = {
         2u
     },
     {
-        "resign app ack starts automatic reset",
+        "resign app ack leaves game over",
         EV_RX("ACK RESIGN", SESSION_ROUTE_ACK, SESSION_RX_LIVE, 1u),
         {
             OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL),
-            OBS_GAME(SESSION_DELIVER_CONTROL_RESULT,
-                     SESSION_CONTROL_ACCEPTED,
-                     SESSION_REQUEST_RESIGN, 0),
+            OBS_GAME(SESSION_DELIVER_CONTROL_RESULT, SESSION_CONTROL_ACCEPTED, SESSION_REQUEST_RESIGN, 0),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
+        },
+        3u
+    },
+    {
+        "manual reset sends",
+        EV_LOCAL(SESSION_REQUEST_RESET, 0u, 0, SESSION_PHASE_OVER),
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
             OBS_SEND("RESET", SESSION_ROUTE_GAME, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
-        4u
+        3u
     },
     {
-        "automatic reset handoff arms reply",
+        "manual reset handoff arms reply",
         EV_TX_OK,
         {
             OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
@@ -2420,7 +3291,7 @@ static const MqttTranscriptStep control_local_resign_steps[] = {
         3u
     },
     {
-        "automatic reset ack starts new game",
+        "manual reset ack starts new game",
         EV_RX("ACK RESET", SESSION_ROUTE_ACK, SESSION_RX_LIVE, 1u),
         {
             OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL),
@@ -2477,8 +3348,17 @@ static const MqttTranscriptStep control_remote_resign_steps[] = {
         2u
     },
     {
-        "post-resign reset is accepted without a decision",
+        "manual restart asks consent",
         EV_RX("RESET", SESSION_ROUTE_CONTROL, SESSION_RX_LIVE, 1u),
+        {
+            OBS_DECISION(SESSION_REQUEST_RESET, 0u),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
+        },
+        2u
+    },
+    {
+        "manual restart accepted",
+        EV_DECISION(SESSION_DECISION_ACCEPT),
         {
             OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
             OBS_SEND("ACK RESET", SESSION_ROUTE_ACK, 0u, 1u),
@@ -2487,7 +3367,7 @@ static const MqttTranscriptStep control_remote_resign_steps[] = {
         3u
     },
     {
-        "automatic reset ack handoff starts board",
+        "consented reset handoff starts board",
         EV_TX_OK,
         {
             OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
@@ -2544,8 +3424,17 @@ static const MqttTranscriptStep control_crossed_resign_steps[] = {
         3u
     },
     {
-        "crossed guest accepts host reset without a decision",
+        "manual restart asks consent",
         EV_RX("RESET", SESSION_ROUTE_CONTROL, SESSION_RX_LIVE, 1u),
+        {
+            OBS_DECISION(SESSION_REQUEST_RESET, 0u),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
+        },
+        2u
+    },
+    {
+        "manual restart accepted",
+        EV_DECISION(SESSION_DECISION_ACCEPT),
         {
             OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
             OBS_SEND("ACK RESET", SESSION_ROUTE_ACK, 0u, 1u),
@@ -2554,7 +3443,7 @@ static const MqttTranscriptStep control_crossed_resign_steps[] = {
         3u
     },
     {
-        "crossed reset ack handoff starts guest board",
+        "consented reset handoff starts board",
         EV_TX_OK,
         {
             OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
@@ -2599,20 +3488,27 @@ static const MqttTranscriptStep control_crossed_resign_host_steps[] = {
         3u
     },
     {
-        "crossed resign host starts automatic reset",
+        "crossed host resign leaves game over",
         EV_TX_OK,
         {
             OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
-            OBS_GAME(SESSION_DELIVER_CONTROL_RESULT,
-                     SESSION_CONTROL_ACCEPTED,
-                     SESSION_REQUEST_RESIGN, 0),
+            OBS_GAME(SESSION_DELIVER_CONTROL_RESULT, SESSION_CONTROL_ACCEPTED, SESSION_REQUEST_RESIGN, 0),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
+        },
+        3u
+    },
+    {
+        "manual reset sends",
+        EV_LOCAL(SESSION_REQUEST_RESET, 0u, 0, SESSION_PHASE_OVER),
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
             OBS_SEND("RESET", SESSION_ROUTE_GAME, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
-        4u
+        3u
     },
     {
-        "crossed host reset handoff arms reply",
+        "manual reset handoff arms reply",
         EV_TX_OK,
         {
             OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
@@ -2622,7 +3518,7 @@ static const MqttTranscriptStep control_crossed_resign_host_steps[] = {
         3u
     },
     {
-        "crossed host reset ack starts new game",
+        "manual host reset ack starts new game",
         EV_RX("ACK RESET", SESSION_ROUTE_ACK, SESSION_RX_LIVE, 1u),
         {
             OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL),
@@ -2736,6 +3632,69 @@ static const MqttTranscriptStep control_local_takeback_steps[] = {
     }
 };
 
+static const MqttTranscriptStep control_remote_takeback_cancel_steps[] = {
+    GUEST_ACTIVE_REMOTE_ONE_PLY_PREFIX,
+    {
+        "remote takeback opens its decision",
+        EV_RX("TAKEBACK 1", SESSION_ROUTE_CONTROL, SESSION_RX_LIVE, 1u),
+        {
+            OBS_DECISION(SESSION_REQUEST_TAKEBACK, 1u),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
+        },
+        2u
+    },
+    {
+        "retained cancellation cannot close the prompt",
+        EV_RX("CANCEL TAKEBACK 1", SESSION_ROUTE_CONTROL, SESSION_RX_RETAINED, 1u),
+        NO_STATE_CHANGE
+    },
+    {
+        "requester withdrawal rejects without applying",
+        EV_RX("CANCEL TAKEBACK 1", SESSION_ROUTE_CONTROL, SESSION_RX_LIVE, 1u),
+        {
+            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
+            OBS_SEND("NACK 1", SESSION_ROUTE_ACK, 0u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
+        },
+        3u
+    },
+    {
+        "withdrawal handoff closes the decision and keeps the game",
+        EV_TX_OK,
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
+            OBS_GAME(SESSION_DELIVER_CONTROL_RESULT, SESSION_CONTROL_EXPIRED,
+                     SESSION_REQUEST_TAKEBACK, 0),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
+        },
+        3u
+    },
+    {
+        "stale Y after withdrawal is inert",
+        EV_DECISION_ID(SESSION_DECISION_ACCEPT, 2u),
+        NO_STATE_CHANGE
+    },
+    {
+        "duplicate withdrawal is nacked without undoing",
+        EV_RX("CANCEL TAKEBACK 1", SESSION_ROUTE_CONTROL, SESSION_RX_LIVE, 1u),
+        {
+            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
+            OBS_SEND("NACK 1", SESSION_ROUTE_ACK, 0u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
+        },
+        3u
+    },
+    {
+        "duplicate reply keeps the session live",
+        EV_TX_OK,
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
+        },
+        2u
+    }
+};
+
 static const MqttTranscriptStep control_remote_takeback_steps[] = {
     GUEST_ACTIVE_REMOTE_ONE_PLY_PREFIX,
     {
@@ -2743,7 +3702,7 @@ static const MqttTranscriptStep control_remote_takeback_steps[] = {
         EV_RX("TAKEBACK 2", SESSION_ROUTE_CONTROL, SESSION_RX_LIVE, 1u),
         {
             OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
-            OBS_SEND_NACK_ROUTE_COMPAT("NACK 2", SESSION_ROUTE_ACK, 0u, 1u),
+            OBS_SEND("NACK 2", SESSION_ROUTE_ACK, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
         3u
@@ -2782,7 +3741,7 @@ static const MqttTranscriptStep control_remote_takeback_steps[] = {
         EV_DECISION(SESSION_DECISION_REJECT),
         {
             OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
-            OBS_SEND_NACK_ROUTE_COMPAT("NACK 1", SESSION_ROUTE_ACK, 0u, 1u),
+            OBS_SEND("NACK 1", SESSION_ROUTE_ACK, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
         3u
@@ -2867,7 +3826,7 @@ static const MqttTranscriptStep control_remote_takeback_steps[] = {
         EV_RX("TAKEBACK 2", SESSION_ROUTE_CONTROL, SESSION_RX_LIVE, 1u),
         {
             OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
-            OBS_SEND_NACK_ROUTE_COMPAT("NACK 2", SESSION_ROUTE_ACK, 0u, 1u),
+            OBS_SEND("NACK 2", SESSION_ROUTE_ACK, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
         3u
@@ -2875,7 +3834,7 @@ static const MqttTranscriptStep control_remote_takeback_steps[] = {
 };
 
 static const MqttTranscriptStep control_busy_crossing_steps[] = {
-    GUEST_ACTIVE_PREFIX,
+    HOST_ACTIVE_PREFIX,
     {
         "pending move sends",
         EV_LOCAL(SESSION_REQUEST_MOVE, 0u, "e2e4", SESSION_PHASE_ACTIVE),
@@ -2899,8 +3858,7 @@ static const MqttTranscriptStep control_busy_crossing_steps[] = {
         "reset cannot overwrite pending move",
         EV_RX("RESET", SESSION_ROUTE_CONTROL, SESSION_RX_LIVE, 1u),
         {
-            OBS_SEND_NACK_ROUTE_COMPAT("NACK RESET BUSY",
-                                       SESSION_ROUTE_CONTROL, 0u, 1u),
+            OBS_SEND("NACK RESET BUSY", SESSION_ROUTE_ACK, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
         2u
@@ -2919,8 +3877,7 @@ static const MqttTranscriptStep control_busy_crossing_steps[] = {
         EV_RX("DRAW", SESSION_ROUTE_CONTROL, SESSION_RX_LIVE, 1u),
         {
             OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
-            OBS_SEND_NACK_ROUTE_COMPAT("NACK DRAW",
-                                       SESSION_ROUTE_CONTROL, 0u, 1u),
+            OBS_SEND("NACK DRAW", SESSION_ROUTE_ACK, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
         3u
@@ -2939,8 +3896,7 @@ static const MqttTranscriptStep control_busy_crossing_steps[] = {
         EV_RX("TAKEBACK 1", SESSION_ROUTE_CONTROL, SESSION_RX_LIVE, 1u),
         {
             OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
-            OBS_SEND_NACK_ROUTE_COMPAT("NACK 1",
-                                       SESSION_ROUTE_ACK, 0u, 1u),
+            OBS_SEND("NACK 1", SESSION_ROUTE_ACK, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
         3u
@@ -2986,20 +3942,29 @@ static const MqttTranscriptStep control_busy_crossing_steps[] = {
         NO_STATE_CHANGE
     },
     {
-        "resign ack starts reset after move preemption",
+        "resign ack leaves game over after move preemption",
         EV_RX("ACK RESIGN", SESSION_ROUTE_ACK, SESSION_RX_LIVE, 1u),
         {
             OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL),
             OBS_GAME(SESSION_DELIVER_CONTROL_RESULT,
                      SESSION_CONTROL_ACCEPTED,
                      SESSION_REQUEST_RESIGN, 0),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
+        },
+        3u
+    },
+    {
+        "manual reset after move-preempting resignation",
+        EV_LOCAL(SESSION_REQUEST_RESET, 0u, 0, SESSION_PHASE_OVER),
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
             OBS_SEND("RESET", SESSION_ROUTE_GAME, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
-        4u
+        3u
     },
     {
-        "preempted resign reset handoff arms reply",
+        "manual reset handoff arms reply",
         EV_TX_OK,
         {
             OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
@@ -3009,7 +3974,7 @@ static const MqttTranscriptStep control_busy_crossing_steps[] = {
         3u
     },
     {
-        "preempted resign reset ack starts game",
+        "manual reset ack starts game",
         EV_RX("ACK RESET", SESSION_ROUTE_ACK, SESSION_RX_LIVE, 1u),
         {
             OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL),
@@ -3029,7 +3994,7 @@ static const MqttTranscriptStep liveness_idle_ack_steps[] = {
         "idle timeout sends app ping",
         EV_TIMEOUT(SESSION_TIMER_LIVENESS),
         {
-            OBS_SEND("PING", SESSION_ROUTE_CONTROL, 0u, 1u),
+            OBS_SEND("PING", SESSION_ROUTE_GAME, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
         2u
@@ -3071,7 +4036,7 @@ static const MqttTranscriptStep liveness_idle_ack_steps[] = {
         "next idle interval sends next ping",
         EV_TIMEOUT(SESSION_TIMER_LIVENESS),
         {
-            OBS_SEND("PING", SESSION_ROUTE_CONTROL, 0u, 1u),
+            OBS_SEND("PING", SESSION_ROUTE_GAME, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
         2u
@@ -3084,7 +4049,7 @@ static const MqttTranscriptStep liveness_peer_timeout_steps[] = {
         "idle timeout sends ping",
         EV_TIMEOUT(SESSION_TIMER_LIVENESS),
         {
-            OBS_SEND("PING", SESSION_ROUTE_CONTROL, 0u, 1u),
+            OBS_SEND("PING", SESSION_ROUTE_GAME, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
         2u
@@ -3116,7 +4081,7 @@ static const MqttTranscriptStep liveness_host_peer_timeout_steps[] = {
         EV_TIMEOUT(SESSION_TIMER_LIVENESS),
         {
             OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
-            OBS_SEND("PING", SESSION_ROUTE_CONTROL, 0u, 1u),
+            OBS_SEND("PING", SESSION_ROUTE_GAME, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
         3u
@@ -3157,7 +4122,7 @@ static const MqttTranscriptStep liveness_host_peer_release_fail_steps[] = {
         EV_TIMEOUT(SESSION_TIMER_LIVENESS),
         {
             OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
-            OBS_SEND("PING", SESSION_ROUTE_CONTROL, 0u, 1u),
+            OBS_SEND("PING", SESSION_ROUTE_GAME, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
         3u
@@ -3235,6 +4200,11 @@ static const MqttTranscriptStep liveness_ping_during_control_steps[] = {
         2u
     },
     {
+        "chat is blocked while a move is pending",
+        EV_LOCAL(SESSION_REQUEST_CHAT, 0u, "blocked", SESSION_PHASE_ACTIVE),
+        NO_STATE_CHANGE
+    },
+    {
         "ping during control wait is acked",
         EV_RX("PING", SESSION_ROUTE_CONTROL, SESSION_RX_LIVE, 1u),
         {
@@ -3287,16 +4257,81 @@ static const MqttTranscriptStep liveness_ping_during_control_steps[] = {
             OBS_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
         },
         2u
+    },
+    {
+        "second local move starts control wait",
+        EV_LOCAL(SESSION_REQUEST_MOVE, 0u, "e7e5", SESSION_PHASE_ACTIVE),
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
+            OBS_SEND("MOVE 2 e7e5", SESSION_ROUTE_GAME, 0u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
+        },
+        3u
+    },
+    {
+        "second move handoff arms control timer",
+        EV_TX_OK,
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u)
+        },
+        2u
+    },
+    {
+        "second ping during control wait is acked",
+        EV_RX("PING", SESSION_ROUTE_CONTROL, SESSION_RX_LIVE, 1u),
+        {
+            OBS_SEND("ACK PING", SESSION_ROUTE_ACK, 0u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
+        },
+        2u
+    },
+    {
+        "second ping handoff preserves both timers",
+        EV_TX_OK,
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u)
+        },
+        2u
+    },
+    {
+        "next remote move delivers both moves atomically",
+        EV_RX("MOVE 3 g1f3", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        {
+            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL),
+            OBS_GAME(SESSION_DELIVER_LOCAL_MOVE, 0u, 2u, "e7e5"),
+            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
+            OBS_GAME(SESSION_DELIVER_REMOTE_MOVE, 1u, 3u, "g1f3"),
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u)
+        },
+        5u
+    },
+    {
+        "accepted collision move sends app ack",
+        EV_GAME_RESULT(SESSION_GAME_ACCEPTED, 3u, 0),
+        {
+            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
+            OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL),
+            OBS_SEND("ACK 3", SESSION_ROUTE_ACK, 0u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
+        },
+        4u
     }
 };
 
 static const MqttTranscriptStep liveness_activity_steps[] = {
     GUEST_ACTIVE_PREFIX,
     {
+        "unsolicited reset ACK neither accepts reset nor credits liveness",
+        EV_RX("ACK RESET", SESSION_ROUTE_ACK, SESSION_RX_LIVE, 1u),
+        NO_STATE_CHANGE
+    },
+    {
         "idle timeout sends ping",
         EV_TIMEOUT(SESSION_TIMER_LIVENESS),
         {
-            OBS_SEND("PING", SESSION_ROUTE_CONTROL, 0u, 1u),
+            OBS_SEND("PING", SESSION_ROUTE_GAME, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
         2u
@@ -3323,7 +4358,7 @@ static const MqttTranscriptStep liveness_activity_steps[] = {
         "activity-reset idle sends a fresh ping",
         EV_TIMEOUT(SESSION_TIMER_LIVENESS),
         {
-            OBS_SEND("PING", SESSION_ROUTE_CONTROL, 0u, 1u),
+            OBS_SEND("PING", SESSION_ROUTE_GAME, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
         2u
@@ -3336,7 +4371,7 @@ static const MqttTranscriptStep liveness_tx_guard_steps[] = {
         "idle timeout sends ping",
         EV_TIMEOUT(SESSION_TIMER_LIVENESS),
         {
-            OBS_SEND("PING", SESSION_ROUTE_CONTROL, 0u, 1u),
+            OBS_SEND("PING", SESSION_ROUTE_GAME, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
         2u
@@ -3369,7 +4404,7 @@ static const MqttTranscriptStep liveness_tx_failed_steps[] = {
         "idle timeout sends ping before immediate failure",
         EV_TIMEOUT(SESSION_TIMER_LIVENESS),
         {
-            OBS_SEND("PING", SESSION_ROUTE_CONTROL, 0u, 1u),
+            OBS_SEND("PING", SESSION_ROUTE_GAME, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
         2u
@@ -3479,6 +4514,11 @@ static const MqttTranscriptStep link_loss_pending_tx_fresh_steps[] = {
         4u
     },
     {
+        "late old host will cannot end fresh session",
+        EV_RX("F B 77", SESSION_ROUTE_PRESENCE, SESSION_RX_LIVE, 2u),
+        NO_OBSERVATIONS
+    },
+    {
         "fresh game start sends ack before activation",
         EV_RX("GAME START", SESSION_ROUTE_CONTROL, SESSION_RX_LIVE, 2u),
         {
@@ -3532,7 +4572,7 @@ static const MqttTranscriptStep link_loss_pending_decision_steps[] = {
         EV_LINK_DOWN(1u),
         {
             OBS_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
-            OBS_SESSION(SESSION_CHANGED_ENDED)
+            OBS_SESSION_END(SESSION_END_REASON_TRANSPORT_LOST)
         },
         2u
     },
@@ -3687,7 +4727,7 @@ static const MqttTranscriptStep bye_local_handshake_steps[] = {
         "local bye may preempt before peer ready",
         EV_LOCAL(SESSION_REQUEST_BYE, 0u, 0, SESSION_PHASE_HANDSHAKE),
         {
-            OBS_SEND("BYE", SESSION_ROUTE_CONTROL, 0u, 1u),
+            OBS_SEND("BYE", SESSION_ROUTE_GAME, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
         2u
@@ -3699,6 +4739,29 @@ static const MqttTranscriptStep bye_local_handshake_steps[] = {
             OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
             OBS_CLOSE(1u),
             OBS_SESSION(SESSION_CHANGED_ENDED)
+        },
+        3u
+    }
+};
+
+static const MqttTranscriptStep bye_local_empty_room_steps[] = {
+    {"guest link up", EV_LINK_UP(1u), NO_OBSERVATIONS},
+    {
+        "local bye may leave an empty room",
+        EV_LOCAL(SESSION_REQUEST_BYE, 0u, 0, SESSION_PHASE_HANDSHAKE),
+        {
+            OBS_SEND("BYE", SESSION_ROUTE_GAME, 0u, 1u),
+            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
+        },
+        2u
+    },
+    {
+        "empty-room bye handoff closes directly",
+        EV_TX_OK,
+        {
+            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
+            OBS_CLOSE(1u),
+            OBS_SESSION_END(SESSION_END_REASON_LOCAL_BYE)
         },
         3u
     }
@@ -3730,7 +4793,7 @@ static const MqttTranscriptStep bye_local_success_steps[] = {
         EV_LOCAL(SESSION_REQUEST_BYE, 0u, 0, SESSION_PHASE_ACTIVE),
         {
             OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL),
-            OBS_SEND("BYE", SESSION_ROUTE_CONTROL, 0u, 1u),
+            OBS_SEND("BYE", SESSION_ROUTE_GAME, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
         3u
@@ -3769,7 +4832,7 @@ static const MqttTranscriptStep bye_local_host_success_steps[] = {
         EV_LOCAL(SESSION_REQUEST_BYE, 0u, 0, SESSION_PHASE_ACTIVE),
         {
             OBS_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
-            OBS_SEND("BYE", SESSION_ROUTE_CONTROL, 0u, 1u),
+            OBS_SEND("BYE", SESSION_ROUTE_GAME, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
         3u
@@ -3813,7 +4876,7 @@ static const MqttTranscriptStep bye_local_failed_steps[] = {
         EV_LOCAL(SESSION_REQUEST_BYE, 0u, 0, SESSION_PHASE_ACTIVE),
         {
             OBS_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
-            OBS_SEND("BYE", SESSION_ROUTE_CONTROL, 0u, 1u),
+            OBS_SEND("BYE", SESSION_ROUTE_GAME, 0u, 1u),
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS)
         },
         3u
@@ -3861,7 +4924,7 @@ static const MqttTranscriptStep bye_remote_steps[] = {
         EV_RX("BYE", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
         {
             OBS_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
-            OBS_SESSION(SESSION_CHANGED_ENDED)
+            OBS_SESSION_END(SESSION_END_REASON_REMOTE_BYE)
         },
         2u
     },
@@ -4004,7 +5067,7 @@ static const MqttTranscriptStep bye_remote_host_release_fail_steps[] = {
         2u \
     }
 
-#define CONTROL_CANCEL_LOCAL_STEPS(prefix, request, text, cancel, nack) \
+#define CONTROL_CANCEL_LOCAL_STEPS(prefix, request, text, cancel, nack, bad_nack) \
     prefix, \
     { \
         "local control starts", \
@@ -4024,6 +5087,11 @@ static const MqttTranscriptStep bye_remote_host_release_fail_steps[] = {
             OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u) \
         }, \
         2u \
+    }, \
+    { \
+        "nack target suffix does not finish control", \
+        EV_RX((bad_nack), SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u), \
+        NO_STATE_CHANGE \
     }, \
     { \
         "chat remains available while control is pending", \
@@ -4054,18 +5122,16 @@ static const MqttTranscriptStep bye_remote_host_release_fail_steps[] = {
     CONTROL_CANCEL_RETRY(text), \
     CONTROL_CANCEL_RETRY(text), \
     { \
-        "retry ladder opens five minute grace", \
+        "retry ladder keeps the original human deadline", \
         EV_TIMEOUT(SESSION_TIMER_CONTROL), \
         { \
-            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, \
-                                   SESSION_CONTROL_CANCEL_TICKS), \
             OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u) \
         }, \
-        2u \
+        1u \
     }, \
     { \
-        "grace expiry sends cancellation", \
-        EV_TIMEOUT(SESSION_TIMER_CONTROL), \
+        "human deadline sends cancellation", \
+        EV_TIMEOUT(SESSION_TIMER_DECISION), \
         { \
             OBS_SEND((cancel), SESSION_ROUTE_GAME, 0u, 1u), \
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS) \
@@ -4077,43 +5143,12 @@ static const MqttTranscriptStep bye_remote_host_release_fail_steps[] = {
         EV_TX_OK, \
         { \
             OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD), \
-            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u) \
+            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u), \
+            OBS_GAME(SESSION_DELIVER_CONTROL_RESULT, SESSION_CONTROL_CANCELLED, (request), 0) \
         }, \
-        2u \
+        3u \
     }, \
     CONTROL_CANCEL_RETRY(cancel), \
-    CONTROL_CANCEL_RETRY(cancel), \
-    CONTROL_CANCEL_RETRY(cancel), \
-    CONTROL_CANCEL_RETRY(cancel), \
-    CONTROL_CANCEL_RETRY(cancel), \
-    { \
-        "cancellation retry ladder returns to grace", \
-        EV_TIMEOUT(SESSION_TIMER_CONTROL), \
-        { \
-            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, \
-                                   SESSION_CONTROL_CANCEL_TICKS), \
-            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u) \
-        }, \
-        2u \
-    }, \
-    { \
-        "second grace expiry resends cancellation", \
-        EV_TIMEOUT(SESSION_TIMER_CONTROL), \
-        { \
-            OBS_SEND((cancel), SESSION_ROUTE_GAME, 0u, 1u), \
-            OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS) \
-        }, \
-        2u \
-    }, \
-    { \
-        "second cancellation handoff awaits confirmation", \
-        EV_TX_OK, \
-        { \
-            OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD), \
-            OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u) \
-        }, \
-        2u \
-    }, \
     { \
         "nack confirms cancellation without ending session", \
         EV_RX((nack), SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u), \
@@ -4126,16 +5161,122 @@ static const MqttTranscriptStep bye_remote_host_release_fail_steps[] = {
         3u \
     }
 
+static const MqttTranscriptStep draw_unconfirmed_local_move_steps[] = {
+    GUEST_ACTIVE_REMOTE_ONE_PLY_PREFIX,
+    { "offer draw on our turn", EV_LOCAL(SESSION_REQUEST_DRAW, 0u, 0, SESSION_PHASE_ACTIVE),
+      { OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS), OBS_SEND("DRAW", SESSION_ROUTE_GAME, 0u, 1u),
+        OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS) }, 3u },
+    { "offer handoff", EV_TX_OK,
+      { OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD), OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u) }, 2u },
+    CONTROL_CANCEL_RETRY("DRAW"),
+    CONTROL_CANCEL_RETRY("DRAW"),
+    CONTROL_CANCEL_RETRY("DRAW"),
+    CONTROL_CANCEL_RETRY("DRAW"),
+    CONTROL_CANCEL_RETRY("DRAW"),
+    { "offer retry limit keeps decision waiting", EV_TIMEOUT(SESSION_TIMER_CONTROL),
+      { OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u) }, 1u },
+    { "offer reaches real deadline", EV_TIMEOUT(SESSION_TIMER_DECISION),
+      { OBS_SEND("CANCEL DRAW", SESSION_ROUTE_GAME, 0u, 1u),
+        OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS) }, 2u },
+    { "withdrawal releases UI", EV_TX_OK,
+      { OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD), OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u),
+        OBS_GAME(SESSION_DELIVER_CONTROL_RESULT, SESSION_CONTROL_CANCELLED, SESSION_REQUEST_DRAW, 0) }, 3u },
+    { "unconfirmed withdrawal permits a local move", EV_LOCAL(SESSION_REQUEST_MOVE, 0u, "e7e5", SESSION_PHASE_ACTIVE),
+      { OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS), OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL),
+        OBS_SEND("MOVE 2 e7e5", SESSION_ROUTE_GAME, 0u, 1u),
+        OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS) }, 4u },
+    { "move handoff", EV_TX_OK,
+      { OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD), OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u) }, 2u },
+    { "confirmed MOVE retires withdrawal", EV_RX("ACK 2", SESSION_ROUTE_ACK, SESSION_RX_LIVE, 1u),
+      { OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL), OBS_GAME(SESSION_DELIVER_LOCAL_MOVE, 0u, 2u, "e7e5"),
+        OBS_GAME(SESSION_DELIVER_CONTROL_RESULT, SESSION_CONTROL_ACCEPTED, SESSION_REQUEST_MOVE, 0),
+        OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u) }, 4u },
+    { "old draw acceptance cannot end the continued game", EV_RX("ACK DRAW", SESSION_ROUTE_ACK, SESSION_RX_LIVE, 1u),
+      { OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u) }, 1u }
+};
+
+static const MqttTranscriptStep takeback_remote_deadline_steps[] = {
+    GUEST_ACTIVE_REMOTE_ONE_PLY_PREFIX,
+    { "remote undo opens a real-time decision", EV_RX("TAKEBACK 1", SESSION_ROUTE_CONTROL, SESSION_RX_LIVE, 1u),
+      { OBS_DECISION(SESSION_REQUEST_TAKEBACK, 1u), OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u) }, 2u },
+    { "remote deadline closes the question even when CANCEL is lost", EV_TIMEOUT(SESSION_TIMER_DECISION),
+      { OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS), OBS_SEND("NACK 1", SESSION_ROUTE_ACK, 0u, 1u),
+        OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS) }, 3u },
+    { "expired decision handoff preserves the board", EV_TX_OK,
+      { OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD),
+        OBS_GAME(SESSION_DELIVER_CONTROL_RESULT, SESSION_CONTROL_EXPIRED, SESSION_REQUEST_TAKEBACK, 0),
+        OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u) }, 3u },
+    { "late Yes is inert", EV_DECISION_ID(SESSION_DECISION_ACCEPT, 1u), NO_STATE_CHANGE },
+    { "receiver can now make its next move", EV_LOCAL(SESSION_REQUEST_MOVE, 0u, "e7e5", SESSION_PHASE_ACTIVE),
+      { OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS), OBS_SEND("MOVE 2 e7e5", SESSION_ROUTE_GAME, 0u, 1u),
+        OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS) }, 3u },
+    { "next move handoff", EV_TX_OK,
+      { OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD), OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u) }, 2u },
+    { "next move committed", EV_RX("ACK 2", SESSION_ROUTE_ACK, SESSION_RX_LIVE, 1u),
+      { OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL), OBS_GAME(SESSION_DELIVER_LOCAL_MOVE, 0u, 2u, "e7e5"),
+        OBS_GAME(SESSION_DELIVER_CONTROL_RESULT, SESSION_CONTROL_ACCEPTED, SESSION_REQUEST_MOVE, 0),
+        OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u) }, 4u }
+};
+
+static const MqttTranscriptStep takeback_unconfirmed_continue_steps[] = {
+    GUEST_ACTIVE_ONE_PLY_PRIVATE_PREFIX,
+    { "request own undo", EV_LOCAL(SESSION_REQUEST_TAKEBACK, 1u, 0, SESSION_PHASE_ACTIVE),
+      { OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
+        OBS_SEND("TAKEBACK 1", SESSION_ROUTE_GAME, 0u, 1u),
+        OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS) }, 3u },
+    { "request handed off", EV_TX_OK,
+      { OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD), OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u) }, 2u },
+    CONTROL_CANCEL_RETRY("TAKEBACK 1"),
+    CONTROL_CANCEL_RETRY("TAKEBACK 1"),
+    CONTROL_CANCEL_RETRY("TAKEBACK 1"),
+    CONTROL_CANCEL_RETRY("TAKEBACK 1"),
+    CONTROL_CANCEL_RETRY("TAKEBACK 1"),
+    { "60 seconds withdraw without undo", EV_TIMEOUT(SESSION_TIMER_DECISION),
+      { OBS_SEND("CANCEL TAKEBACK 1", SESSION_ROUTE_GAME, 0u, 1u),
+        OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS) }, 2u },
+    { "withdrawal releases requesting UI", EV_TX_OK,
+      { OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD), OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u),
+        OBS_GAME(SESSION_DELIVER_CONTROL_RESULT, SESSION_CONTROL_CANCELLED, SESSION_REQUEST_TAKEBACK, 0) }, 3u },
+    CONTROL_CANCEL_RETRY("CANCEL TAKEBACK 1"),
+    CONTROL_CANCEL_RETRY("CANCEL TAKEBACK 1"),
+    CONTROL_CANCEL_RETRY("CANCEL TAKEBACK 1"),
+    CONTROL_CANCEL_RETRY("CANCEL TAKEBACK 1"),
+    CONTROL_CANCEL_RETRY("CANCEL TAKEBACK 1"),
+    CONTROL_CANCEL_RETRY("CANCEL TAKEBACK 1"),
+    { "live link still answers PING", EV_RX("PING", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+      { OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
+        OBS_SEND("ACK PING", SESSION_ROUTE_ACK, 0u, 1u),
+        OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS) }, 3u },
+    { "PING handoff", EV_TX_OK,
+      { OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD), OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u) }, 2u },
+    { "peer continues instead of confirming CANCEL", EV_RX("MOVE 2 e7e5", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+      { OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL), OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS),
+        OBS_GAME(SESSION_DELIVER_REMOTE_MOVE, 2u, 2u, "e7e5"),
+        OBS_INTERNAL_TIMER_SET(SESSION_TIMER_CONTROL, 125u) }, 4u },
+    { "next move commits on original position", EV_GAME_RESULT(SESSION_GAME_ACCEPTED, 2u, 0),
+      { OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS), OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_CONTROL), OBS_SEND("ACK 2", SESSION_ROUTE_ACK, 0u, 1u),
+        OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS) }, 4u },
+    { "move confirmed", EV_TX_OK,
+      { OBS_TIMER_CANCEL(SESSION_TIMER_TX_GUARD), OBS_INTERNAL_TIMER_SET(SESSION_TIMER_LIVENESS, 250u) }, 2u },
+    { "late ACK of expired undo cannot rewind the new position", EV_RX("ACK 1", SESSION_ROUTE_ACK, SESSION_RX_LIVE, 1u),
+      NO_STATE_CHANGE },
+    { "new request after continued play", EV_LOCAL(SESSION_REQUEST_DRAW, 0u, 0, SESSION_PHASE_ACTIVE),
+      { OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS), OBS_SEND("DRAW", SESSION_ROUTE_GAME, 0u, 1u),
+        OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS) }, 3u }
+};
+
 static const MqttTranscriptStep control_cancel_local_reset_steps[] = {
     CONTROL_CANCEL_LOCAL_STEPS(GUEST_ACTIVE_PREFIX,
                                SESSION_REQUEST_RESET,
-                               "RESET", "CANCEL RESET", "NACK RESET")
+                               "RESET", "CANCEL RESET", "NACK RESET",
+                               "NACK RESETX")
 };
 
 static const MqttTranscriptStep control_cancel_local_draw_steps[] = {
     CONTROL_CANCEL_LOCAL_STEPS(HOST_ACTIVE_PREFIX,
                                SESSION_REQUEST_DRAW,
-                               "DRAW", "CANCEL DRAW", "NACK DRAW")
+                               "DRAW", "CANCEL DRAW", "NACK DRAW",
+                               "NACK DRAWX")
 };
 
 #define CONTROL_CANCEL_REMOTE_STEPS(prefix, request, text, cancel, nack) \
@@ -4154,7 +5295,7 @@ static const MqttTranscriptStep control_cancel_local_draw_steps[] = {
         EV_RX((cancel), SESSION_ROUTE_CONTROL, SESSION_RX_LIVE, 1u), \
         { \
             OBS_INTERNAL_TIMER_CANCEL(SESSION_TIMER_LIVENESS), \
-            OBS_SEND((nack), SESSION_ROUTE_GAME, 0u, 1u), \
+            OBS_SEND((nack), SESSION_ROUTE_ACK, 0u, 1u), \
             OBS_TIMER_SET(SESSION_TIMER_TX_GUARD, SESSION_TX_GUARD_TICKS) \
         }, \
         3u \
@@ -4189,6 +5330,33 @@ static const MqttTranscriptStep control_cancel_remote_reset_steps[] = {
 };
 
 const MqttTranscript mqtt_session_transcripts[] = {
+    { "mqtt-draw-unconfirmed-local-move", draw_unconfirmed_local_move_steps,
+      0u, SESSION_ROLE_GUEST, SESSION_COLOR_UNKNOWN,
+      (uint8_t)(sizeof(draw_unconfirmed_local_move_steps) / sizeof(draw_unconfirmed_local_move_steps[0])) },
+    { "mqtt-takeback-remote-deadline", takeback_remote_deadline_steps,
+      0u, SESSION_ROLE_GUEST, SESSION_COLOR_UNKNOWN,
+      (uint8_t)(sizeof(takeback_remote_deadline_steps) / sizeof(takeback_remote_deadline_steps[0])) },
+    { "mqtt-takeback-unconfirmed-continue", takeback_unconfirmed_continue_steps,
+      0u, SESSION_ROLE_GUEST, SESSION_COLOR_UNKNOWN,
+      (uint8_t)(sizeof(takeback_unconfirmed_continue_steps) / sizeof(takeback_unconfirmed_continue_steps[0])) },
+    {
+        "mqtt-mach-valid-unknown-malformed",
+        mach_platform_steps,
+        0u,
+        SESSION_ROLE_GUEST,
+        SESSION_COLOR_UNKNOWN,
+        (uint8_t)(sizeof(mach_platform_steps) /
+                  sizeof(mach_platform_steps[0]))
+    },
+    {
+        "mqtt-mach-pre-ready",
+        mach_pre_ready_steps,
+        0u,
+        SESSION_ROLE_GUEST,
+        SESSION_COLOR_UNKNOWN,
+        (uint8_t)(sizeof(mach_pre_ready_steps) /
+                  sizeof(mach_pre_ready_steps[0]))
+    },
     {
         "mqtt-seat-acquire-retained-vs-live",
         seat_filter_acquire_steps,
@@ -4303,7 +5471,16 @@ const MqttTranscript mqtt_session_transcripts[] = {
         SESSION_ROLE_GUEST,
         SESSION_COLOR_UNKNOWN,
         (uint8_t)(sizeof(start_role_guards_steps) /
-                  sizeof(start_role_guards_steps[0]))
+                   sizeof(start_role_guards_steps[0]))
+    },
+    {
+        "mqtt-start-guest-busy",
+        start_guest_busy_steps,
+        0u,
+        SESSION_ROLE_GUEST,
+        SESSION_COLOR_UNKNOWN,
+        (uint8_t)(sizeof(start_guest_busy_steps) /
+                  sizeof(start_guest_busy_steps[0]))
     },
     {
         "mqtt-move-local-app-ack",
@@ -4405,13 +5582,112 @@ const MqttTranscript mqtt_session_transcripts[] = {
                   sizeof(restore_wait_ry_retry_limit_steps[0]))
     },
     {
-        "mqtt-restore-host-reject",
-        restore_host_reject_steps,
+        "mqtt-restore-host-remote-prompt",
+        restore_host_remote_prompt_steps,
         77u,
         SESSION_ROLE_HOST,
         SESSION_COLOR_WHITE,
-        (uint8_t)(sizeof(restore_host_reject_steps) /
-                  sizeof(restore_host_reject_steps[0]))
+        (uint8_t)(sizeof(restore_host_remote_prompt_steps) /
+                  sizeof(restore_host_remote_prompt_steps[0]))
+    },
+    {
+        "mqtt-restore-guest-local-active",
+        restore_guest_local_active_steps,
+        0u,
+        SESSION_ROLE_GUEST,
+        SESSION_COLOR_UNKNOWN,
+        (uint8_t)(sizeof(restore_guest_local_active_steps) /
+                  sizeof(restore_guest_local_active_steps[0]))
+    },
+    {
+        "mqtt-restore-second-chunk-tx-fail",
+        restore_second_chunk_tx_fail_steps,
+        0u,
+        SESSION_ROLE_GUEST,
+        SESSION_COLOR_UNKNOWN,
+        (uint8_t)(sizeof(restore_second_chunk_tx_fail_steps) /
+                  sizeof(restore_second_chunk_tx_fail_steps[0]))
+    },
+    {
+        "mqtt-restore-host-remote-apply",
+        restore_host_remote_apply_steps,
+        77u,
+        SESSION_ROLE_HOST,
+        SESSION_COLOR_WHITE,
+        (uint8_t)(sizeof(restore_host_remote_apply_steps) /
+                  sizeof(restore_host_remote_apply_steps[0]))
+    },
+    {
+        "mqtt-restore-replace-same-color",
+        restore_replace_same_color_steps,
+        0u,
+        SESSION_ROLE_GUEST,
+        SESSION_COLOR_UNKNOWN,
+        (uint8_t)(sizeof(restore_replace_same_color_steps) /
+                  sizeof(restore_replace_same_color_steps[0]))
+    },
+    {
+        "mqtt-restore-replace-other-color",
+        restore_replace_other_color_steps,
+        0u,
+        SESSION_ROLE_GUEST,
+        SESSION_COLOR_UNKNOWN,
+        (uint8_t)(sizeof(restore_replace_other_color_steps) /
+                  sizeof(restore_replace_other_color_steps[0]))
+    },
+    {
+        "mqtt-restore-replace-same-session-other-color",
+        restore_replace_same_session_other_color_steps,
+        0u,
+        SESSION_ROLE_GUEST,
+        SESSION_COLOR_UNKNOWN,
+        (uint8_t)(sizeof(restore_replace_same_session_other_color_steps) /
+                  sizeof(restore_replace_same_session_other_color_steps[0]))
+    },
+    {
+        "mqtt-restore-duplicate-host-wait-ra",
+        restore_duplicate_host_wait_ra_steps,
+        0u,
+        SESSION_ROLE_GUEST,
+        SESSION_COLOR_UNKNOWN,
+        (uint8_t)(sizeof(restore_duplicate_host_wait_ra_steps) /
+                  sizeof(restore_duplicate_host_wait_ra_steps[0]))
+    },
+    {
+        "mqtt-restore-replace-prompt",
+        restore_replace_prompt_steps,
+        0u,
+        SESSION_ROLE_GUEST,
+        SESSION_COLOR_UNKNOWN,
+        (uint8_t)(sizeof(restore_replace_prompt_steps) /
+                  sizeof(restore_replace_prompt_steps[0]))
+    },
+    {
+        "mqtt-restore-replace-partial",
+        restore_replace_partial_steps,
+        0u,
+        SESSION_ROLE_GUEST,
+        SESSION_COLOR_UNKNOWN,
+        (uint8_t)(sizeof(restore_replace_partial_steps) /
+                  sizeof(restore_replace_partial_steps[0]))
+    },
+    {
+        "mqtt-restore-replace-applied-cache",
+        restore_replace_applied_cache_steps,
+        0u,
+        SESSION_ROLE_GUEST,
+        SESSION_COLOR_UNKNOWN,
+        (uint8_t)(sizeof(restore_replace_applied_cache_steps) /
+                  sizeof(restore_replace_applied_cache_steps[0]))
+    },
+    {
+        "mqtt-restore-over-replacement-inert",
+        restore_over_replacement_inert_steps,
+        0u,
+        SESSION_ROLE_GUEST,
+        SESSION_COLOR_UNKNOWN,
+        (uint8_t)(sizeof(restore_over_replacement_inert_steps) /
+                  sizeof(restore_over_replacement_inert_steps[0]))
     },
     {
         "mqtt-restore-reject-offline-ok",
@@ -4468,6 +5744,15 @@ const MqttTranscript mqtt_session_transcripts[] = {
                   sizeof(control_local_draw_crossed_steps[0]))
     },
     {
+        "mqtt-control-crossed-draw-reset-tx-fail",
+        control_crossed_draw_reset_tx_fail_steps,
+        77u,
+        SESSION_ROLE_HOST,
+        SESSION_COLOR_WHITE,
+        (uint8_t)(sizeof(control_crossed_draw_reset_tx_fail_steps) /
+                  sizeof(control_crossed_draw_reset_tx_fail_steps[0]))
+    },
+    {
         "mqtt-control-remote-draw",
         control_remote_draw_steps,
         0u,
@@ -4479,9 +5764,9 @@ const MqttTranscript mqtt_session_transcripts[] = {
     {
         "mqtt-control-local-resign",
         control_local_resign_steps,
-        0u,
-        SESSION_ROLE_GUEST,
-        SESSION_COLOR_UNKNOWN,
+        77u,
+        SESSION_ROLE_HOST,
+        SESSION_COLOR_WHITE,
         (uint8_t)(sizeof(control_local_resign_steps) /
                   sizeof(control_local_resign_steps[0]))
     },
@@ -4531,11 +5816,20 @@ const MqttTranscript mqtt_session_transcripts[] = {
                   sizeof(control_remote_takeback_steps[0]))
     },
     {
-        "mqtt-control-busy-crossing",
-        control_busy_crossing_steps,
+        "mqtt-control-remote-takeback-cancel",
+        control_remote_takeback_cancel_steps,
         0u,
         SESSION_ROLE_GUEST,
         SESSION_COLOR_UNKNOWN,
+        (uint8_t)(sizeof(control_remote_takeback_cancel_steps) /
+                  sizeof(control_remote_takeback_cancel_steps[0]))
+    },
+    {
+        "mqtt-control-busy-crossing",
+        control_busy_crossing_steps,
+        77u,
+        SESSION_ROLE_HOST,
+        SESSION_COLOR_WHITE,
         (uint8_t)(sizeof(control_busy_crossing_steps) /
                   sizeof(control_busy_crossing_steps[0]))
     },
@@ -4645,7 +5939,16 @@ const MqttTranscript mqtt_session_transcripts[] = {
         SESSION_ROLE_GUEST,
         SESSION_COLOR_UNKNOWN,
         (uint8_t)(sizeof(bye_local_handshake_steps) /
-                  sizeof(bye_local_handshake_steps[0]))
+                   sizeof(bye_local_handshake_steps[0]))
+    },
+    {
+        "mqtt-bye-local-empty-room",
+        bye_local_empty_room_steps,
+        0u,
+        SESSION_ROLE_GUEST,
+        SESSION_COLOR_UNKNOWN,
+        (uint8_t)(sizeof(bye_local_empty_room_steps) /
+                  sizeof(bye_local_empty_room_steps[0]))
     },
     {
         "mqtt-bye-local-success",

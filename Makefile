@@ -10,6 +10,11 @@ BUILD_DIR_UP := $(subst $(space),,$(patsubst %,../,$(subst /, ,$(BUILD_DIR))))
 ZCC ?= zcc
 Z80ASM ?= z80asm
 SJASMPLUS ?= sjasmplus
+ZCC_ID = $(strip $(shell $(ZCC) 2>&1 | head -n 1))
+Z80ASM_ID = $(strip $(shell $(Z80ASM) 2>&1 | head -n 1))
+APPMAKE ?= z88dk-appmake
+# Spectranext TAP loading screen: the installer's picture, as SpecTalkZX does.
+SPXN_LOADING_SCREEN := assets/spectrum/installer.scr
 POWERSHELL ?= pwsh
 PYTHON ?= python3
 CMAKE ?= cmake
@@ -19,6 +24,9 @@ CODESIGN ?= codesign
 DITTO ?= ditto
 QTPATHS ?= qtpaths6
 ZX_EXTRA_CFLAGS ?=
+# SDCC allocation budget for Spectrum C: higher packs tighter code but
+# compiles slower. `make release-check` builds with 200000.
+MAX_ALLOCS_PER_NODE ?= 50000
 CLIENT_BUILD ?= auto
 CLIENT_CMAKE_BUILD_DIR ?= $(BUILD_DIR)/qt-client
 CLIENT_CMAKE_CONFIG ?= Release
@@ -27,13 +35,18 @@ CLIENT_MSVC_QT_DIR ?= C:\Qt\6.11.0\msvc2022_64
 CLIENT_MSVC_GENERATOR ?= Visual Studio 17 2022
 CLIENT_MSVC_ARCH ?= x64
 CLIENT_MSVC_CONFIG ?= Release
-CLIENT_MSVC_DEPLOY_TIMEOUT ?= 120
 CLIENT_MSVC_CLEAN_TIMEOUT ?= 30
 CLIENT_MAC_APPLICATIONS_DIR ?= /Applications
 HOST_UNAME := $(shell uname -s 2>/dev/null || echo unknown)
 CLIENT_HOST_IS_WINDOWS := $(if $(filter Windows_NT,$(OS)),1,$(if $(COMSPEC),1,$(if $(ComSpec),1,$(if $(filter MINGW% MSYS% CYGWIN%,$(HOST_UNAME)),1,))))
 HOST_GC_CFLAGS := -ffunction-sections -fdata-sections
 HOST_GC_LDFLAGS := -Wl,--gc-sections
+HOST_INCLUDED_C_CFLAGS :=
+# MinGW resolves PE/COFF references before --gc-sections; internalize product
+# .c files included by host tests so only the exercised functions survive.
+ifneq ($(CLIENT_HOST_IS_WINDOWS),)
+HOST_INCLUDED_C_CFLAGS := -O1 -fwhole-program
+endif
 ifeq ($(HOST_UNAME),Darwin)
 HOST_GC_LDFLAGS := -Wl,-dead_strip
 endif
@@ -41,15 +54,23 @@ endif
 PORT ?= 5000
 MQTT_HOST ?= broker.hivemq.com
 MQTT_PORT ?= 1883
-MQTT_CODE ?= DEVROOM
+MQTT_CODE ?= NC0000
+TIME_HOST ?= time.google.com
 ZX_NAME := SHATRANJ
 APP_VERSION := $(strip $(shell cat VERSION))
 ZX_ORG := 28672
+LOWMEM_LAYOUT ?= classic
 ASSET_ASM := assets/spectrum/ui_runtime_assets.asm
+ASM_DATA_TOOL := tools/asm_data.py
+NEXT_UI_ASSET_ASM := assets/next/ui_runtime_assets.asm
 ABOUT_BOARD := assets/spectrum/about_board.bin
+ABOUT_BOARD_SRC := assets/spectrum/about_classic.scr
+GAME_PROTOCOL_MACH_SRC := src/common/protocol/game_protocol_mach.c
+SPECTRUM_INTERACTION_SRC := src/spectrum/ui/board_interaction.c src/spectrum/ui/cell_cursor.c src/spectrum/ui/chess_navigation.c
 SPECTRUM_SRC := src/spectrum/app/app.c \
                 src/spectrum/app/net_runtime.c \
-                src/spectrum/config/session.c \
+                src/spectrum/app/time.c \
+                src/spectrum/config/session.c src/spectrum/session/identity.c src/spectrum/session/state.c \
                 src/common/chess/move_coords.c \
                 src/common/protocol/game_protocol.c \
                 src/common/protocol/game_protocol_extra.c \
@@ -65,27 +86,42 @@ SPECTRUM_SRC := src/spectrum/app/app.c \
                 src/spectrum/transport/esp_at.c \
                 src/spectrum/transport/keepalive_protocol.c \
                 src/spectrum/transport/net.c \
-                src/spectrum/transport/mqtt_session_wire.c \
+                src/spectrum/transport/mqtt_publish.c \
+                src/spectrum/session/mqtt_wire.c \
                 src/spectrum/transport/mqtt_min.c \
                 src/spectrum/board/board.c \
-                src/spectrum/board/san.c \
                 src/spectrum/saveload/saveload.c \
                 src/spectrum/fileui/fileui.c \
                 src/spectrum/restore/restore.c \
                 src/spectrum/ui/gui.c \
+                $(SPECTRUM_INTERACTION_SRC) src/spectrum/ui/setup.c \
                 src/spectrum/overlay/overlay.c
 PIECE_ASM := assets/spectrum/chess_pieces_16x16.asm
+PIECE_PNGS := $(wildcard assets/spectrum/piece_sets/*/*.png)
+SPECTRUM_HEADERS := $(shell find src/common src/spectrum \( -name '*.h' -o -name '*.inc' \) -print)
+SESSION_APP_DEPS := $(wildcard src/spectrum/session/*.h src/spectrum/session/*.inc src/spectrum/app/*.h src/spectrum/app/*.inc) $(SPECTRUM_INTERACTION_SRC) src/spectrum/ui/setup.c src/spectrum/ui/interaction.h src/spectrum/ui/cell_cursor.h src/spectrum/ui/space_navigation.h src/common/space/space.h src/spectrum/ui/setup.h tests/spectrum/editor_fixture.h tests/spectrum/setup_fixture.h
 
 RULES_TEST := $(BUILD_DIR)/netchesszx_rules_test.exe
 RULES_TEST_SRC := src/common/chess/position.c src/common/chess/legal.c \
                   src/common/chess/rules_compact.c tests/rules/test_fen.c
+ACTION_TEST := $(BUILD_DIR)/netchesszx_action_test.exe
+ACTION_TEST_SRC := src/common/chess/legal.c src/common/chess/rules_compact.c \
+                   src/common/chess/move_coords.c src/spectrum/board/board.c \
+                   src/common/protocol/game_protocol.c \
+                   src/common/protocol/game_protocol_format.c tests/rules/test_actions.c
 MOVE_COORDS_TEST := $(BUILD_DIR)/netchesszx_move_coords_test.exe
 MOVE_COORDS_TEST_SRC := src/common/chess/move_coords.c tests/common/test_move_coords.c
+GAME_STATS_TEST := $(BUILD_DIR)/netchesszx_game_stats_test.exe
+GAME_STATS_TEST_SRC := src/common/chess/game_stats.c tests/common/test_game_stats.c
 SAVEGAME_WIRE_TEST := $(BUILD_DIR)/netchesszx_savegame_wire_test.exe
 SAVEGAME_WIRE_TEST_SRC := src/common/savegame/savegame_wire.c \
                           src/spectrum/overlay/restore_ovl.c \
                           tests/common/test_savegame_wire.c
+RECOVERY_CAPTURE_TEST := $(BUILD_DIR)/netchesszx_recovery_capture_test.exe
+JOURNAL_TEST := $(BUILD_DIR)/netchesszx_journal_test.exe
+JOURNAL_TEST_SRC := src/common/savegame/journal.c tests/common/test_journal.c
 BOARD_TEST := $(BUILD_DIR)/netchesszx_spectrum_board_test.exe
+BOARD_APPLY_IMPL := src/spectrum/board/board_apply_impl.h
 BOARD_TEST_SRC := src/common/chess/move_coords.c \
                   src/spectrum/board/board.c src/spectrum/board/san.c \
                   src/common/chess/rules_compact.c \
@@ -103,11 +139,15 @@ MQTT_STREAM_TEST_SRC := tests/spectrum/test_mqtt_stream.c
 GAME_PROTOCOL_TEST := $(BUILD_DIR)/netchesszx_game_protocol_test.exe
 GAME_PROTOCOL_TEST_SRC := src/common/protocol/game_protocol.c \
                            src/common/protocol/game_protocol_extra.c \
+                           src/common/protocol/mqtt_session_protocol.c \
+                           $(GAME_PROTOCOL_MACH_SRC) \
                            src/common/protocol/game_protocol_format.c \
                            tests/net/test_game_protocol.c
 ESP_AT_TEST := $(BUILD_DIR)/netchesszx_esp_at_test.exe
 ESP_AT_NEXT_TEST := $(BUILD_DIR)/netchesszx_esp_at_next_test.exe
 ESP_AT_TEST_SRC := src/spectrum/transport/esp_at.c src/common/protocol/game_protocol.c tests/net/test_esp_at.c
+UART_PLATFORM_NEXT_TEST := $(BUILD_DIR)/netchesszx_uart_platform_next_test.exe
+MQTT_STREAM_NEXT_TEST := $(BUILD_DIR)/netchesszx_mqtt_stream_next_test.exe
 UART_PLATFORM_TEST := $(BUILD_DIR)/netchesszx_uart_platform_test.exe
 UART_PLATFORM_TEST_SRC := src/spectrum/platform/platform.c tests/spectrum/test_uart_platform.c
 DIRECT_IPD_TEST := $(BUILD_DIR)/netchesszx_direct_ipd_test.exe
@@ -142,6 +182,9 @@ SESSION_DIRECT_CORE_TEST_SRC := src/common/session/session.c \
                                 src/common/protocol/game_protocol_format.c \
                                 tests/session/test_direct_session_core.c
 SESSION_MQTT_PARITY_TEST := $(BUILD_DIR)/netchesszx_mqtt_session_parity_test.exe
+SESSION_MQTT_PARITY_60_TEST := $(BUILD_DIR)/netchesszx_mqtt_session_parity_60_test.exe
+SESSION_MQTT_PARITY_NEXT_TEST := $(BUILD_DIR)/netchesszx_mqtt_session_parity_next_test.exe
+SESSION_MQTT_PARITY_NEXT_60_TEST := $(BUILD_DIR)/netchesszx_mqtt_session_parity_next_60_test.exe
 SESSION_MQTT_PARITY_TEST_SRC := src/common/session/session.c \
                                    src/common/session/mqtt_session.c \
                                    tests/session/test_mqtt_session_parity.c \
@@ -152,10 +195,12 @@ SESSION_MQTT_PARITY_TEST_SRC := src/common/session/session.c \
                                   src/common/protocol/direct_session_protocol.c \
                                   src/common/protocol/game_protocol.c \
                                   src/common/protocol/game_protocol_extra.c \
+                                  $(GAME_PROTOCOL_MACH_SRC) \
                                   src/common/protocol/game_protocol_format.c \
                                   src/common/protocol/mqtt_session_protocol.c \
                                   src/common/protocol/mqtt_session_protocol_format.c \
-                                  src/spectrum/config/session.c \
+                                  src/spectrum/app/time.c \
+                                  src/spectrum/config/session.c src/spectrum/session/identity.c src/spectrum/session/state.c \
                                   src/spectrum/session/direct.c \
                                   src/spectrum/session/event.c \
                                   src/spectrum/overlay/control_ovl.c \
@@ -164,13 +209,17 @@ SESSION_MQTT_PARITY_TEST_SRC := src/common/session/session.c \
                                   src/spectrum/session/ping.c \
                                   src/spectrum/session/poll.c \
                                   src/spectrum/transport/keepalive_protocol.c \
-                                  src/spectrum/transport/mqtt_session_wire.c \
+                                  src/spectrum/transport/mqtt_publish.c \
+                                  src/spectrum/session/mqtt_wire.c \
                                   src/spectrum/overlay/restore_ovl.c \
                                   src/spectrum/board/board.c \
                                   src/spectrum/board/san.c \
                                   src/common/chess/rules_compact.c
 SESSION_DIRECT_PARITY_TEST := $(BUILD_DIR)/netchesszx_direct_session_parity_test.exe
 SESSION_DIRECT_PARITY_NEXT_TEST := $(BUILD_DIR)/netchesszx_direct_session_parity_next_test.exe
+SESSION_DIRECT_PARITY_NEXT_60_TEST := $(BUILD_DIR)/netchesszx_direct_session_parity_next_60_test.exe
+SESSION_DIRECT_PARITY_SPECTRANEXT_TEST := $(BUILD_DIR)/netchesszx_direct_session_parity_spectranext_test.exe
+SESSION_DIRECT_PARITY_SPECTRANEXT_60_TEST := $(BUILD_DIR)/netchesszx_direct_session_parity_spectranext_60_test.exe
 SESSION_DIRECT_PARITY_TEST_SRC := tests/session/test_direct_session_parity.c \
                                   tests/session/direct_reference_runner.c \
                                   tests/spectrum/text_asm_host.c \
@@ -183,9 +232,11 @@ SESSION_DIRECT_PARITY_TEST_SRC := tests/session/test_direct_session_parity.c \
                                   src/common/protocol/mqtt_session_protocol_format.c \
                                   src/common/protocol/game_protocol.c \
                                   src/common/protocol/game_protocol_extra.c \
+                                  $(GAME_PROTOCOL_MACH_SRC) \
                                   src/common/protocol/game_protocol_format.c \
                                   src/common/protocol/mqtt_session_protocol.c \
-                                  src/spectrum/config/session.c \
+                                  src/spectrum/app/time.c \
+                                  src/spectrum/config/session.c src/spectrum/session/identity.c src/spectrum/session/state.c \
                                   src/spectrum/session/direct.c \
                                   src/spectrum/session/event.c \
                                   src/spectrum/overlay/control_ovl.c \
@@ -203,17 +254,37 @@ KEEPALIVE_PROTOCOL_TEST_SRC := src/spectrum/transport/keepalive_protocol.c \
                                src/common/protocol/game_protocol.c \
                                tests/net/test_keepalive_protocol.c
 SESSION_CONFIG_TEST := $(BUILD_DIR)/netchesszx_session_config_test.exe
-SESSION_CONFIG_TEST_SRC := src/spectrum/config/session.c \
+SESSION_CONFIG_TEST_SRC := src/spectrum/config/session.c src/spectrum/session/identity.c src/spectrum/session/state.c \
                            src/common/protocol/game_protocol.c \
                            tests/spectrum/test_session_config.c
+APP_CONFIG_FORMAT_TEST := $(BUILD_DIR)/netchesszx_app_config_format_test.exe
+APP_CONFIG_FORMAT_TEST_SRC := tests/spectrum/test_app_config_format.c
+CONFIG_OVERLAY_TEST := $(BUILD_DIR)/netchesszx_config_overlay_test.exe
+CONFIG_OVERLAY_TEST_SRC := tests/spectrum/test_config_overlay.c \
+                           src/spectrum/config/session.c src/spectrum/session/identity.c src/spectrum/session/state.c \
+                           src/common/protocol/game_protocol.c
+SPECTRANEXT_CONFIG_TEST := $(BUILD_DIR)/netchesszx_spectranext_config_test.exe
+SPECTRANEXT_CONFIG_TEST_SRC := src/spectrum/config/session.c src/spectrum/session/identity.c src/spectrum/session/state.c \
+                               src/common/protocol/game_protocol.c \
+                               tests/spectrum/test_config_xfs.c
+SPECTRANEXT_STORAGE_TEST := $(BUILD_DIR)/netchesszx_spectranext_storage_test.exe
+SPECTRANEXT_STORAGE_TEST_SRC := tests/spectrum/test_saveload_xfs.c
+SAVELOAD_ESXDOS_TEST := $(BUILD_DIR)/netchesszx_saveload_esxdos_test.exe
+SAVELOAD_ESXDOS_TEST_SRC := tests/spectrum/test_saveload_esxdos.c
 SESSION_PING_TEST := $(BUILD_DIR)/netchesszx_session_ping_test.exe
 SESSION_PING_TEST_SRC := src/spectrum/session/ping.c tests/spectrum/test_session_ping.c
 SESSION_PING_NEXT_TEST := $(BUILD_DIR)/netchesszx_session_ping_next_test.exe
+SESSION_PING_SPECTRANEXT_TEST := $(BUILD_DIR)/netchesszx_session_ping_spectranext_test.exe
 SESSION_POLL_TEST := $(BUILD_DIR)/netchesszx_session_poll_test.exe
-SESSION_POLL_TEST_SRC := src/spectrum/config/session.c \
+MQTT_CONNECT_ACTIONS_TEST := $(BUILD_DIR)/netchesszx_mqtt_connect_actions_test.exe
+SESSION_POLL_60_TEST := $(BUILD_DIR)/netchesszx_session_poll_60_test.exe
+SESSION_POLL_SPECTRANEXT_TEST := $(BUILD_DIR)/netchesszx_session_poll_spectranext_test.exe
+SESSION_POLL_SPECTRANEXT_60_TEST := $(BUILD_DIR)/netchesszx_session_poll_spectranext_60_test.exe
+SESSION_POLL_TEST_SRC := src/spectrum/config/session.c src/spectrum/session/identity.c src/spectrum/session/state.c \
                           src/common/protocol/direct_session_protocol.c \
                           src/common/protocol/game_protocol.c \
                           src/common/protocol/game_protocol_extra.c \
+                          $(GAME_PROTOCOL_MACH_SRC) \
                           src/common/protocol/mqtt_session_protocol.c \
                          src/spectrum/transport/keepalive_protocol.c \
                          src/spectrum/session/mqtt.c src/spectrum/session/event.c \
@@ -221,29 +292,30 @@ SESSION_POLL_TEST_SRC := src/spectrum/config/session.c \
                          src/spectrum/session/ping.c src/spectrum/session/poll.c \
                          tests/spectrum/test_session_poll.c
 SESSION_DIRECT_TEST := $(BUILD_DIR)/netchesszx_session_direct_test.exe
-SESSION_DIRECT_TEST_SRC := src/spectrum/config/session.c \
+SESSION_DIRECT_TEST_SRC := src/spectrum/config/session.c src/spectrum/session/identity.c src/spectrum/session/state.c \
                             src/common/protocol/direct_session_protocol.c \
                             src/common/protocol/game_protocol.c \
                             src/spectrum/session/direct.c \
                             tests/spectrum/test_session_direct.c
 SESSION_EVENT_TEST := $(BUILD_DIR)/netchesszx_session_event_test.exe
-SESSION_EVENT_TEST_SRC := src/spectrum/config/session.c \
+SESSION_EVENT_TEST_SRC := src/spectrum/config/session.c src/spectrum/session/identity.c src/spectrum/session/state.c \
                            src/common/protocol/direct_session_protocol.c \
                            src/common/protocol/game_protocol.c \
                            src/common/protocol/game_protocol_extra.c \
+                           $(GAME_PROTOCOL_MACH_SRC) \
                            src/common/protocol/mqtt_session_protocol.c \
                           src/spectrum/transport/keepalive_protocol.c \
                           src/spectrum/session/mqtt.c src/spectrum/session/event.c \
                           src/spectrum/overlay/control_ovl.c \
                           tests/spectrum/test_session_event.c
 SESSION_MQTT_TEST := $(BUILD_DIR)/netchesszx_session_mqtt_test.exe
-SESSION_MQTT_TEST_SRC := src/spectrum/config/session.c \
+SESSION_MQTT_TEST_SRC := src/spectrum/config/session.c src/spectrum/session/identity.c src/spectrum/session/state.c \
                          src/common/protocol/game_protocol.c \
                          src/common/protocol/mqtt_session_protocol.c \
                          src/spectrum/session/mqtt.c \
                          tests/spectrum/test_session_mqtt.c
 SESSION_SPECTRUM_PAIR_TEST := $(BUILD_DIR)/netchesszx_session_spectrum_pair_test.exe
-SESSION_SPECTRUM_PAIR_TEST_SRC := src/spectrum/config/session.c \
+SESSION_SPECTRUM_PAIR_TEST_SRC := src/spectrum/config/session.c src/spectrum/session/identity.c src/spectrum/session/state.c \
                                   src/common/protocol/direct_session_protocol.c \
                                   src/common/protocol/game_protocol.c \
                                   src/common/protocol/mqtt_session_protocol.c \
@@ -253,16 +325,51 @@ SESSION_SPECTRUM_PAIR_TEST_SRC := src/spectrum/config/session.c \
                                   tests/spectrum/test_session_spectrum_pair.c
 SESSION_OUTGOING_TEST := $(BUILD_DIR)/netchesszx_session_outgoing_test.exe
 SESSION_OUTGOING_TEST_SRC := src/common/protocol/game_protocol.c \
-                             src/spectrum/config/session.c \
+                             src/spectrum/config/session.c src/spectrum/session/identity.c src/spectrum/session/state.c \
                              src/spectrum/session/outgoing.c \
                              tests/spectrum/text_asm_host.c \
                              tests/spectrum/test_session_outgoing.c
+STATUS_OVERLAY_TEST := $(BUILD_DIR)/netchesszx_status_overlay_test.exe
+STATUS_OVERLAY_TEST_SRC := tests/spectrum/test_status_overlay.c
+STATUS_OVERLAY_SPECTRANEXT_TEST := $(BUILD_DIR)/netchesszx_status_overlay_spectranext_test.exe
+GUI_LOG_TEST := $(BUILD_DIR)/netchesszx_gui_log_test.exe
+GUI_LOG_TEST_SRC := tests/spectrum/test_gui_log.c
+TIME_TEST := $(BUILD_DIR)/netchesszx_time_test.exe
+TIME_60_TEST := $(BUILD_DIR)/netchesszx_time_60_test.exe
+TIME_TEST_SRC := src/spectrum/app/time.c tests/spectrum/test_time.c
+TIME_RUNTIME_TEST := $(BUILD_DIR)/netchesszx_time_runtime_test.exe
+TIME_RUNTIME_60_TEST := $(BUILD_DIR)/netchesszx_time_runtime_60_test.exe
+SESSION_TRANSITIONS_TEST := $(BUILD_DIR)/netchesszx_session_transitions_test.exe
+SESSION_TRANSITIONS_TEST_SRC := tests/spectrum/test_session_transitions.c tests/spectrum/text_asm_host.c src/spectrum/session/state.c src/common/protocol/game_protocol.c src/common/protocol/game_protocol_extra.c
+GUI_TIMER_TEST := $(BUILD_DIR)/netchesszx_gui_timer_test.exe
+GUI_TIMER_60_TEST := $(BUILD_DIR)/netchesszx_gui_timer_60_test.exe
+GUI_TIMER_TEST_SRC := tests/spectrum/test_gui_timer.c
+FILEUI_POLICY_TEST := $(BUILD_DIR)/netchesszx_fileui_policy_test.exe
+FILEUI_POLICY_TEST_SRC := tests/spectrum/test_fileui_policy.c
+SPECTRANEXT_LINK_TEST := $(BUILD_DIR)/netchesszx_spectranext_link_test.exe
+SPECTRANEXT_LINK_TEST_SRC := tests/spectrum/test_spectranext_link.c
 ZX_TAP := $(RELEASE_DIR)/$(ZX_NAME).tap
 ZX_OVL := $(RELEASE_DIR)/$(ZX_NAME).OVL
 ZX_DAT := $(RELEASE_DIR)/$(ZX_NAME).DAT
 BUILD_DAT := $(BUILD_DIR)/$(ZX_NAME).DAT
 OVL_DEFS := $(BUILD_DIR)/overlay_defs.asm
 OVL_ATLAS_TABLE := $(BUILD_DIR)/overlay_atlas_table.asm
+ATLAS_SEED_FILE := tools/overlay_atlas_seeds.json
+ATLAS_SEED_PROFILE ?= classic
+OVERLAY_BLOCK_SIZE ?= 2048
+OVERLAY_SIZE_LIMIT ?= $(OVERLAY_BLOCK_SIZE)
+ATLAS_EXTRA ?= JOURNAL RECOVERY
+ATLAS_BINDING_PATHS := Makefile VERSION src/common src/spectrum asm \
+                       tools/gen_overlay_atlas.py tools/netchesszx_bool_copt \
+                       tools/netchesszx_overlay_copt
+ATLAS_BINDING_DEPS = Makefile VERSION $(SPECTRUM_SRC) $(SPECTRUM_HEADERS) \
+                      $(OVERLAY_SRC) $(SHRINK_ASM) $(EDIT_FIELD_ASM) \
+                      $(SAN_ASM) $(SCREEN_ASM) $(EDITOR_STATE_ASM) $(RESIDENT_EXTRA_ASM) \
+                      $(RESIDENT_INCLUDE_DEPS) $(SCREEN_INCLUDE_DEPS) \
+                      $(OVERLAY_LOADER_ASM) \
+                      tools/gen_overlay_atlas.py tools/netchesszx_bool_copt \
+                      tools/netchesszx_overlay_copt
+BUILD_CONFIG_STAMP := $(BUILD_DIR)/spectrum_config.json
 ABI_MANIFEST := $(BUILD_DIR)/abi_manifest.json
 ABI_BASELINE := docs/abi_manifest.baseline.json
 NEXT_ABI_MANIFEST = $(NEXT_NEX_BUILD_DIR)/abi_manifest.json
@@ -281,47 +388,225 @@ ZX_BUILD_LOG := $(BUILD_DIR)/$(ZX_NAME).build.log
 
 ZX_TARGET_CFLAGS ?=
 UART_BACKEND ?= divmmc
-ifeq ($(UART_BACKEND),next)
+NET_BACKEND ?= esp_at
+FS_BACKEND ?= esxdos
+SPXN_DIR ?=
+ifeq ($(filter esp_at spectranext,$(NET_BACKEND)),)
+$(error unsupported NET_BACKEND=$(NET_BACKEND))
+endif
+ifeq ($(filter esxdos xfs,$(FS_BACKEND)),)
+$(error unsupported FS_BACKEND=$(FS_BACKEND))
+endif
+ifeq ($(filter divmmc next none,$(UART_BACKEND)),)
+$(error unsupported UART_BACKEND=$(UART_BACKEND))
+endif
+ifeq ($(FS_BACKEND),xfs)
+ifneq ($(NET_BACKEND),spectranext)
+$(error FS_BACKEND=xfs requires NET_BACKEND=spectranext)
+endif
+endif
+NEXT_VISUAL_ASSETS := assets/next/ui_theme.asm assets/next/theme_constants.asm \
+                      assets/next/coord_palette.asm assets/next/hint_inks.asm \
+                      assets/next/piece_set_menu.asm $(NEXT_UI_ASSET_ASM)
+ifeq ($(NET_BACKEND),spectranext)
+DAT_PLATFORM_FLAG := --spectranext
+else ifeq ($(UART_BACKEND),next)
 DAT_PLATFORM_FLAG := --next
+ASSET_ASM := $(NEXT_UI_ASSET_ASM)
+DAT_PLATFORM_DEPS := assets/next/ui_theme.asm
+ATLAS_BINDING_PATHS += $(NEXT_VISUAL_ASSETS)
+ATLAS_BINDING_DEPS += $(NEXT_VISUAL_ASSETS)
+RESIDENT_INCLUDE_DEPS += $(NEXT_VISUAL_ASSETS)
 else
 DAT_PLATFORM_FLAG :=
 endif
+UI_FAMILY := $(if $(filter next,$(UART_BACKEND)),next,zx)
+UI_LAYOUT_HEADER := src/spectrum/ui/layout_$(UI_FAMILY).h
+UI_LAYOUT_ASM := $(BUILD_DIR)/ui_layout.inc
+UI_LAYOUT_INPUTS := $(UI_LAYOUT_HEADER) src/spectrum/ui/log_contract.h tools/gen_ui_layout.py
+UI_PRESENTATION_HEADERS := $(wildcard src/spectrum/ui/layout*.h src/spectrum/ui/presentation*.h) src/spectrum/ui/log_contract.h
+SESSION_APP_DEPS += $(UI_PRESENTATION_HEADERS)
+ifneq ($(UART_BACKEND),next)
+SPECTRUM_HEADERS := $(filter-out src/spectrum/ui/layout_next.h src/spectrum/ui/presentation_next.h,$(SPECTRUM_HEADERS))
+ATLAS_BINDING_EXCLUDES := --binding-exclude asm/next --binding-exclude src/spectrum/ui/layout_next.h --binding-exclude src/spectrum/ui/presentation_next.h
+endif
+ifeq ($(UART_BACKEND),none)
+UART_ASM :=
+else
 UART_ASM := asm/uart/$(UART_BACKEND)_uart.asm
-SCREEN_ASM ?= asm/spectrum/screen.asm
+endif
+SCREEN_ASM ?= $(if $(filter next,$(UART_BACKEND)),asm/next/screen.asm,asm/spectrum/screen.asm)
+SCREEN_INCLUDE_DEPS := $(wildcard asm/ula/*.inc) asm/app/screen_dispatch.inc \
+                       asm/overlay/menu_config/setup_headers.inc \
+                       $(wildcard $(dir $(SCREEN_ASM))board_*.inc) \
+                       $(wildcard $(dir $(SCREEN_ASM))piece_*.inc)
 OVERLAY_LOADER_ASM ?= asm/esxdos/overlay_loader.asm
+EDITOR_STATE_ASM := asm/spectrum/editor_state.asm
+FRAME_CLOCK_ASM := asm/spectrum/frame_clock.asm
+RESIDENT_EXTRA_ASM ?=
+CLASSIC_BOOT_ASM :=
+CLASSIC_BOOT_REFS_ASM :=
+CLASSIC_BOOT :=
+CLASSIC_BOOT_FLAG :=
+ifeq ($(NET_BACKEND):$(FS_BACKEND):$(UART_BACKEND),esp_at:esxdos:divmmc)
+CLASSIC_BOOT := 1
+CLASSIC_BOOT_ASM := asm/spectrum/classic_boot.asm
+CLASSIC_BOOT_REFS_ASM := asm/spectrum/classic_boot_refs.asm
+CLASSIC_BOOT_FLAG := -DNETCHESSZX_CLASSIC_BOOT
+ifeq ($(filter $(CLASSIC_BOOT_REFS_ASM),$(RESIDENT_EXTRA_ASM)),)
+override RESIDENT_EXTRA_ASM += $(CLASSIC_BOOT_REFS_ASM)
+endif
+endif
+RESIDENT_INCLUDE_DEPS += asm/spectrum/setup_state.inc asm/spectrum/timer_roll.asm asm/spectrum/taboption.asm asm/spectrum/timer_roll_layout.inc
+JOURNAL_ASM := asm/spectrum/journal.asm
+# Packaging (JOURNAL overlay in the atlas), resident hook (journal.asm +
+# app.c calls + the append entry inside SAVELOAD) and codec placement (STJ1
+# inside SAVELOAD entries 0/1) are separate capabilities. Classic derives the
+# hook from the atlas extra; Next enables both explicitly and packages no
+# JOURNAL overlay. ATLAS_JOURNAL only means the overlay really exists.
+JOURNAL_HOOK ?= $(if $(filter JOURNAL,$(ATLAS_EXTRA)),1,0)
+STJ_SAVELOAD ?= 0
+JOURNAL_FLAG := $(if $(filter JOURNAL,$(ATLAS_EXTRA)),-DATLAS_JOURNAL)
+RECOVERY_FLAG := $(if $(filter RECOVERY,$(ATLAS_EXTRA)),-DNETCHESSZX_RECOVERY)
+JOURNAL_HOOK_FLAG := $(if $(filter 1,$(JOURNAL_HOOK)),-DNETCHESSZX_JOURNAL_HOOK)
+STJ_SAVELOAD_FLAG := $(if $(filter 1,$(STJ_SAVELOAD)),-DSTJ_SAVELOAD)
+ifneq ($(filter 1,$(JOURNAL_HOOK)),)
+ifeq ($(findstring $(JOURNAL_ASM),$(RESIDENT_EXTRA_ASM)),)
+override RESIDENT_EXTRA_ASM += $(JOURNAL_ASM)
+endif
+else
+override RESIDENT_EXTRA_ASM := $(filter-out $(JOURNAL_ASM),$(RESIDENT_EXTRA_ASM))
+endif
+RESIDENT_INCLUDE_DEPS ?=
+UX_ASM_INCLUDES := asm/app/board_hints_contract.inc asm/app/board_hints_show.inc \
+                   asm/app/board_hints_clear.inc asm/spectrum/board_hints_view.inc \
+                   $(wildcard asm/platform/input_*.inc)
+UX_RULES_INCLUDES := asm/app/board_hints_contract.inc asm/app/rules_hints_coordinator.inc \
+                     asm/app/rules_hints_state.inc asm/spectrum/rules_hints_view.inc
+RESIDENT_INCLUDE_DEPS += $(UX_ASM_INCLUDES)
 SHRINK_ASM := asm/spectrum/shrink_kernels.asm
+EDIT_FIELD_ASM := asm/spectrum/edit_field.asm
+EDIT_BUF_OVL := asm/overlay/edit/edit_buf.asm
+SAN_ASM := asm/spectrum/san.asm
 ESX_COMMON_ASM := asm/esxdos/esx_fileio_spectalk.asm
 ESX_FILEUI_ASM := asm/esxdos/esx_fileui.asm
 ESX_SAVELOAD_ASM := asm/esxdos/esx_saveload.asm
+ESX_FILEUI_OBJ := asm/esxdos/esx_fileui.o
+ESX_SAVELOAD_OBJ := asm/esxdos/esx_saveload.o
+SPXN_DIR_ABS :=
+SPXN_RESIDENT_C :=
+SPXN_RESIDENT_ASM :=
+SPXN_RESIDENT_OBJS :=
+SPXN_RESIDENT_LINK_OBJS :=
+SPXN_CLOCK_C :=
+SPXN_CLOCK_HEADERS :=
+SPXN_TIME_OVERLAY_SRC :=
+SPXN_ATOMIC_SRC :=
+SPXN_ATOMIC_OBJ :=
+SPXN_RESOLVE_C :=
+SPXN_MATCH_C :=
+SPXN_XFS_SOURCE :=
+SPXN_XFS_OVERLAY_ASM :=
+
+ifeq ($(NET_BACKEND),spectranext)
+ifeq ($(strip $(SPXN_DIR)),)
+$(error NET_BACKEND=spectranext requires SPXN_DIR=/path/to/SpectraNext/driver)
+endif
+ifneq ($(FS_BACKEND),xfs)
+$(error NET_BACKEND=spectranext requires FS_BACKEND=xfs)
+endif
+ifneq ($(UART_BACKEND),none)
+$(error NET_BACKEND=spectranext requires UART_BACKEND=none)
+endif
+SPXN_DIR_ABS := $(abspath $(SPXN_DIR))
+SPECTRUM_SRC := $(filter-out src/spectrum/transport/esp_at.c,$(SPECTRUM_SRC))
+SPXN_RESIDENT_C := $(SPXN_DIR_ABS)/spxn.c \
+                   $(SPXN_DIR_ABS)/spxn_stream.c
+SPXN_RESIDENT_ASM := $(SPXN_DIR_ABS)/spxn_rom.asm \
+                     asm/esxdos/xfs_loader_spectranext.asm
+SPXN_RESIDENT_OBJS := $(BUILD_DIR)/spxn.o \
+                      $(BUILD_DIR)/spxn_stream.o \
+                      $(BUILD_DIR)/spxn_rom.o \
+                      $(BUILD_DIR)/xfs_loader_spectranext.o
+SPXN_RESIDENT_LINK_OBJS := $(notdir $(SPXN_RESIDENT_OBJS))
+SPXN_CLOCK_C := $(SPXN_DIR_ABS)/spxudp.c $(SPXN_DIR_ABS)/spxtime.c
+SPXN_CLOCK_HEADERS := $(SPXN_DIR_ABS)/spxudp.h \
+                      $(SPXN_DIR_ABS)/spxtime.h \
+                      $(SPXN_DIR_ABS)/spxn_rom.h \
+                      $(SPXN_DIR_ABS)/spxn.h
+# The atomic replace unit is a standalone driver file: linking it with
+# spxn_rom.asm pulls neither spxf.c nor its handle state, so it fits inside
+# the CONFIG and SAVELOAD overlay slots and costs the resident nothing.
+SPXN_ATOMIC_SRC := $(SPXN_DIR_ABS)/spxf_replace.asm
+SPXN_ATOMIC_OBJ := $(BUILD_DIR)/spxf_replace_ovl.o
+SPXN_RESOLVE_C := $(SPXN_DIR_ABS)/spxresolve.c
+# The MATCH host's lobby (mailbox + operation 21) links into DIRECT only.
+SPXN_MATCH_C := $(SPXN_DIR_ABS)/spxmatch.c $(SPXN_DIR_ABS)/spxinfo.c
+SPXN_MATCH_HEADERS := $(SPXN_DIR_ABS)/spxmatch.h $(SPXN_DIR_ABS)/spxinfo.h
+SPXN_XFS_SOURCE := $(SPXN_DIR_ABS)/adapters/xfs_compat.asm
+SPXN_XFS_OVERLAY_ASM := $(BUILD_DIR)/xfs_compat.asm
+SPXN_TIME_OVERLAY_SRC := asm/overlay/time/entry_time.asm \
+                         src/spectrum/overlay/time_ovl.c \
+                         $(SPXN_CLOCK_C) \
+                         $(SPXN_CLOCK_HEADERS)
+ATLAS_BINDING_PATHS += $(SPXN_RESIDENT_C) $(SPXN_RESIDENT_ASM) \
+                       $(SPXN_RESOLVE_C) $(SPXN_MATCH_C) $(SPXN_MATCH_HEADERS) $(SPXN_XFS_SOURCE) \
+                       $(SPXN_CLOCK_C) $(SPXN_CLOCK_HEADERS)
+ATLAS_BINDING_DEPS += $(SPXN_RESIDENT_C) $(SPXN_RESIDENT_ASM) \
+                      $(SPXN_RESOLVE_C) $(SPXN_MATCH_C) $(SPXN_MATCH_HEADERS) $(SPXN_XFS_SOURCE)
+ESX_COMMON_ASM :=
+ESX_FILEUI_ASM :=
+ESX_SAVELOAD_ASM :=
+ESX_FILEUI_OBJ :=
+ESX_SAVELOAD_OBJ :=
+ZX_TARGET_CFLAGS += -DNETCHESSZX_SPECTRANEXT -DNETCHESSZX_FS_XFS \
+                    -DNETCHESSZX_TZ=0 \
+                    -pragma-define:REGISTER_SP=0 -I$(SPXN_DIR_ABS)
+endif
 
 NEXT_OVERLAY_LOADER_ASM := asm/next/overlay_loader_next.asm
-NEXT_GRAPHICS_BANK_ASM := asm/next/graphics_bank_next.asm
-NEXT_GRAPHICS_BANK_LAYOUT := asm/next/graphics_bank_layout.asm
+NEXT_GRAPHICS_BANK_ASM := asm/next/extension_bank_next.asm
+NEXT_GRAPHICS_BANK_LAYOUT := asm/next/extension_bank_layout.asm
+NEXT_EXTENSION_INCLUDES := asm/next/screen_extension_stubs_top.asm \
+                           asm/overlay/menu_config/setup_headers.inc \
+                           asm/next/screen_extension_stubs_tail.asm $(NEXT_VISUAL_ASSETS) \
+                           $(wildcard asm/next/board_*.inc) asm/next/screen.asm \
+                           src/spectrum/ui/layout_next.h
+NEXT_RESIDENT_ASM := asm/next/graphics_bank_next.asm
 NEXT_NEX_BUILD_DIR := $(BUILD_DIR)/nex
 NEXT_NEX_STAGE_DIR := $(NEXT_NEX_BUILD_DIR)/stage
 NEXT_NEX_RELEASE_DIR := release/Next
 NEXT_SIZE_REPORT := $(NEXT_NEX_BUILD_DIR)/size_report.json
 NEXT_GRAPHICS_BANK_DEFS := $(NEXT_NEX_BUILD_DIR)/next_graphics_defs.asm
-NEXT_GRAPHICS_BANK_OBJ := $(NEXT_NEX_BUILD_DIR)/asm/next/graphics_bank_next.o
-NEXT_GRAPHICS_BANK_BIN := $(NEXT_NEX_BUILD_DIR)/SHATRANJ_GRAPHICS.BIN
-NEXT_GRAPHICS_BANK_ORG := 0x0200
-NEXT_GRAPHICS_BANK_OFFSET := 57856
-NEXT_GRAPHICS_BANK_LIMIT := 7680
-NEXT_ZX0 ?= z88dk-zx0
+NEXT_GRAPHICS_BANK_OBJ := $(NEXT_NEX_BUILD_DIR)/asm/next/extension_bank_next.o
+NEXT_GRAPHICS_BANK_BIN := $(NEXT_NEX_BUILD_DIR)/SHATRANJ_EXTENSION.BIN
+NEXT_GRAPHICS_BANK_ORG := 0x2000
+NEXT_GRAPHICS_BANK_OFFSET := 0
+NEXT_GRAPHICS_BANK_LIMIT := 5376
+NEXT_EXTENSION_FREE_MIN := 512
+NEXT_MIN_SP_GAP := 3072
+NEXT_ZX_ORG := 28672
+ZX0 ?= z88dk-zx0
+NEXT_ZX0 ?= $(ZX0)
 NEXT_BUNDLE_BANK_BASE := 8
 NEXT_RAW_BANK_BASE := 16
-NEXT_MAX_BUNDLE_BANKS := 3
-NEXT_BUNDLE_DAT_OFFSET := 32768
+NEXT_MAX_BUNDLE_BANKS := 4
+NEXT_OVERLAY_OFFSET := 98304
+NEXT_BUNDLE_DAT_OFFSET := 8192
 NEXT_SPRITE_BIN := assets/next/lichess_piece_sprites.bin
 NEXT_SPRITE_PALETTE_ASM := assets/next/lichess_sprite_palette.asm
 NEXT_SPRITE_PAL_BIN := assets/next/lichess_sprite_palette.bin
 NEXT_SPRITE_META := assets/next/lichess_piece_sprites.json
-NEXT_SPRITE_OFFSET := 40960
-NEXT_SPRITE_PAL_OFFSET := 53760
+NEXT_SPRITE_SOURCE_ASSETS := $(wildcard assets/pc-client/piece_sets/*/*.svg) \
+                             $(wildcard assets/pc-client/boards/*.png) \
+                             $(wildcard assets/pc-client/boards/*.jpg) \
+                             $(wildcard assets/pc-client/boards/*.jpeg)
+NEXT_SPRITE_OFFSET := 16384
+NEXT_SPRITE_PAL_OFFSET := 32768
 NEXT_ABOUT_NXI_SRC := assets/next/about_screen.nxi
 NEXT_ABOUT_NXI := $(NEXT_NEX_BUILD_DIR)/about_screen_baked.nxi
-NEXT_ABOUT_PAL_OFFSET := 57344
-NEXT_ABOUT_PIXELS_OFFSET := 65536
+NEXT_ABOUT_PAL_OFFSET := 33792
+NEXT_ABOUT_PIXELS_OFFSET := 49152
 ZX_NEX := $(NEXT_NEX_RELEASE_DIR)/$(ZX_NAME).nex
 # Keep the Wi-Fi-enabled Next emulator independent of the Sprinter executable.
 ZXNEXT_MAME_LOCAL := $(abspath $(BUILD_DIR)/zxnext/mame_zxnext)
@@ -330,16 +615,32 @@ ZXNEXT_MAME_SOURCE ?= $(abspath $(BUILD_DIR)/zxnext/mame-source)
 ZXNEXT_ROMPATH ?= $(abspath $(BUILD_DIR)/zxnext/roms)
 ZXNEXT_EXTRA ?=
 
+
 ZX_CLIB := sdcc_iy
-ZX_ASMFLAGS := -DNETCHESSZX_SDCC_IY
+ZX_ASMFLAGS := -DNETCHESSZX_SDCC_IY $(JOURNAL_FLAG) $(RECOVERY_FLAG) $(JOURNAL_HOOK_FLAG) $(STJ_SAVELOAD_FLAG) $(CLASSIC_BOOT_FLAG)
+ifeq ($(NET_BACKEND),spectranext)
+# No overlay calls the adapter's esx_freplace (saves use spxf_replace_atomic),
+# so every overlay copy of xfs_compat.asm leaves it out.
+ZX_ASMFLAGS += -DNETCHESSZX_SPECTRANEXT -DNETCHESSZX_FS_XFS \
+               -DSPXN_ROM_HELD -DSPXN_ROM_HELD_EXTERNAL -DSPXN_XFS_NO_REPLACE \
+               -DSPXN_XFS_STATE_BASE=0x5B50 \
+               -DSPXN_XFS_DIR_SCRATCH=0x662B \
+               -DSPXN_XFS_SCRATCH_PRESERVE_SIZE=0
+endif
 # The .nex banking build (Next loader) also flags standalone-assembled ASM
-# (overlays) so IFDEF NETCHESSZX_NEXT picks the Next variants there too.
+# overlays so they select the MMU-specific variants.
 ifeq ($(OVERLAY_LOADER_ASM),$(NEXT_OVERLAY_LOADER_ASM))
-ZX_ASMFLAGS += -DNETCHESSZX_NEXT
+ZX_ASMFLAGS += -DNETCHESSZX_NEXT -DNETCHESSZX_NEXT_BANKING
+else ifeq ($(NET_BACKEND)/$(UART_BACKEND),esp_at/divmmc)
+# Classic starts the stack at the top of RAM and keeps the DIRECT receive
+# slots above the IM2 vector (asm/esxdos/overlay_loader.asm).
+ZX_ASMFLAGS += -DNETCHESSZX_HIGH_SCRATCH
+ZX_TARGET_CFLAGS += -DNETCHESSZX_HIGH_SCRATCH -pragma-define:REGISTER_SP=0
 endif
 ZX_SDCC_CFLAGS := -compiler=sdcc -Cs--no-reg-params --opt-code-size --fomit-frame-pointer \
-                  -DNETCHESSZX_SDCC_IY \
-                  -Ca$(ZX_ASMFLAGS)
+                  -Cs--max-allocs-per-node$(MAX_ALLOCS_PER_NODE) \
+                  -DNETCHESSZX_SDCC_IY $(JOURNAL_FLAG) $(RECOVERY_FLAG) $(JOURNAL_HOOK_FLAG) $(STJ_SAVELOAD_FLAG) $(CLASSIC_BOOT_FLAG) \
+                  $(addprefix -Ca,$(ZX_ASMFLAGS))
 ZX_LDFLAGS := -Wl,--gc-sections
 ZX_Z80ASM := $(Z80ASM) $(ZX_ASMFLAGS)
 
@@ -363,47 +664,187 @@ ZX_CFLAGS := -vn -startup=31 -clib=$(ZX_CLIB) -SO3 -m \
               $(ZX_EXTRA_CFLAGS) \
               $(ZX_TARGET_CFLAGS)
 ZX_OVL_CFLAGS := -vn -clib=$(ZX_CLIB) -SO3 -m \
+                  -custom-copt-rules=$(BUILD_DIR_UP)tools/netchesszx_overlay_copt \
                   $(ZX_SDCC_CFLAGS) \
                   -I$(BUILD_DIR_UP)src \
                 -DNETCHESSZX_FIXED_LOW_RAM \
                   $(ZX_EXTRA_CFLAGS) \
                   $(ZX_TARGET_CFLAGS)
 MQTT_CONNECT_OVL_CFLAGS := -DNETCHESSZX_MQTT_PORT=$(MQTT_PORT)
+CONFIG_OVL_CFLAGS := -DNETCHESSZX_MQTT_CODE_TOKEN=$(MQTT_CODE)
+SPXN_CLOCK_OVL_CFLAGS := --opt-code-size \
+                         -DNETCHESSZX_TIME_HOST_TOKEN=$(TIME_HOST)
+SPXN_RESIDENT_CFLAGS := $(filter-out -m,$(ZX_OVL_CFLAGS))
+
+OVERLAY_SRC := asm/overlay/rules/entry_rules.asm \
+               asm/overlay/rules/rules_stub.asm \
+               $(UX_RULES_INCLUDES) \
+               asm/overlay/board/entry_board.asm \
+               asm/overlay/board/helpers.asm \
+               src/spectrum/overlay/board_apply_ovl.c \
+               $(BOARD_APPLY_IMPL) \
+               asm/overlay/gui_log/entry_gui_log.asm \
+               src/spectrum/overlay/gui_log_ovl.c \
+               asm/overlay/input_edit/entry_input_edit.asm \
+               asm/overlay/input_edit/setup_edit_line.asm \
+               src/spectrum/overlay/input_edit_ovl.c \
+               $(EDIT_BUF_OVL) \
+               asm/overlay/mqtt_connect/entry_mqtt_connect.asm \
+               src/spectrum/overlay/mqtt_connect_ovl.c \
+               src/spectrum/session/mqtt_connect_actions_ovl.c \
+               asm/overlay/mqtt_tx/entry_mqtt_tx.asm \
+               src/spectrum/overlay/mqtt_tx_ovl.c \
+               src/spectrum/session/mqtt_tx_actions_ovl.c \
+               $(SPXN_TIME_OVERLAY_SRC) \
+               $(SPXN_ATOMIC_SRC) \
+               $(SPXN_RESOLVE_C) \
+               $(SPXN_MATCH_C) \
+               $(SPXN_MATCH_HEADERS) \
+               $(SPXN_XFS_OVERLAY_ASM) \
+               asm/overlay/direct/entry_direct.asm \
+               $(if $(filter spectranext,$(NET_BACKEND)),asm/overlay/direct/entry_direct_spectranext.asm asm/overlay/direct/match_picker.asm src/spectrum/overlay/match_picker.inc) \
+               src/spectrum/overlay/direct_ovl.c \
+               asm/overlay/menu_config/entry_menu_config.asm \
+               asm/overlay/menu_logic/entry_menu_logic.asm \
+               src/spectrum/overlay/status_ovl.c \
+               asm/overlay/fileui/entry_fileui.asm \
+               src/spectrum/overlay/fileui_ovl.c \
+               asm/overlay/setup/entry_setup.asm \
+               asm/overlay/saveload/entry_saveload.asm \
+               src/spectrum/overlay/saveload_ovl.c \
+               asm/overlay/restore/entry_restore.asm \
+               src/spectrum/overlay/restore_ovl.c \
+               asm/overlay/about/entry_about.asm \
+               asm/overlay/control/entry_control.asm \
+               src/spectrum/overlay/control_ovl.c \
+               asm/overlay/config/entry_config.asm \
+               src/spectrum/overlay/config_ovl.c \
+               asm/overlay/time_config/entry_time_config.asm \
+               asm/overlay/recovery/entry_recovery.asm \
+               asm/overlay/recovery/rcv_store.asm \
+               asm/overlay/recovery/rcv_resume.asm \
+               asm/overlay/recovery/rcv_layout.inc \
+               asm/overlay/saveload/journal_append.asm \
+               asm/overlay/journal/stj_codec.asm \
+               asm/overlay/journal/stj_saveload.asm \
+               asm/esxdos/esx_fsync.asm \
+               src/spectrum/overlay/recovery_ovl.c \
+               $(GAME_PROTOCOL_MACH_SRC) \
+               $(ESX_COMMON_ASM) \
+               $(ESX_FILEUI_ASM) \
+               $(ESX_SAVELOAD_ASM) \
+               src/spectrum/overlay/overlay_api.h
+
+NEXT_NEX_CONFIG_STAMP := $(NEXT_NEX_BUILD_DIR)/nex_config.json
+# Every overlay ASM source/include: build_overlays.py links some files that no
+# entry INCLUDEs (e.g. saveload/game_stats.asm), and INCLUDEd pages such as
+# about/game_stats_render.asm are invisible to an explicit list. A missing one
+# left the NEX stale while Classic (which tracks INCLUDEs itself) rebuilt.
+NEXT_OVERLAY_ASM_DEPS := $(wildcard asm/overlay/*/*.asm asm/overlay/*/*.inc)
+NEXT_NEX_INPUTS := Makefile $(SPECTRUM_SRC) $(SPECTRUM_HEADERS) $(OVERLAY_SRC) $(NEXT_OVERLAY_ASM_DEPS) \
+                   $(SCREEN_INCLUDE_DEPS) $(UI_LAYOUT_INPUTS) \
+                   $(SHRINK_ASM) $(EDIT_FIELD_ASM) $(SAN_ASM) \
+                   $(RESIDENT_INCLUDE_DEPS) \
+                   asm/spectrum/screen.asm asm/spectrum/text.asm \
+                   $(NEXT_OVERLAY_LOADER_ASM) $(NEXT_RESIDENT_ASM) \
+                   asm/uart/next_uart.asm \
+                   tools/netchesszx_bool_copt tools/netchesszx_overlay_copt \
+                   tools/check_sdcc_iy_contract.py \
+                   tools/check_tap_image.py tools/gen_overlay_defs.py \
+                   tools/gen_overlay_atlas.py tools/gen_assets.py \
+                   tools/build_overlays.py \
+                   $(ATLAS_SEED_FILE) $(ASSET_ASM) $(PIECE_ASM) \
+                   $(ABOUT_BOARD) VERSION
 
 .NOTPARALLEL:
 
-.PHONY: all check full-check module-guards layering-check layering-report overlay-cap-check overlay-cap-report overlay-entry-abi-check transport-contract-check mqtt-client-id-check pc-direct-policy-check pc-policy-guard spectrum-direct-policy-check session-boundaries-check test session-core-test session-mqtt-parity-test session-direct-core-test session-direct-parity-test rules-oracle session-spectrum-pair-test tap tap-direct-overlay tap-divmmc tap-next next nex nex-size-report sdcc-iy-contract-check abi-manifest abi-next-manifest abi-baseline abi-next-baseline abi-check abi-next-check size-report size-baseline size-check literal-report client qt-client pc-client mac-client client-msvc client-cmake clean clean-spectrum clean-client FORCE
+.PHONY: all check full-check module-guards layering-check layering-report overlay-cap-check overlay-cap-report overlay-entry-abi-check transport-contract-check mqtt-client-id-check pc-direct-policy-check pc-policy-guard spectrum-direct-policy-check session-boundaries-check test spectranext-config-test spectranext-storage-test spectranext-network-test spectranext-conformance-test spectranext-clock-test spectranext-port-build spectranext-direct spectranext-pages status-overlay-test gui-log-test time-test gui-timer-test fileui-policy-test session-core-test session-mqtt-parity-test session-direct-core-test session-direct-parity-test spectrum-rules-asm-test rules-deep rules-oracle session-spectrum-pair-test tap tap-direct-overlay tap-divmmc tap-spectranext spectranext-size-report next-size-report next nex nex-size-report overlay-size sdcc-iy-contract-check abi-manifest abi-next-manifest abi-baseline abi-next-baseline abi-check abi-next-check size-report size-baseline size-check literal-report client client-msvc client-cmake clean clean-spectrum clean-client FORCE
 
-all: check clean test tap nex client
+all: NEXT_STATIC_TESTS_DONE := 1
+all: check test tap nex client
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
 
+ifneq ($(SPXN_DIR_ABS),)
+$(BUILD_DIR)/spxn.o: $(SPXN_DIR_ABS)/spxn.c $(SPXN_DIR_ABS)/spxn.h $(SPXN_DIR_ABS)/spxn_internal.h $(SPXN_DIR_ABS)/spxn_rom.h Makefile | $(BUILD_DIR)
+	cd $(BUILD_DIR) && $(ZCC) +z80 $(SPXN_RESIDENT_CFLAGS) -c $(SPXN_DIR_ABS)/spxn.c -o spxn.o
+
+$(BUILD_DIR)/spxn_stream.o: $(SPXN_DIR_ABS)/spxn_stream.c $(SPXN_DIR_ABS)/spxn_stream.h $(SPXN_DIR_ABS)/spxn.h Makefile | $(BUILD_DIR)
+	cd $(BUILD_DIR) && $(ZCC) +z80 $(SPXN_RESIDENT_CFLAGS) -c $(SPXN_DIR_ABS)/spxn_stream.c -o spxn_stream.o
+
+$(BUILD_DIR)/spxn_rom.o: $(SPXN_DIR_ABS)/spxn_rom.asm Makefile | $(BUILD_DIR)
+	cp -f $(SPXN_DIR_ABS)/spxn_rom.asm $(BUILD_DIR)/spxn_rom.asm
+	cd $(BUILD_DIR) && $(ZX_Z80ASM) spxn_rom.asm
+
+$(BUILD_DIR)/xfs_loader_spectranext.o: asm/esxdos/xfs_loader_spectranext.asm Makefile | $(BUILD_DIR)
+	cp -f asm/esxdos/xfs_loader_spectranext.asm $(BUILD_DIR)/xfs_loader_spectranext.asm
+	cd $(BUILD_DIR) && $(ZX_Z80ASM) xfs_loader_spectranext.asm
+
+$(BUILD_DIR)/xfs_compat.asm: $(SPXN_DIR_ABS)/adapters/xfs_compat.asm Makefile | $(BUILD_DIR)
+	cp -f $(SPXN_DIR_ABS)/adapters/xfs_compat.asm $(BUILD_DIR)/xfs_compat.asm
+endif
+
 $(RULES_TEST): $(RULES_TEST_SRC) src/common/chess/position.h src/common/chess/legal.h src/common/chess/rules_compact.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(RULES_TEST_SRC) -o $@
 
+$(RULES_TEST) $(BOARD_TEST) $(RULES_COMPACT_PERFT_TEST): src/common/chess/action.h
+$(ACTION_TEST): $(ACTION_TEST_SRC) $(BOARD_APPLY_IMPL) src/common/chess/action.h src/common/chess/legal.h src/spectrum/board/board.h src/common/protocol/game_protocol.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -DNETCHESSZX_HOST_TEST $(ACTION_TEST_SRC) -o $@
+
+.PHONY: action-test
+action-test: $(ACTION_TEST)
+	./$(ACTION_TEST)
+
+test: action-test
+
 $(MOVE_COORDS_TEST): $(MOVE_COORDS_TEST_SRC) src/common/chess/move_coords.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(MOVE_COORDS_TEST_SRC) -o $@
+
+$(GAME_STATS_TEST): $(GAME_STATS_TEST_SRC) src/common/chess/game_stats.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) $(GAME_STATS_TEST_SRC) -o $@
+
+.PHONY: game-stats-test
+game-stats-test: $(GAME_STATS_TEST)
+	./$(GAME_STATS_TEST)
+
+test: game-stats-test
 
 $(SAVEGAME_WIRE_TEST): $(SAVEGAME_WIRE_TEST_SRC) src/common/savegame/savegame_wire.h src/common/savegame/savegame_format.h src/spectrum/restore/restore.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -DNETCHESSZX_HOST_TEST -D__z88dk_fastcall= \
 		$(SAVEGAME_WIRE_TEST_SRC) -o $@
 
-$(BOARD_TEST): $(BOARD_TEST_SRC) src/spectrum/board/board.h src/spectrum/board/san.h src/common/chess/rules_compact.h | $(BUILD_DIR)
+$(RECOVERY_CAPTURE_TEST): tests/spectrum/test_recovery_capture.c src/spectrum/overlay/recovery_ovl.c src/spectrum/overlay/restore_ovl.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -Wno-pointer-to-int-cast -Wno-int-to-pointer-cast \
+		tests/spectrum/test_recovery_capture.c -o $@
+
+$(JOURNAL_TEST): $(JOURNAL_TEST_SRC) src/common/savegame/journal.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) $(JOURNAL_TEST_SRC) -o $@
+
+$(BOARD_TEST): $(BOARD_TEST_SRC) $(BOARD_APPLY_IMPL) src/spectrum/board/board.h src/spectrum/board/san.h src/common/chess/rules_compact.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -DNETCHESSZX_HOST_TEST $(BOARD_TEST_SRC) -o $@
 
-$(RULES_COMPACT_PERFT_TEST): $(RULES_COMPACT_PERFT_TEST_SRC) src/spectrum/board/board.h src/common/chess/rules_compact.h | $(BUILD_DIR)
+$(RULES_COMPACT_PERFT_TEST): $(RULES_COMPACT_PERFT_TEST_SRC) $(BOARD_APPLY_IMPL) src/spectrum/board/board.h src/common/chess/rules_compact.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -DNETCHESSZX_HOST_TEST $(RULES_COMPACT_PERFT_TEST_SRC) -o $@
 
 $(MQTT_TEST): $(MQTT_TEST_SRC) src/common/mqtt/mqtt.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(MQTT_TEST_SRC) -o $@
 
-$(MQTT_STREAM_TEST): $(MQTT_STREAM_TEST_SRC) src/spectrum/transport/net.c | $(BUILD_DIR)
+$(MQTT_STREAM_TEST): $(MQTT_STREAM_TEST_SRC) src/spectrum/transport/net.c src/spectrum/overlay/mqtt_connect_ovl.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -Wno-pointer-to-int-cast -DNETCHESSZX_HOST_TEST -D__z88dk_fastcall= \
-		$(HOST_GC_CFLAGS) $(MQTT_STREAM_TEST_SRC) $(HOST_GC_LDFLAGS) -o $@
+		$(HOST_INCLUDED_C_CFLAGS) $(HOST_GC_CFLAGS) $(MQTT_STREAM_TEST_SRC) $(HOST_GC_LDFLAGS) -o $@
 
 
-$(GAME_PROTOCOL_TEST): $(GAME_PROTOCOL_TEST_SRC) src/common/protocol/game_protocol.h | $(BUILD_DIR)
+$(MQTT_STREAM_NEXT_TEST): $(MQTT_STREAM_TEST_SRC) src/spectrum/transport/net.c src/spectrum/overlay/mqtt_connect_ovl.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -Wno-pointer-to-int-cast -DNETCHESSZX_HOST_TEST -DNETCHESSZX_NEXT -D__z88dk_fastcall= \
+		$(HOST_INCLUDED_C_CFLAGS) $(HOST_GC_CFLAGS) $(MQTT_STREAM_TEST_SRC) $(HOST_GC_LDFLAGS) -o $@
+
+$(UART_PLATFORM_NEXT_TEST): $(UART_PLATFORM_TEST_SRC) src/spectrum/platform/uart.h src/spectrum/lowram_map.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -DNETCHESSZX_HOST_TEST -DNETCHESSZX_NEXT $(UART_PLATFORM_TEST_SRC) -o $@
+
+$(GAME_PROTOCOL_TEST) $(ESP_AT_TEST) $(ESP_AT_NEXT_TEST): src/common/text.h
+
+$(GAME_PROTOCOL_TEST): $(GAME_PROTOCOL_TEST_SRC) src/common/protocol/game_protocol.h src/common/protocol/platform_protocol.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(GAME_PROTOCOL_TEST_SRC) -o $@
 
 $(ESP_AT_TEST): $(ESP_AT_TEST_SRC) src/spectrum/transport/esp_at.h src/spectrum/platform/net_runtime.h src/spectrum/platform/uart.h | $(BUILD_DIR)
@@ -430,13 +871,19 @@ $(SESSION_CORE_TEST): $(SESSION_CORE_TEST_SRC) src/common/session/session.h | $(
 session-core-test: $(SESSION_CORE_TEST)
 	./$(SESSION_CORE_TEST)
 
-$(SESSION_MQTT_PARITY_TEST): $(SESSION_MQTT_PARITY_TEST_SRC) tests/session/mqtt_session_transcripts.h src/spectrum/app/app.c | $(BUILD_DIR)
-	$(CC) $(CFLAGS) -DNETCHESSZX_HOST_TEST -DNETCHESSZX_HOST_SESSION_TEST \
-		-D__z88dk_fastcall= $(HOST_GC_CFLAGS) \
-		$(SESSION_MQTT_PARITY_TEST_SRC) $(HOST_GC_LDFLAGS) -o $@
+$(SESSION_MQTT_PARITY_60_TEST) $(SESSION_MQTT_PARITY_NEXT_60_TEST): CFLAGS += -DNETCHESSZX_SESSION_FRAME_HZ=60
+$(SESSION_MQTT_PARITY_NEXT_TEST) $(SESSION_MQTT_PARITY_NEXT_60_TEST): CFLAGS += -DNETCHESSZX_NEXT -DNETCHESSZX_NEXT_BANKING
 
-session-mqtt-parity-test: $(SESSION_MQTT_PARITY_TEST)
+$(SESSION_MQTT_PARITY_TEST) $(SESSION_MQTT_PARITY_60_TEST) $(SESSION_MQTT_PARITY_NEXT_TEST) $(SESSION_MQTT_PARITY_NEXT_60_TEST): $(SESSION_MQTT_PARITY_TEST_SRC) $(BOARD_APPLY_IMPL) tests/session/mqtt_session_transcripts.h src/spectrum/app/app.c $(SESSION_APP_DEPS) src/spectrum/app/time.h src/spectrum/session/timing.h src/spectrum/overlay/mqtt_connect_ovl.c src/spectrum/overlay/mqtt_tx_ovl.c src/spectrum/session/mqtt_connect_actions_ovl.c src/spectrum/session/mqtt_tx_actions_ovl.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -DNETCHESSZX_HOST_TEST -DNETCHESSZX_HOST_SESSION_TEST \
+		-D__z88dk_fastcall= -include tests/session/host_overlay_context.h $(HOST_GC_CFLAGS) \
+		$(SESSION_MQTT_PARITY_TEST_SRC) $(SPECTRUM_INTERACTION_SRC) src/spectrum/ui/setup.c $(HOST_GC_LDFLAGS) -o $@
+
+session-mqtt-parity-test: $(SESSION_MQTT_PARITY_TEST) $(SESSION_MQTT_PARITY_60_TEST) $(SESSION_MQTT_PARITY_NEXT_TEST) $(SESSION_MQTT_PARITY_NEXT_60_TEST)
 	./$(SESSION_MQTT_PARITY_TEST)
+	./$(SESSION_MQTT_PARITY_60_TEST)
+	./$(SESSION_MQTT_PARITY_NEXT_TEST)
+	./$(SESSION_MQTT_PARITY_NEXT_60_TEST)
 
 $(SESSION_DIRECT_CORE_TEST): $(SESSION_DIRECT_CORE_TEST_SRC) src/common/session/session.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(SESSION_DIRECT_CORE_TEST_SRC) -o $@
@@ -444,16 +891,35 @@ $(SESSION_DIRECT_CORE_TEST): $(SESSION_DIRECT_CORE_TEST_SRC) src/common/session/
 session-direct-core-test: $(SESSION_DIRECT_CORE_TEST)
 	./$(SESSION_DIRECT_CORE_TEST)
 
-$(SESSION_DIRECT_PARITY_TEST): $(SESSION_DIRECT_PARITY_TEST_SRC) tests/session/direct_parity.h src/spectrum/app/app.c src/spectrum/overlay/direct_ovl.c | $(BUILD_DIR)
-	$(CC) $(CFLAGS) -DNETCHESSZX_HOST_TEST -DNETCHESSZX_HOST_SESSION_TEST \
+$(SESSION_DIRECT_PARITY_TEST): $(SESSION_DIRECT_PARITY_TEST_SRC) $(BOARD_APPLY_IMPL) tests/session/direct_parity.h src/spectrum/app/app.c $(SESSION_APP_DEPS) src/spectrum/app/time.h src/spectrum/overlay/direct_ovl.c src/spectrum/session/timing.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -DNETCHESSZX_HOST_TEST -DNETCHESSZX_HOST_SESSION_TEST -DNETCHESSZX_RECOVERY \
 		-D__z88dk_fastcall= $(HOST_GC_CFLAGS) \
-		$(SESSION_DIRECT_PARITY_TEST_SRC) $(HOST_GC_LDFLAGS) -o $@
+		$(SESSION_DIRECT_PARITY_TEST_SRC) $(SPECTRUM_INTERACTION_SRC) src/spectrum/ui/setup.c $(HOST_GC_LDFLAGS) -o $@
 
-$(SESSION_DIRECT_PARITY_NEXT_TEST): $(SESSION_DIRECT_PARITY_TEST_SRC) tests/session/direct_parity.h src/spectrum/app/app.c src/spectrum/overlay/direct_ovl.c | $(BUILD_DIR)
+$(SESSION_DIRECT_PARITY_NEXT_TEST): $(SESSION_DIRECT_PARITY_TEST_SRC) $(BOARD_APPLY_IMPL) tests/session/direct_parity.h src/spectrum/app/app.c $(SESSION_APP_DEPS) src/spectrum/app/time.h src/spectrum/overlay/direct_ovl.c src/spectrum/session/timing.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -DNETCHESSZX_HOST_TEST -DNETCHESSZX_HOST_SESSION_TEST \
-		-DNETCHESSZX_NEXT -DNETCHESSZX_NEXT_BANKING \
+		-DNETCHESSZX_NEXT -DNETCHESSZX_NEXT_BANKING -DNETCHESSZX_RECOVERY \
 		-D__z88dk_fastcall= $(HOST_GC_CFLAGS) \
-		$(SESSION_DIRECT_PARITY_TEST_SRC) $(HOST_GC_LDFLAGS) -o $@
+		$(SESSION_DIRECT_PARITY_TEST_SRC) $(SPECTRUM_INTERACTION_SRC) src/spectrum/ui/setup.c $(HOST_GC_LDFLAGS) -o $@
+
+$(SESSION_DIRECT_PARITY_NEXT_60_TEST): $(SESSION_DIRECT_PARITY_TEST_SRC) $(BOARD_APPLY_IMPL) tests/session/direct_parity.h src/spectrum/app/app.c $(SESSION_APP_DEPS) src/spectrum/app/time.h src/spectrum/overlay/direct_ovl.c src/spectrum/session/timing.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -DNETCHESSZX_HOST_TEST -DNETCHESSZX_HOST_SESSION_TEST \
+		-DNETCHESSZX_NEXT -DNETCHESSZX_NEXT_BANKING -DNETCHESSZX_RECOVERY \
+		-DNETCHESSZX_SESSION_FRAME_HZ=60 \
+		-D__z88dk_fastcall= $(HOST_GC_CFLAGS) \
+		$(SESSION_DIRECT_PARITY_TEST_SRC) $(SPECTRUM_INTERACTION_SRC) src/spectrum/ui/setup.c $(HOST_GC_LDFLAGS) -o $@
+
+$(SESSION_DIRECT_PARITY_SPECTRANEXT_TEST): $(SESSION_DIRECT_PARITY_TEST_SRC) $(BOARD_APPLY_IMPL) tests/session/direct_parity.h tests/spectrum/spectranext_api_fixture.h src/spectrum/app/app.c $(SESSION_APP_DEPS) src/spectrum/app/time.h src/spectrum/overlay/direct_ovl.c src/spectrum/session/timing.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -DNETCHESSZX_HOST_TEST -DNETCHESSZX_HOST_SESSION_TEST \
+		-DNETCHESSZX_SPECTRANEXT -DNETCHESSZX_RECOVERY \
+		-D__z88dk_fastcall= $(HOST_GC_CFLAGS) \
+		$(SESSION_DIRECT_PARITY_TEST_SRC) $(SPECTRUM_INTERACTION_SRC) src/spectrum/ui/setup.c $(HOST_GC_LDFLAGS) -o $@
+
+$(SESSION_DIRECT_PARITY_SPECTRANEXT_60_TEST): $(SESSION_DIRECT_PARITY_TEST_SRC) $(BOARD_APPLY_IMPL) tests/session/direct_parity.h tests/spectrum/spectranext_api_fixture.h src/spectrum/app/app.c $(SESSION_APP_DEPS) src/spectrum/app/time.h src/spectrum/overlay/direct_ovl.c src/spectrum/session/timing.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -DNETCHESSZX_HOST_TEST -DNETCHESSZX_HOST_SESSION_TEST \
+		-DNETCHESSZX_SPECTRANEXT -DNETCHESSZX_RECOVERY -DNETCHESSZX_SESSION_FRAME_HZ=60 \
+		-D__z88dk_fastcall= $(HOST_GC_CFLAGS) \
+		$(SESSION_DIRECT_PARITY_TEST_SRC) $(SPECTRUM_INTERACTION_SRC) src/spectrum/ui/setup.c $(HOST_GC_LDFLAGS) -o $@
 
 session-direct-parity-test: $(SESSION_DIRECT_PARITY_TEST)
 	./$(SESSION_DIRECT_PARITY_TEST)
@@ -461,87 +927,311 @@ session-direct-parity-test: $(SESSION_DIRECT_PARITY_TEST)
 $(KEEPALIVE_PROTOCOL_TEST): $(KEEPALIVE_PROTOCOL_TEST_SRC) src/spectrum/transport/keepalive_protocol.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(KEEPALIVE_PROTOCOL_TEST_SRC) -o $@
 
-$(SESSION_CONFIG_TEST): $(SESSION_CONFIG_TEST_SRC) src/spectrum/config/session.h src/spectrum/transport/net.h | $(BUILD_DIR)
+$(SESSION_CONFIG_TEST): $(SESSION_CONFIG_TEST_SRC) src/spectrum/config/session.h src/spectrum/session/identity.h src/spectrum/session/state.h src/spectrum/transport/net.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(SESSION_CONFIG_TEST_SRC) -o $@
 
-$(SESSION_PING_TEST): $(SESSION_PING_TEST_SRC) src/spectrum/session/ping.h | $(BUILD_DIR)
+$(APP_CONFIG_FORMAT_TEST): $(APP_CONFIG_FORMAT_TEST_SRC) src/spectrum/config/app_config_format.h src/spectrum/config/session.h src/spectrum/session/identity.h src/spectrum/session/state.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) $(APP_CONFIG_FORMAT_TEST_SRC) -o $@
+
+$(CONFIG_OVERLAY_TEST): $(CONFIG_OVERLAY_TEST_SRC) src/spectrum/overlay/config_ovl.c src/spectrum/config/app_config_format.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) $(CONFIG_OVERLAY_TEST_SRC) -o $@
+
+$(SPECTRANEXT_CONFIG_TEST): $(SPECTRANEXT_CONFIG_TEST_SRC) src/spectrum/overlay/config_ovl.c src/spectrum/config/app_config_format.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast \
+		$(SPECTRANEXT_CONFIG_TEST_SRC) -o $@
+
+spectranext-config-test: $(SPECTRANEXT_CONFIG_TEST)
+	./$(SPECTRANEXT_CONFIG_TEST)
+
+$(SPECTRANEXT_STORAGE_TEST): $(SPECTRANEXT_STORAGE_TEST_SRC) src/spectrum/overlay/saveload_ovl.c src/common/savegame/savegame_format.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast \
+		$(SPECTRANEXT_STORAGE_TEST_SRC) -o $@
+
+spectranext-storage-test: $(SPECTRANEXT_STORAGE_TEST) tests/tools/test_spectrum_asm_vectors.py
+	./$(SPECTRANEXT_STORAGE_TEST)
+	"$(PYTHON)" -c "import runpy; runpy.run_path('tests/tools/test_spectrum_asm_vectors.py')['run_spectranext_storage_source_guard']()"
+
+$(SAVELOAD_ESXDOS_TEST): $(SAVELOAD_ESXDOS_TEST_SRC) src/spectrum/overlay/saveload_ovl.c src/common/savegame/savegame_format.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast \
+		$(SAVELOAD_ESXDOS_TEST_SRC) -o $@
+
+$(SESSION_PING_TEST): $(SESSION_PING_TEST_SRC) src/spectrum/session/ping.h src/spectrum/session/timing.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(SESSION_PING_TEST_SRC) -o $@
 
-$(SESSION_PING_NEXT_TEST): $(SESSION_PING_TEST_SRC) src/spectrum/session/ping.h | $(BUILD_DIR)
+$(SESSION_PING_NEXT_TEST): $(SESSION_PING_TEST_SRC) src/spectrum/session/ping.h src/spectrum/session/timing.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -DNETCHESSZX_NEXT $(SESSION_PING_TEST_SRC) -o $@
 
-$(SESSION_POLL_TEST): $(SESSION_POLL_TEST_SRC) src/spectrum/config/session.h src/spectrum/session/poll.h src/spectrum/session/ping.h src/spectrum/session/event.h src/spectrum/transport/link.h | $(BUILD_DIR)
+$(SESSION_PING_SPECTRANEXT_TEST): $(SESSION_PING_TEST_SRC) src/spectrum/session/ping.h src/spectrum/session/timing.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -DNETCHESSZX_SPECTRANEXT $(SESSION_PING_TEST_SRC) -o $@
+
+$(MQTT_CONNECT_ACTIONS_TEST): tests/spectrum/test_mqtt_connect_actions.c src/spectrum/session/mqtt_connect_actions_ovl.c src/spectrum/session/mqtt_wire.c src/spectrum/session/identity.c tests/spectrum/text_asm_host.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -DNETCHESSZX_HOST_SESSION_TEST -D__z88dk_fastcall= $(HOST_INCLUDED_C_CFLAGS) $(HOST_GC_CFLAGS) tests/spectrum/test_mqtt_connect_actions.c $(HOST_GC_LDFLAGS) -o $@
+
+test: $(MQTT_CONNECT_ACTIONS_TEST)
+
+$(SESSION_POLL_TEST): $(SESSION_POLL_TEST_SRC) src/spectrum/config/session.h src/spectrum/session/identity.h src/spectrum/session/state.h src/spectrum/session/poll.h src/spectrum/session/ping.h src/spectrum/session/timing.h src/spectrum/session/event.h src/spectrum/transport/link.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(SESSION_POLL_TEST_SRC) -o $@
 
-$(SESSION_DIRECT_TEST): $(SESSION_DIRECT_TEST_SRC) src/spectrum/config/session.h src/spectrum/session/direct.h | $(BUILD_DIR)
+$(SESSION_POLL_60_TEST): $(SESSION_POLL_TEST_SRC) src/spectrum/config/session.h src/spectrum/session/identity.h src/spectrum/session/state.h src/spectrum/session/poll.h src/spectrum/session/ping.h src/spectrum/session/timing.h src/spectrum/session/event.h src/spectrum/transport/link.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -DNETCHESSZX_SESSION_FRAME_HZ=60 $(SESSION_POLL_TEST_SRC) -o $@
+
+$(SESSION_POLL_SPECTRANEXT_TEST): $(SESSION_POLL_TEST_SRC) src/spectrum/config/session.h src/spectrum/session/identity.h src/spectrum/session/state.h src/spectrum/session/poll.h src/spectrum/session/ping.h src/spectrum/session/timing.h src/spectrum/session/event.h src/spectrum/transport/link.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -DNETCHESSZX_SPECTRANEXT $(SESSION_POLL_TEST_SRC) -o $@
+
+$(SESSION_POLL_SPECTRANEXT_60_TEST): $(SESSION_POLL_TEST_SRC) src/spectrum/config/session.h src/spectrum/session/identity.h src/spectrum/session/state.h src/spectrum/session/poll.h src/spectrum/session/ping.h src/spectrum/session/timing.h src/spectrum/session/event.h src/spectrum/transport/link.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -DNETCHESSZX_SPECTRANEXT \
+		-DNETCHESSZX_SESSION_FRAME_HZ=60 $(SESSION_POLL_TEST_SRC) -o $@
+
+$(SESSION_DIRECT_TEST): $(SESSION_DIRECT_TEST_SRC) src/spectrum/config/session.h src/spectrum/session/identity.h src/spectrum/session/state.h src/spectrum/session/direct.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(SESSION_DIRECT_TEST_SRC) -o $@
 
-$(SESSION_EVENT_TEST): $(SESSION_EVENT_TEST_SRC) src/spectrum/config/session.h src/spectrum/session/event.h src/spectrum/session/mqtt.h | $(BUILD_DIR)
+$(SESSION_EVENT_TEST): $(SESSION_EVENT_TEST_SRC) src/spectrum/config/session.h src/spectrum/session/identity.h src/spectrum/session/state.h src/spectrum/session/event.h src/spectrum/session/mqtt.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(SESSION_EVENT_TEST_SRC) -o $@
 
-$(SESSION_MQTT_TEST): $(SESSION_MQTT_TEST_SRC) src/spectrum/config/session.h src/spectrum/session/mqtt.h | $(BUILD_DIR)
+$(SESSION_MQTT_TEST): $(SESSION_MQTT_TEST_SRC) src/spectrum/config/session.h src/spectrum/session/identity.h src/spectrum/session/state.h src/spectrum/session/mqtt.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(SESSION_MQTT_TEST_SRC) -o $@
 
-$(SESSION_SPECTRUM_PAIR_TEST): $(SESSION_SPECTRUM_PAIR_TEST_SRC) src/spectrum/config/session.h src/spectrum/session/direct.h src/spectrum/session/mqtt.h | $(BUILD_DIR)
+$(SESSION_SPECTRUM_PAIR_TEST): $(SESSION_SPECTRUM_PAIR_TEST_SRC) src/spectrum/config/session.h src/spectrum/session/identity.h src/spectrum/session/state.h src/spectrum/session/direct.h src/spectrum/session/mqtt.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(SESSION_SPECTRUM_PAIR_TEST_SRC) -o $@
 
-$(SESSION_OUTGOING_TEST): $(SESSION_OUTGOING_TEST_SRC) src/spectrum/config/session.h src/spectrum/session/outgoing.h | $(BUILD_DIR)
+$(SESSION_OUTGOING_TEST): $(SESSION_OUTGOING_TEST_SRC) src/spectrum/config/session.h src/spectrum/session/identity.h src/spectrum/session/state.h src/spectrum/session/outgoing.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(SESSION_OUTGOING_TEST_SRC) -o $@
 
-module-guards: layering-check overlay-cap-check overlay-entry-abi-check transport-contract-check mqtt-client-id-check pc-direct-policy-check spectrum-direct-policy-check session-boundaries-check
+$(STATUS_OVERLAY_TEST): $(STATUS_OVERLAY_TEST_SRC) src/spectrum/overlay/status_ovl.c src/spectrum/overlay/overlay_context.h src/spectrum/render_status.h src/spectrum/session/event.h src/spectrum/config/session.h src/spectrum/session/identity.h src/spectrum/session/state.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -DNETCHESSZX_HOST_TEST -D__z88dk_fastcall= \
+		$(STATUS_OVERLAY_TEST_SRC) -o $@
+
+$(STATUS_OVERLAY_SPECTRANEXT_TEST): $(STATUS_OVERLAY_TEST_SRC) src/spectrum/overlay/status_ovl.c src/spectrum/overlay/overlay_context.h src/spectrum/render_status.h src/spectrum/session/event.h src/spectrum/config/session.h src/spectrum/session/identity.h src/spectrum/session/state.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -DNETCHESSZX_HOST_TEST -DNETCHESSZX_SPECTRANEXT -D__z88dk_fastcall= 		$(STATUS_OVERLAY_TEST_SRC) -o $@
+
+status-overlay-test: $(STATUS_OVERLAY_TEST)
+	./$(STATUS_OVERLAY_TEST)
+
+$(GUI_LOG_TEST): $(GUI_LOG_TEST_SRC) src/spectrum/overlay/gui_log_ovl.c src/spectrum/overlay/overlay_context.h $(UI_PRESENTATION_HEADERS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -DNETCHESSZX_HOST_TEST -D__z88dk_fastcall= \
+		-D__z88dk_callee= -Wno-int-to-pointer-cast \
+		$(GUI_LOG_TEST_SRC) -o $@
+
+gui-log-test: $(GUI_LOG_TEST)
+	./$(GUI_LOG_TEST)
+
+$(TIME_60_TEST) $(GUI_TIMER_60_TEST) $(TIME_RUNTIME_60_TEST): CFLAGS += -DNETCHESSZX_SESSION_FRAME_HZ=60
+
+$(TIME_RUNTIME_TEST) $(TIME_RUNTIME_60_TEST): tests/spectrum/test_time_runtime.c src/spectrum/app/time.c src/spectrum/app/net_runtime.c src/spectrum/app/time.h src/spectrum/app/time_view.h src/spectrum/platform/net_runtime.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -DNETCHESSZX_HOST_TEST tests/spectrum/test_time_runtime.c src/spectrum/app/time.c src/spectrum/app/net_runtime.c -o $@
+
+$(TIME_TEST) $(TIME_60_TEST) $(GUI_TIMER_TEST) $(GUI_TIMER_60_TEST): src/spectrum/app/time_view.h src/spectrum/platform/net_runtime.h src/spectrum/ui/gui.h
+
+$(TIME_TEST) $(TIME_60_TEST): $(TIME_TEST_SRC) src/spectrum/app/time.h src/spectrum/session/timing.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) $(TIME_TEST_SRC) -o $@
+
+$(SESSION_TRANSITIONS_TEST): $(SESSION_TRANSITIONS_TEST_SRC) $(SESSION_APP_DEPS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -O1 -DNETCHESSZX_HOST_TEST \
+		-D__z88dk_fastcall= $(SESSION_TRANSITIONS_TEST_SRC) -o $@
+
+.PHONY: session-transitions-test
+session-transitions-test: $(SESSION_TRANSITIONS_TEST)
+	./$(SESSION_TRANSITIONS_TEST)
+
+time-test: $(TIME_TEST) $(TIME_60_TEST) $(TIME_RUNTIME_TEST) $(TIME_RUNTIME_60_TEST)
+	./$(TIME_TEST)
+	./$(TIME_60_TEST)
+	./$(TIME_RUNTIME_TEST)
+	./$(TIME_RUNTIME_60_TEST)
+
+$(GUI_TIMER_TEST) $(GUI_TIMER_60_TEST): $(GUI_TIMER_TEST_SRC) src/spectrum/app/time.c src/spectrum/app/time.h src/spectrum/session/timing.h src/spectrum/ui/gui.c src/spectrum/ui/chess_move_view.inc src/spectrum/app/net_runtime.c src/spectrum/overlay/mqtt_connect_ovl.c $(UI_PRESENTATION_HEADERS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -DNETCHESSZX_HOST_TEST -D__z88dk_fastcall= \
+		-D__z88dk_callee= -Wno-int-to-pointer-cast \
+		$(HOST_INCLUDED_C_CFLAGS) $(HOST_GC_CFLAGS) $(GUI_TIMER_TEST_SRC) \
+		$(HOST_GC_LDFLAGS) -o $@
+
+SPACE_RECT_SRC := src/common/space/rect.c
+SPACE_HEADERS := $(wildcard src/common/space/*.h)
+
+$(BUILD_DIR)/netchesszx_space_rect_test.exe: tests/common/test_space_rect.c $(SPACE_RECT_SRC) $(SPACE_HEADERS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) $< $(SPACE_RECT_SRC) -o $@
+
+$(BUILD_DIR)/netchesszx_cell_cursor_test.exe: tests/spectrum/test_cell_cursor.c src/spectrum/ui/cell_cursor.c src/spectrum/ui/cell_cursor.h src/spectrum/ui/space_navigation.h $(SPACE_HEADERS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) $< src/spectrum/ui/cell_cursor.c -o $@
+
+.PHONY: space-test
+space-test: $(BUILD_DIR)/netchesszx_space_rect_test.exe $(BUILD_DIR)/netchesszx_cell_cursor_test.exe
+	./$(BUILD_DIR)/netchesszx_space_rect_test.exe
+	./$(BUILD_DIR)/netchesszx_cell_cursor_test.exe
+
+test: space-test
+
+$(BUILD_DIR)/netchesszx_ux_interaction_test.exe: tests/spectrum/test_ux_interaction.c $(SPECTRUM_INTERACTION_SRC) src/spectrum/ui/interaction.h src/spectrum/ui/cell_cursor.h src/spectrum/ui/space_navigation.h src/spectrum/app/ux_ports.h $(SPACE_RECT_SRC) $(SPACE_HEADERS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -DNETCHESSZX_HOST_TEST $< $(SPECTRUM_INTERACTION_SRC) $(SPACE_RECT_SRC) -o $@
+
+$(BUILD_DIR)/netchesszx_ux_editor_test.exe: tests/spectrum/test_ux_editor.c src/spectrum/overlay/input_edit_ovl.c tests/spectrum/editor_fixture.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -D__z88dk_fastcall= -Wno-int-to-pointer-cast $(HOST_INCLUDED_C_CFLAGS) $(HOST_GC_CFLAGS) $< $(HOST_GC_LDFLAGS) -o $@
+
+ux-interaction-test: $(BUILD_DIR)/netchesszx_ux_interaction_test.exe $(BUILD_DIR)/netchesszx_ux_editor_test.exe
+	./$(BUILD_DIR)/netchesszx_ux_interaction_test.exe
+	./$(BUILD_DIR)/netchesszx_ux_editor_test.exe
+
+test: ux-interaction-test
+
+$(BUILD_DIR)/netchesszx_ux_setup_test.exe: tests/spectrum/test_ux_setup.c tests/spectrum/setup_fixture.h src/spectrum/ui/setup.c $(SPECTRUM_HEADERS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -DNETCHESSZX_HOST_TEST -DNETCHESSZX_HOST_SESSION_TEST -D__z88dk_fastcall= -include tests/session/host_overlay_context.h $< src/spectrum/ui/setup.c -o $@
+
+ux-setup-test: $(BUILD_DIR)/netchesszx_ux_setup_test.exe
+	./$(BUILD_DIR)/netchesszx_ux_setup_test.exe
+
+test: ux-setup-test
+
+gui-timer-test: $(GUI_TIMER_TEST) $(GUI_TIMER_60_TEST)
+	./$(GUI_TIMER_TEST)
+	./$(GUI_TIMER_60_TEST)
+
+$(FILEUI_POLICY_TEST): $(FILEUI_POLICY_TEST_SRC) src/spectrum/overlay/fileui_ovl.c src/spectrum/ui/layout.h $(UI_LAYOUT_INPUTS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -D__z88dk_fastcall= -Wno-int-to-pointer-cast \
+		-Wno-pointer-to-int-cast \
+		$(HOST_INCLUDED_C_CFLAGS) $(HOST_GC_CFLAGS) $(FILEUI_POLICY_TEST_SRC) \
+		$(HOST_GC_LDFLAGS) -o $@
+
+fileui-policy-test: $(FILEUI_POLICY_TEST)
+	./$(FILEUI_POLICY_TEST)
+
+$(SPECTRANEXT_LINK_TEST): $(SPECTRANEXT_LINK_TEST_SRC) tests/spectrum/spectranext_api_fixture.h src/spectrum/transport/net.c src/spectrum/overlay/direct_ovl.c src/spectrum/overlay/match_picker.inc src/spectrum/overlay/mqtt_connect_ovl.c src/spectrum/overlay/mqtt_tx_ovl.c src/spectrum/overlay/time_ovl.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast \
+		$(HOST_INCLUDED_C_CFLAGS) $(HOST_GC_CFLAGS) $(SPECTRANEXT_LINK_TEST_SRC) \
+		$(HOST_GC_LDFLAGS) -o $@
+
+spectranext-network-test: $(SPECTRANEXT_LINK_TEST) $(STATUS_OVERLAY_SPECTRANEXT_TEST) tests/tools/test_spectranext_build.py
+	./$(SPECTRANEXT_LINK_TEST)
+	./$(STATUS_OVERLAY_SPECTRANEXT_TEST)
+	"$(PYTHON)" tests/tools/test_spectranext_build.py
+	"$(PYTHON)" tests/tools/test_match_picker_render.py
+	"$(PYTHON)" tests/tools/test_direct_close_wait.py
+
+spectranext-conformance-test: spectranext-network-test moves-header-test $(SESSION_PING_SPECTRANEXT_TEST) $(SESSION_POLL_SPECTRANEXT_TEST) $(SESSION_POLL_SPECTRANEXT_60_TEST) $(SESSION_DIRECT_PARITY_SPECTRANEXT_TEST) $(SESSION_DIRECT_PARITY_SPECTRANEXT_60_TEST) tests/tools/test_spcx_direct_conformance.py
+	./$(SESSION_PING_SPECTRANEXT_TEST)
+	./$(SESSION_POLL_SPECTRANEXT_TEST)
+	./$(SESSION_POLL_SPECTRANEXT_60_TEST)
+	./$(SESSION_DIRECT_PARITY_SPECTRANEXT_TEST)
+	./$(SESSION_DIRECT_PARITY_SPECTRANEXT_60_TEST)
+	"$(PYTHON)" -m unittest tests.tools.test_spcx_direct_conformance
+
+.PHONY: moves-header-test
+moves-header-test: tests/spectrum/test_moves_header_z80.py tests/spectrum/test_panel_addresses_z80.py
+	"$(PYTHON)" tests/spectrum/test_moves_header_z80.py
+	"$(PYTHON)" tests/spectrum/test_panel_addresses_z80.py
+
+test: moves-header-test
+
+spectranext-clock-test: $(SPECTRANEXT_LINK_TEST)
+	./$(SPECTRANEXT_LINK_TEST)
+
+ux-boundaries-check:
+	"$(PYTHON)" tools/check_ux_boundaries.py
+	"$(PYTHON)" tests/tools/test_ux_boundaries.py
+	"$(PYTHON)" tools/check_ux_asm_boundaries.py
+	"$(PYTHON)" tests/tools/test_ux_asm_boundaries.py
+
+module-guards: layering-check overlay-cap-check overlay-entry-abi-check transport-contract-check mqtt-client-id-check pc-direct-policy-check spectrum-direct-policy-check session-boundaries-check ux-boundaries-check
 
 layering-check: tools/check_layering.py docs/overlay_state_allowlist.json
-	$(PYTHON) tools/check_layering.py --root . --overlay-state-allowlist docs/overlay_state_allowlist.json
+	"$(PYTHON)" tools/check_layering.py --root . --overlay-state-allowlist docs/overlay_state_allowlist.json
 
 layering-report: tools/check_layering.py docs/overlay_state_allowlist.json
-	$(PYTHON) tools/check_layering.py --root . --overlay-state-allowlist docs/overlay_state_allowlist.json --report
+	"$(PYTHON)" tools/check_layering.py --root . --overlay-state-allowlist docs/overlay_state_allowlist.json --report
 
 overlay-cap-check: tools/check_overlay_caps.py docs/overlay_capabilities.json tools/gen_overlay_defs.py tests/tools/test_overlay_caps.py
-	$(PYTHON) tools/check_overlay_caps.py --root . --policy docs/overlay_capabilities.json
-	$(PYTHON) tests/tools/test_overlay_caps.py
+	"$(PYTHON)" tools/check_overlay_caps.py --root . --policy docs/overlay_capabilities.json
+	"$(PYTHON)" tests/tools/test_overlay_caps.py
 
 overlay-cap-report: tools/check_overlay_caps.py docs/overlay_capabilities.json tools/gen_overlay_defs.py
-	$(PYTHON) tools/check_overlay_caps.py --root . --policy docs/overlay_capabilities.json --report
+	"$(PYTHON)" tools/check_overlay_caps.py --root . --policy docs/overlay_capabilities.json --report
 
 overlay-entry-abi-check: tools/check_overlay_entry_abi.py
-	$(PYTHON) tools/check_overlay_entry_abi.py --root .
+	"$(PYTHON)" tools/check_overlay_entry_abi.py --root .
 
-transport-contract-check: tools/check_transport_contract.py src/spectrum/transport/link.h src/spectrum/transport/net.c src/sprinter/transport/unet_link.c
-	$(PYTHON) tools/check_transport_contract.py --root .
+transport-contract-check: tools/check_transport_contract.py src/spectrum/transport/link.h src/spectrum/transport/net.c
+	"$(PYTHON)" tools/check_transport_contract.py --root .
 
-mqtt-client-id-check: tools/check_mqtt_client_id.py src/pc/client/main_window.cpp src/spectrum/config/session.h asm/overlay/mqtt_connect/entry_mqtt_connect.asm
-	$(PYTHON) tools/check_mqtt_client_id.py --root .
+mqtt-client-id-check: tools/check_mqtt_client_id.py src/pc/client/main_window.cpp src/spectrum/config/session.h src/spectrum/session/identity.h src/spectrum/session/state.h asm/overlay/mqtt_connect/entry_mqtt_connect.asm
+	"$(PYTHON)" tools/check_mqtt_client_id.py --root .
 
 pc-direct-policy-check: tools/check_pc_direct_policy.py
-	$(PYTHON) tools/check_pc_direct_policy.py --root .
+	"$(PYTHON)" tools/check_pc_direct_policy.py --root .
 
 pc-policy-guard: pc-direct-policy-check
 
 spectrum-direct-policy-check: tools/check_spectrum_direct_policy.py
-	$(PYTHON) tools/check_spectrum_direct_policy.py --root .
+	"$(PYTHON)" tools/check_spectrum_direct_policy.py --root .
 
-session-boundaries-check: tools/check_session_boundaries.py tests/session/mqtt_session_transcripts.h tests/session/mqtt_session_transcripts.c tests/session/test_mqtt_session_parity.c tests/session/direct_parity.h tests/session/test_direct_session_parity.c src/spectrum/transport/mqtt_session_wire.c src/common/session/session.c src/common/session/session.h src/pc/client/direct_session_adapter.cpp src/pc/client/mqtt_session_adapter.cpp
-	$(PYTHON) tools/check_session_boundaries.py --root .
+session-boundaries-check: tools/check_session_boundaries.py tests/session/mqtt_session_transcripts.h tests/session/mqtt_session_transcripts.c tests/session/test_mqtt_session_parity.c tests/session/direct_parity.h tests/session/test_direct_session_parity.c src/spectrum/session/mqtt_wire.c src/spectrum/session/mqtt_connect_actions_ovl.c src/spectrum/session/mqtt_tx_actions_ovl.c src/common/session/session.c src/common/session/session.h src/pc/client/desktop_session_adapter.cpp
+	"$(PYTHON)" tools/check_session_boundaries.py --self-test
+	"$(PYTHON)" tools/check_session_boundaries.py --root .
 
 check: module-guards | $(BUILD_DIR) $(RELEASE_DIR)
 	@fail=0; \
-	for t in $(ZCC) $(Z80ASM) z88dk-appmake grep sed head wc dd $(PYTHON); do \
+	for t in $(ZCC) $(Z80ASM) z88dk-appmake grep sed head wc dd "$(PYTHON)"; do \
 		command -v "$$t" >/dev/null 2>&1 || { echo "[ERR] Missing tool: $$t"; fail=1; }; \
 	done; \
-	for f in $(SPECTRUM_SRC) $(UART_ASM) $(SHRINK_ASM) $(SCREEN_ASM) asm/spectrum/text.asm $(OVERLAY_LOADER_ASM) $(PIECE_ASM) tools/gen_overlay_defs.py; do \
+	for f in $(SPECTRUM_SRC) $(SPXN_RESIDENT_C) $(SPXN_RESIDENT_ASM) $(SPXN_CLOCK_C) $(SPXN_CLOCK_HEADERS) $(UART_ASM) $(SHRINK_ASM) $(FRAME_CLOCK_ASM) $(EDIT_FIELD_ASM) $(SAN_ASM) $(SCREEN_ASM) $(EDITOR_STATE_ASM) $(RESIDENT_EXTRA_ASM) asm/spectrum/text.asm $(OVERLAY_LOADER_ASM) $(PIECE_ASM) tools/gen_overlay_defs.py; do \
 		test -f "$$f" || { echo "[ERR] Missing source: $$f"; fail=1; }; \
 	done; \
 	exit $$fail
 
-test: $(RULES_TEST) $(MOVE_COORDS_TEST) $(SAVEGAME_WIRE_TEST) $(BOARD_TEST) $(RULES_COMPACT_PERFT_TEST) $(MQTT_TEST) $(MQTT_STREAM_TEST) $(GAME_PROTOCOL_TEST) $(MQTT_SESSION_PROTOCOL_TEST) $(DIRECT_SESSION_PROTOCOL_TEST) $(SESSION_CORE_TEST) $(SESSION_MQTT_PARITY_TEST) $(SESSION_DIRECT_CORE_TEST) $(SESSION_DIRECT_PARITY_TEST) $(SESSION_DIRECT_PARITY_NEXT_TEST) $(KEEPALIVE_PROTOCOL_TEST) $(ESP_AT_TEST) $(ESP_AT_NEXT_TEST) $(UART_PLATFORM_TEST) $(DIRECT_IPD_TEST) $(SESSION_CONFIG_TEST) $(SESSION_PING_TEST) $(SESSION_PING_NEXT_TEST) $(SESSION_POLL_TEST) $(SESSION_DIRECT_TEST) $(SESSION_EVENT_TEST) $(SESSION_MQTT_TEST) $(SESSION_OUTGOING_TEST) tests/tools/test_gen_assets_about.py tests/tools/test_next_flip_sprite_slots.py tests/tools/test_next_graphics_bank.py tests/tools/test_next_board_theme_rgb333.py tests/tools/test_tap_image.py
+.PHONY: overlay-header-check
+overlay-header-check:
+	$(CC) $(CFLAGS) -DNETCHESSZX_HOST_TEST \
+		-D__z88dk_fastcall= -D__z88dk_callee= -Wno-pointer-to-int-cast \
+		-Wno-int-to-pointer-cast -fsyntax-only src/spectrum/overlay/direct_ovl.c \
+		src/spectrum/overlay/mqtt_connect_ovl.c src/spectrum/overlay/mqtt_tx_ovl.c
+	$(CC) $(CFLAGS) -DNETCHESSZX_HOST_TEST -DNETCHESSZX_NEXT -DNETCHESSZX_NEXT_BANKING \
+		-D__z88dk_fastcall= -D__z88dk_callee= -Wno-pointer-to-int-cast \
+		-Wno-int-to-pointer-cast -fsyntax-only src/spectrum/overlay/direct_ovl.c \
+		src/spectrum/overlay/mqtt_connect_ovl.c src/spectrum/overlay/mqtt_tx_ovl.c
+	$(CC) $(CFLAGS) -DNETCHESSZX_HOST_TEST -DNETCHESSZX_SPECTRANEXT \
+		-D__z88dk_fastcall= -D__z88dk_callee= -Wno-pointer-to-int-cast \
+		-fsyntax-only src/spectrum/overlay/overlay.c src/spectrum/saveload/saveload.c
+	$(CC) $(CFLAGS) -DNETCHESSZX_HOST_TEST -DNETCHESSZX_SPECTRANEXT \
+		-D__z88dk_fastcall= -D__z88dk_callee= -Wno-pointer-to-int-cast \
+		-Wno-int-to-pointer-cast -include tests/spectrum/spectranext_api_fixture.h \
+		-fsyntax-only src/spectrum/overlay/direct_ovl.c src/spectrum/overlay/mqtt_connect_ovl.c \
+		src/spectrum/overlay/mqtt_tx_ovl.c src/spectrum/overlay/time_ovl.c
+
+test: overlay-header-check tests/tools/test_check_layering.py tests/tools/test_classic_boot.py tests/tools/test_frame_clock_im2.py tests/tools/test_frame_time_catchup.py tests/tools/test_session_deadline_z80.py tests/tools/test_editor_append_hot.py tests/tools/test_direct_queue_pop.py tests/tools/test_recovery.py tests/tools/test_recovery_spectranext.py tests/tools/xfs_model.py $(TIME_60_TEST) $(GUI_TIMER_60_TEST) $(SESSION_TRANSITIONS_TEST) $(SESSION_MQTT_PARITY_NEXT_TEST) $(SESSION_MQTT_PARITY_NEXT_60_TEST) $(TIME_RUNTIME_TEST) $(TIME_RUNTIME_60_TEST)
+test: $(UART_PLATFORM_NEXT_TEST) $(MQTT_STREAM_NEXT_TEST) $(RULES_TEST) $(MOVE_COORDS_TEST) $(SAVEGAME_WIRE_TEST) $(RECOVERY_CAPTURE_TEST) $(JOURNAL_TEST) $(SAVELOAD_ESXDOS_TEST) $(BOARD_TEST) $(RULES_COMPACT_PERFT_TEST) $(MQTT_TEST) $(MQTT_STREAM_TEST) $(GAME_PROTOCOL_TEST) $(MQTT_SESSION_PROTOCOL_TEST) $(DIRECT_SESSION_PROTOCOL_TEST) $(SESSION_CORE_TEST) $(SESSION_MQTT_PARITY_TEST) $(SESSION_MQTT_PARITY_60_TEST) $(SESSION_DIRECT_CORE_TEST) $(SESSION_DIRECT_PARITY_TEST) $(SESSION_DIRECT_PARITY_NEXT_TEST) $(SESSION_DIRECT_PARITY_NEXT_60_TEST) $(SESSION_SPECTRUM_PAIR_TEST) $(KEEPALIVE_PROTOCOL_TEST) $(ESP_AT_TEST) $(ESP_AT_NEXT_TEST) $(UART_PLATFORM_TEST) $(DIRECT_IPD_TEST) $(SESSION_CONFIG_TEST) $(APP_CONFIG_FORMAT_TEST) $(CONFIG_OVERLAY_TEST) $(SESSION_PING_TEST) $(SESSION_PING_NEXT_TEST) $(SESSION_POLL_TEST) $(SESSION_POLL_60_TEST) $(SESSION_DIRECT_TEST) $(SESSION_EVENT_TEST) $(SESSION_MQTT_TEST) $(SESSION_OUTGOING_TEST) $(STATUS_OVERLAY_TEST) $(GUI_LOG_TEST) $(TIME_TEST) $(GUI_TIMER_TEST) $(FILEUI_POLICY_TEST) tests/tools/test_gen_assets_about.py tests/tools/test_next_flip_sprite_slots.py tests/tools/test_next_graphics_bank.py tests/tools/test_next_overlay_pages.py tests/tools/test_next_board_theme_rgb333.py tests/tools/test_tap_image.py tests/tools/test_build_overlays.py tests/tools/test_spectrum_asm_vectors.py tests/tools/test_journal_hook.py tests/tools/test_journal_link.py tests/tools/test_stj_read.py tests/tools/test_setup_flow.py tests/tools/test_setup_port.py tests/spectrum/rules_asm_vector.asm asm/overlay/rules/rules_stub.asm tests/spectrum/proto_copy_token_vector.asm tests/spectrum/frame_arg_push_vector.asm tests/spectrum/timer_tick_vector.asm tests/spectrum/mqtt_connect_vector.asm tests/spectrum/setup_visible_vector.asm tests/spectrum/edit_field_vector.asm tests/spectrum/edit_buf_vector.asm tests/spectrum/gui_log_notify_vector.asm tests/spectrum/gui_log_chat_vector.asm tests/spectrum/san_vector.asm tests/spectrum/streq_vector.asm
 	"$(PYTHON)" -m unittest discover -s tests/tools -p "test_gen_assets_about.py"
+	"$(PYTHON)" -m unittest tests.tools.test_direct_burst_probe
+	"$(PYTHON)" tests/tools/test_check_layering.py
 	"$(PYTHON)" tests/tools/test_tap_image.py
+	"$(PYTHON)" tests/tools/test_classic_boot.py
+	"$(PYTHON)" tests/tools/test_graphics_layout.py
+	"$(PYTHON)" tests/tools/test_build_overlays.py
 	"$(PYTHON)" tests/tools/test_next_flip_sprite_slots.py
 	"$(PYTHON)" tests/tools/test_next_graphics_bank.py
+	"$(PYTHON)" tests/tools/test_next_overlay_pages.py
 	"$(PYTHON)" tests/tools/test_next_board_theme_rgb333.py
+	"$(PYTHON)" tests/tools/test_spectrum_asm_vectors.py
+	"$(PYTHON)" tests/tools/test_game_stats_z80.py
+	"$(PYTHON)" tests/tools/test_game_stats_erase.py
+	"$(PYTHON)" tests/tools/test_game_stats_render.py
+	"$(PYTHON)" tests/tools/test_journal_hook.py
+	"$(PYTHON)" tests/tools/test_journal_link.py
+	"$(PYTHON)" tests/tools/test_recovery.py
+	"$(PYTHON)" tests/tools/test_recovery_spectranext.py
+	"$(PYTHON)" tests/tools/test_stj_read.py
+	"$(PYTHON)" tests/tools/test_timer_roll_start.py
+	"$(PYTHON)" tests/tools/test_frame_clock_im2.py
+	"$(PYTHON)" tests/tools/test_frame_time_catchup.py
+	"$(PYTHON)" tests/tools/test_session_deadline_z80.py
+	"$(PYTHON)" tests/tools/test_editor_append_hot.py
+	"$(PYTHON)" tests/tools/test_direct_queue_pop.py
+	"$(PYTHON)" tests/tools/test_classic_overlay_dispatch.py
+	"$(PYTHON)" tests/tools/test_spectranext_paging.py
+	"$(PYTHON)" -c "import runpy; [f() for p in ('tests/tools/test_setup_flow.py','tests/tools/test_setup_port.py') for n,f in sorted(runpy.run_path(p).items()) if n.startswith('test_')]"
 	./$(RULES_TEST)
 	./$(MOVE_COORDS_TEST)
 	./$(SAVEGAME_WIRE_TEST)
+	./$(RECOVERY_CAPTURE_TEST)
+	./$(JOURNAL_TEST)
+	./$(SAVELOAD_ESXDOS_TEST)
 	./$(BOARD_TEST)
 	./$(RULES_COMPACT_PERFT_TEST)
 	./$(MQTT_TEST)
@@ -549,32 +1239,58 @@ test: $(RULES_TEST) $(MOVE_COORDS_TEST) $(SAVEGAME_WIRE_TEST) $(BOARD_TEST) $(RU
 	./$(ESP_AT_TEST)
 	./$(ESP_AT_NEXT_TEST)
 	./$(UART_PLATFORM_TEST)
+	./$(UART_PLATFORM_NEXT_TEST)
+	./$(MQTT_STREAM_NEXT_TEST)
 	./$(DIRECT_IPD_TEST)
 	./$(GAME_PROTOCOL_TEST)
 	./$(MQTT_SESSION_PROTOCOL_TEST)
 	./$(DIRECT_SESSION_PROTOCOL_TEST)
 	./$(SESSION_CORE_TEST)
 	./$(SESSION_MQTT_PARITY_TEST)
+	./$(SESSION_MQTT_PARITY_60_TEST)
+	./$(SESSION_MQTT_PARITY_NEXT_TEST)
+	./$(SESSION_MQTT_PARITY_NEXT_60_TEST)
 	./$(SESSION_DIRECT_CORE_TEST)
 	./$(SESSION_DIRECT_PARITY_TEST)
 	./$(SESSION_DIRECT_PARITY_NEXT_TEST)
+	./$(SESSION_DIRECT_PARITY_NEXT_60_TEST)
+	./$(SESSION_SPECTRUM_PAIR_TEST)
 	./$(KEEPALIVE_PROTOCOL_TEST)
 	./$(SESSION_CONFIG_TEST)
+	./$(APP_CONFIG_FORMAT_TEST)
+	./$(CONFIG_OVERLAY_TEST)
 	./$(SESSION_PING_TEST)
 	./$(SESSION_PING_NEXT_TEST)
 	./$(SESSION_POLL_TEST)
+	./$(MQTT_CONNECT_ACTIONS_TEST)
+	./$(SESSION_POLL_60_TEST)
 	./$(SESSION_DIRECT_TEST)
 	./$(SESSION_EVENT_TEST)
 	./$(SESSION_MQTT_TEST)
 	./$(SESSION_OUTGOING_TEST)
+	./$(STATUS_OVERLAY_TEST)
+	./$(GUI_LOG_TEST)
+	./$(TIME_TEST)
+	./$(SESSION_TRANSITIONS_TEST)
+	./$(GUI_TIMER_TEST)
+	./$(TIME_60_TEST)
+	./$(GUI_TIMER_60_TEST)
+	./$(TIME_RUNTIME_TEST)
+	./$(TIME_RUNTIME_60_TEST)
+	./$(FILEUI_POLICY_TEST)
 
 rules-oracle: $(RULES_COMPACT_PERFT_TEST)
 	"$(PYTHON)" tests/spectrum/rules_compact_pychess_oracle.py $(RULES_ORACLE_ARGS)
 
+spectrum-rules-asm-test: $(RULES_COMPACT_PERFT_TEST) tests/tools/test_spectrum_asm_vectors.py tests/spectrum/rules_asm_vector.asm asm/overlay/rules/rules_stub.asm
+	"$(PYTHON)" -c "import runpy; runpy.run_path('tests/tools/test_spectrum_asm_vectors.py')['run_rules_asm_vector']()"
+
+rules-deep: $(RULES_COMPACT_PERFT_TEST)
+	NETCHESSZX_DEEP_PERFT=1 ./$(RULES_COMPACT_PERFT_TEST)
+
 session-spectrum-pair-test: $(SESSION_SPECTRUM_PAIR_TEST)
 	./$(SESSION_SPECTRUM_PAIR_TEST)
 
-tap: check
 tap: $(ZX_TAP)
 tap: $(ZX_OVL)
 tap: $(ZX_DAT)
@@ -589,10 +1305,54 @@ move-listings: $(ZX_TAP) $(ZX_OVL)
 .PHONY: move-listings
 
 tap-divmmc:
-	$(MAKE) UART_BACKEND=divmmc tap
+	$(MAKE) NET_BACKEND=esp_at FS_BACKEND=esxdos UART_BACKEND=divmmc tap
 
-tap-next:
-	$(MAKE) UART_BACKEND=next ZX_TARGET_CFLAGS='-DNETCHESSZX_NEXT' BUILD_DIR=$(BUILD_DIR)/next RELEASE_DIR=$(BUILD_DIR)/next/stage tap
+tap-spectranext:
+	$(MAKE) NET_BACKEND=spectranext FS_BACKEND=xfs UART_BACKEND=none \
+		ZX_EXTRA_CFLAGS='$(ZX_EXTRA_CFLAGS)' \
+		ATLAS_SEED_PROFILE=spectranext ATLAS_EXTRA='TIME RECOVERY' \
+		JOURNAL_HOOK=1 STJ_SAVELOAD=1 \
+		OVERLAY_BLOCK_SIZE=4096 OVERLAY_SIZE_LIMIT=4096 \
+		BUILD_DIR=$(BUILD_DIR)/spectranext RELEASE_DIR=$(RELEASE_DIR)/Spectranext \
+		LOWMEM_LAYOUT=spectranext tap
+	"$(PYTHON)" tests/tools/test_board_action_z80.py $(BUILD_DIR)/spectranext --spectranext
+
+spectranext-size-report: tap-spectranext tools/gen_size_report.py
+	"$(PYTHON)" tools/gen_size_report.py --map $(BUILD_DIR)/spectranext/$(ZX_NAME).map --code-bin $(BUILD_DIR)/spectranext/$(ZX_NAME)_CODE.bin --tap $(RELEASE_DIR)/Spectranext/$(ZX_NAME).tap --ovl $(RELEASE_DIR)/Spectranext/$(ZX_NAME).OVL --dat $(RELEASE_DIR)/Spectranext/$(ZX_NAME).DAT --overlay-sizes $(BUILD_DIR)/spectranext/overlay_sizes.json --output $(BUILD_DIR)/spectranext/size_report.json
+
+spectranext-port-build: spectranext-network-test spectranext-config-test spectranext-storage-test spectranext-clock-test spectranext-size-report
+	@set -eu; \
+		out="$(BUILD_DIR)/spectranext-resource"; \
+		stage="$$out.stage"; \
+		previous="$$out.previous"; \
+		rm -rf "$$stage"; \
+		"$(PYTHON)" $(abspath $(SPXN_DIR)/../tools/dev.py) installer \
+			packaging/spectranext/installer.json "$$stage" \
+			--preview build/installer-preview.png; \
+		rm -rf "$$previous"; \
+		had_previous=0; \
+		if [ -d "$$out" ]; then mv "$$out" "$$previous"; had_previous=1; fi; \
+		if mv "$$stage" "$$out"; then \
+			rm -rf "$$previous"; \
+		else \
+			if [ "$$had_previous" = 1 ]; then mv "$$previous" "$$out"; fi; \
+			exit 1; \
+		fi
+
+# Direct HTTP(S) launch folder (build/spectranext-direct); builds the Spectranext TAP, publishes nothing.
+spectranext-direct: tap-spectranext
+	@"$(PYTHON)" tools/build_spectranext_direct.py "$(SPXN_DIR)"
+	@"$(PYTHON)" tests/tools/test_spectranext_direct.py
+
+# GitHub Pages site (build/spectranext-pages): direct launch at the root with
+# the landing page, installer under install/. Publishes nothing.
+spectranext-pages: spectranext-port-build spectranext-direct
+	@"$(PYTHON)" tools/build_spectranext_pages.py
+	@"$(PYTHON)" tests/tools/test_spectranext_pages.py
+
+next-size-report: tools/gen_size_report.py
+	$(MAKE) NET_BACKEND=esp_at FS_BACKEND=esxdos UART_BACKEND=next ZX_TARGET_CFLAGS='-DNETCHESSZX_NEXT' ATLAS_SEED_PROFILE=next-tap ATLAS_EXTRA=RECOVERY BUILD_DIR=$(BUILD_DIR)/next RELEASE_DIR=$(BUILD_DIR)/next/stage tap
+	"$(PYTHON)" tools/gen_size_report.py --map $(BUILD_DIR)/next/$(ZX_NAME).map --code-bin $(BUILD_DIR)/next/$(ZX_NAME)_CODE.bin --tap $(BUILD_DIR)/next/stage/$(ZX_NAME).tap --ovl $(BUILD_DIR)/next/stage/$(ZX_NAME).OVL --dat $(BUILD_DIR)/next/stage/$(ZX_NAME).DAT --overlay-sizes $(BUILD_DIR)/next/overlay_sizes.json --output $(BUILD_DIR)/next/size_report.json
 
 nex: $(ZX_NEX)
 
@@ -608,30 +1368,51 @@ zxnext-mame:
 	@mkdir -p "$(dir $(ZXNEXT_MAME_LOCAL))"
 	install -m 755 "$(ZXNEXT_MAME_SOURCE)/mame_zxnext" "$(ZXNEXT_MAME_LOCAL)"
 
-$(NEXT_SPRITE_BIN) $(NEXT_SPRITE_PALETTE_ASM) $(NEXT_SPRITE_PAL_BIN) $(NEXT_SPRITE_META): tools/build_next_piece_sprites.py assets/lichess/selected_next_sets.json assets/lichess/selected_next_boards.json
-	$(PYTHON) tools/build_next_piece_sprites.py
 
-$(ZX_NEX): FORCE tools/gen_next_nex.py tools/gen_next_graphics_defs.py tools/next_bundle_codec.py tests/tools/test_next_bundle_codec.py tests/tools/test_next_graphics_bank.py tests/tools/test_next_board_theme_rgb333.py tools/make_about_nxi.py $(NEXT_OVERLAY_LOADER_ASM) $(NEXT_GRAPHICS_BANK_ASM) $(NEXT_GRAPHICS_BANK_LAYOUT) asm/uart/next_uart.asm $(NEXT_SPRITE_BIN) $(NEXT_SPRITE_PAL_BIN) $(NEXT_ABOUT_NXI_SRC)
-	rm -rf $(NEXT_NEX_BUILD_DIR) $(NEXT_NEX_RELEASE_DIR)
-	$(MAKE) UART_BACKEND=next OVERLAY_LOADER_ASM=$(NEXT_OVERLAY_LOADER_ASM) SCREEN_ASM=asm/spectrum/screen.asm ZX_TARGET_CFLAGS='-DNETCHESSZX_NEXT -DNETCHESSZX_NEXT_BANKING -Ca-DNETCHESSZX_NEXT' BUILD_DIR=$(NEXT_NEX_BUILD_DIR) RELEASE_DIR=$(NEXT_NEX_STAGE_DIR) tap
-	$(PYTHON) tools/make_about_nxi.py $(NEXT_ABOUT_NXI_SRC) $(ASSET_ASM) $(NEXT_ABOUT_NXI)
-	$(PYTHON) tests/tools/test_next_bundle_codec.py --zx0 "$(NEXT_ZX0)"
-	$(PYTHON) tests/tools/test_next_graphics_bank.py
-	$(PYTHON) tests/tools/test_next_board_theme_rgb333.py
-	$(PYTHON) tools/gen_next_graphics_defs.py $(NEXT_NEX_BUILD_DIR)/$(ZX_NAME).map > $(NEXT_GRAPHICS_BANK_DEFS)
-	rm -f $(NEXT_GRAPHICS_BANK_OBJ) $(NEXT_GRAPHICS_BANK_DEFS:.asm=.o)
-	$(ZX_Z80ASM) -O=$(NEXT_NEX_BUILD_DIR) $(NEXT_GRAPHICS_BANK_ASM)
-	$(ZX_Z80ASM) -b -r$(NEXT_GRAPHICS_BANK_ORG) -o=$(NEXT_GRAPHICS_BANK_BIN) $(NEXT_GRAPHICS_BANK_OBJ) $(NEXT_GRAPHICS_BANK_DEFS)
+$(NEXT_SPRITE_BIN) $(NEXT_SPRITE_PALETTE_ASM) $(NEXT_SPRITE_PAL_BIN) $(NEXT_SPRITE_META): tools/build_next_piece_sprites.py assets/lichess/selected_next_sets.json assets/lichess/selected_next_boards.json $(NEXT_SPRITE_SOURCE_ASSETS)
+	"$(PYTHON)" tools/build_next_piece_sprites.py
+
+$(NEXT_NEX_CONFIG_STAMP): FORCE tools/write_build_config.py Makefile
+	@"$(PYTHON)" tools/write_build_config.py --out $@ \
+		--value "PORT=$(PORT)" \
+		--value "MQTT_HOST=$(MQTT_HOST)" \
+		--value "MQTT_PORT=$(MQTT_PORT)" \
+		--value "MQTT_CODE=$(MQTT_CODE)" \
+		--value "ZX_EXTRA_CFLAGS=$(ZX_EXTRA_CFLAGS)" \
+		--value "ZCC=$(ZCC)" \
+		--value "ZCC_ID=$(ZCC_ID)" \
+		--value "Z80ASM=$(Z80ASM)" \
+		--value "Z80ASM_ID=$(Z80ASM_ID)" \
+		--value "NEXT_ZX0=$(NEXT_ZX0)" \
+		--value "NEXT_ZX_ORG=$(NEXT_ZX_ORG)" \
+		--value "NEXT_EXTENSION_FREE_MIN=$(NEXT_EXTENSION_FREE_MIN)" \
+		--value "NEXT_MIN_SP_GAP=$(NEXT_MIN_SP_GAP)"
+
+$(ZX_NEX): $(NEXT_NEX_CONFIG_STAMP) $(NEXT_NEX_INPUTS) tools/gen_next_nex.py tools/gen_next_graphics_defs.py tools/next_bundle_codec.py tests/tools/test_next_bundle_codec.py tests/tools/test_next_graphics_bank.py tests/tools/test_next_overlay_pages.py tests/tools/test_next_paging.py tests/tools/test_next_board_theme_rgb333.py tools/make_about_nxi.py $(ASM_DATA_TOOL) $(NEXT_GRAPHICS_BANK_ASM) $(NEXT_GRAPHICS_BANK_LAYOUT) $(NEXT_EXTENSION_INCLUDES) $(NEXT_SPRITE_BIN) $(NEXT_SPRITE_PAL_BIN) $(NEXT_ABOUT_NXI_SRC)
+	$(MAKE) NET_BACKEND=esp_at FS_BACKEND=esxdos UART_BACKEND=next OVERLAY_LOADER_ASM=$(NEXT_OVERLAY_LOADER_ASM) RESIDENT_EXTRA_ASM=$(NEXT_RESIDENT_ASM) RESIDENT_INCLUDE_DEPS='$(RESIDENT_INCLUDE_DEPS) $(NEXT_GRAPHICS_BANK_LAYOUT) $(NEXT_EXTENSION_INCLUDES)' SCREEN_ASM=asm/next/screen.asm ZX_ORG=$(NEXT_ZX_ORG) OVERLAY_BLOCK_SIZE=8192 OVERLAY_SIZE_LIMIT=4096 ZX_TARGET_CFLAGS='-DNETCHESSZX_NEXT -DNETCHESSZX_NEXT_BANKING -Ca-DNETCHESSZX_NEXT -Ca-DNETCHESSZX_NEXT_BANKING -Ca-DNETCHESSZX_NEXT_RESIDENT' ATLAS_SEED_PROFILE=next ATLAS_EXTRA=RECOVERY JOURNAL_HOOK=1 STJ_SAVELOAD=1 BUILD_DIR=$(NEXT_NEX_BUILD_DIR) RELEASE_DIR=$(NEXT_NEX_STAGE_DIR) LOWMEM_LAYOUT=next tap
+	"$(PYTHON)" tools/make_about_nxi.py $(NEXT_ABOUT_NXI_SRC) $(NEXT_UI_ASSET_ASM) $(NEXT_ABOUT_NXI)
+	"$(PYTHON)" tests/tools/test_next_bundle_codec.py --zx0 "$(NEXT_ZX0)"
+	@if [ "$(NEXT_STATIC_TESTS_DONE)" != "1" ]; then \
+		"$(PYTHON)" tests/tools/test_next_graphics_bank.py && \
+		"$(PYTHON)" tests/tools/test_next_overlay_pages.py && \
+		"$(PYTHON)" tests/tools/test_next_board_theme_rgb333.py; \
+	fi
+	"$(PYTHON)" tools/gen_next_graphics_defs.py $(NEXT_NEX_BUILD_DIR)/$(ZX_NAME).map > $(NEXT_GRAPHICS_BANK_DEFS)
+	rm -f $(NEXT_GRAPHICS_BANK_DEFS:.asm=.o) $(NEXT_GRAPHICS_BANK_OBJ)
+	$(ZX_Z80ASM) -DNETCHESSZX_NEXT -DNETCHESSZX_NEXT_EXTENSION -I=$(NEXT_NEX_BUILD_DIR) -O=$(NEXT_NEX_BUILD_DIR) $(NEXT_GRAPHICS_BANK_ASM)
+	$(ZX_Z80ASM) -b -r$(NEXT_GRAPHICS_BANK_ORG) -o=$(NEXT_GRAPHICS_BANK_BIN) $(NEXT_GRAPHICS_BANK_OBJ)
 	@graphics_size=$$(wc -c < $(NEXT_GRAPHICS_BANK_BIN)); \
-	if [ "$$graphics_size" -gt $(NEXT_GRAPHICS_BANK_LIMIT) ]; then \
-		printf "[ERR] Next graphics bank too large: $$graphics_size bytes (max $(NEXT_GRAPHICS_BANK_LIMIT))\n"; \
+	graphics_max=$$(( $(NEXT_GRAPHICS_BANK_LIMIT) - $(NEXT_EXTENSION_FREE_MIN) )); \
+	if [ "$$graphics_size" -gt "$$graphics_max" ]; then \
+		printf "[ERR] Next extension bank too large: $$graphics_size bytes (max $$graphics_max; $(NEXT_EXTENSION_FREE_MIN) free required)\n"; \
 		exit 1; \
 	fi; \
-	printf "[OK] Next graphics bank: $$graphics_size/$(NEXT_GRAPHICS_BANK_LIMIT) bytes\n"
-	$(PYTHON) tools/gen_next_nex.py --map $(NEXT_NEX_BUILD_DIR)/$(ZX_NAME).map --code-bin $(NEXT_NEX_BUILD_DIR)/$(ZX_NAME)_CODE.bin --ovl $(NEXT_NEX_STAGE_DIR)/$(ZX_NAME).OVL --dat $(NEXT_NEX_STAGE_DIR)/$(ZX_NAME).DAT --out $(ZX_NEX) --org $(ZX_ORG) --bundle-bank-base $(NEXT_BUNDLE_BANK_BASE) --raw-bank-base $(NEXT_RAW_BANK_BASE) --max-bundle-banks $(NEXT_MAX_BUNDLE_BANKS) --zx0 "$(NEXT_ZX0)" --dat-offset $(NEXT_BUNDLE_DAT_OFFSET) --sprite-patterns $(NEXT_SPRITE_BIN) --sprite-offset $(NEXT_SPRITE_OFFSET) --sprite-pal $(NEXT_SPRITE_PAL_BIN) --sprite-pal-offset $(NEXT_SPRITE_PAL_OFFSET) --about-nxi $(NEXT_ABOUT_NXI) --about-pal-offset $(NEXT_ABOUT_PAL_OFFSET) --about-pixels-offset $(NEXT_ABOUT_PIXELS_OFFSET) --graphics-bank $(NEXT_GRAPHICS_BANK_BIN) --graphics-bank-offset $(NEXT_GRAPHICS_BANK_OFFSET) --graphics-bank-org $(NEXT_GRAPHICS_BANK_ORG)
+	graphics_free=$$(( $(NEXT_GRAPHICS_BANK_LIMIT) - graphics_size )); \
+	printf "[OK] Next extension bank: $$graphics_size/$(NEXT_GRAPHICS_BANK_LIMIT) bytes ($$graphics_free free)\n"
+	"$(PYTHON)" tools/gen_next_nex.py --map $(NEXT_NEX_BUILD_DIR)/$(ZX_NAME).map --code-bin $(NEXT_NEX_BUILD_DIR)/$(ZX_NAME)_CODE.bin --ovl $(NEXT_NEX_STAGE_DIR)/$(ZX_NAME).OVL --overlay-offset $(NEXT_OVERLAY_OFFSET) --dat $(NEXT_NEX_STAGE_DIR)/$(ZX_NAME).DAT --out $(ZX_NEX) --org $(NEXT_ZX_ORG) --bundle-bank-base $(NEXT_BUNDLE_BANK_BASE) --raw-bank-base $(NEXT_RAW_BANK_BASE) --max-bundle-banks $(NEXT_MAX_BUNDLE_BANKS) --zx0 "$(NEXT_ZX0)" --dat-offset $(NEXT_BUNDLE_DAT_OFFSET) --sprite-patterns $(NEXT_SPRITE_BIN) --sprite-offset $(NEXT_SPRITE_OFFSET) --sprite-pal $(NEXT_SPRITE_PAL_BIN) --sprite-pal-offset $(NEXT_SPRITE_PAL_OFFSET) --about-nxi $(NEXT_ABOUT_NXI) --about-pal-offset $(NEXT_ABOUT_PAL_OFFSET) --about-pixels-offset $(NEXT_ABOUT_PIXELS_OFFSET) --graphics-bank $(NEXT_GRAPHICS_BANK_BIN) --graphics-bank-offset $(NEXT_GRAPHICS_BANK_OFFSET) --graphics-bank-org $(NEXT_GRAPHICS_BANK_ORG)
 
 nex-size-report: nex tools/gen_size_report.py
-	$(PYTHON) tools/gen_size_report.py --map $(NEXT_NEX_BUILD_DIR)/$(ZX_NAME).map --code-bin $(NEXT_NEX_BUILD_DIR)/$(ZX_NAME)_CODE.bin --tap $(NEXT_NEX_STAGE_DIR)/$(ZX_NAME).tap --ovl $(NEXT_NEX_STAGE_DIR)/$(ZX_NAME).OVL --dat $(NEXT_NEX_STAGE_DIR)/$(ZX_NAME).DAT --overlay-sizes $(NEXT_NEX_BUILD_DIR)/overlay_sizes.json --output $(NEXT_SIZE_REPORT)
+	"$(PYTHON)" tools/gen_size_report.py --map $(NEXT_NEX_BUILD_DIR)/$(ZX_NAME).map --code-bin $(NEXT_NEX_BUILD_DIR)/$(ZX_NAME)_CODE.bin --tap $(NEXT_NEX_STAGE_DIR)/$(ZX_NAME).tap --ovl $(NEXT_NEX_STAGE_DIR)/$(ZX_NAME).OVL --dat $(NEXT_NEX_STAGE_DIR)/$(ZX_NAME).DAT --overlay-sizes $(NEXT_NEX_BUILD_DIR)/overlay_sizes.json --output $(NEXT_SIZE_REPORT) --org $(NEXT_ZX_ORG) --min-sp-gap $(NEXT_MIN_SP_GAP)
 
 next: nex
 
@@ -639,42 +1420,61 @@ tap-direct-overlay:
 	$(MAKE) tap
 
 sdcc-iy-contract-check: tools/check_sdcc_iy_contract.py | $(BUILD_DIR)
-	$(PYTHON) tools/check_sdcc_iy_contract.py --zcc "$(ZCC)" --build-dir "$(BUILD_DIR)"
+	"$(PYTHON)" tools/check_sdcc_iy_contract.py --zcc "$(ZCC)" --build-dir "$(BUILD_DIR)"
 
 abi-next-manifest: nex tools/gen_abi_manifest.py tools/gen_overlay_defs.py $(ABI_HEADERS)
-	$(PYTHON) tools/gen_abi_manifest.py $(NEXT_NEX_BUILD_DIR)/$(ZX_NAME).map --output $(NEXT_ABI_MANIFEST)
+	"$(PYTHON)" tools/gen_abi_manifest.py $(NEXT_NEX_BUILD_DIR)/$(ZX_NAME).map --target next --output $(NEXT_ABI_MANIFEST)
 
 abi-manifest: abi-next-manifest tap tools/gen_abi_manifest.py tools/gen_overlay_defs.py $(ABI_HEADERS) | $(BUILD_DIR)
-	$(PYTHON) tools/gen_abi_manifest.py $(BUILD_DIR)/$(ZX_NAME).map --output $(ABI_MANIFEST)
+	"$(PYTHON)" tools/gen_abi_manifest.py $(BUILD_DIR)/$(ZX_NAME).map --target classic --output $(ABI_MANIFEST)
 
 abi-next-baseline: nex tools/gen_abi_manifest.py tools/gen_overlay_defs.py $(ABI_HEADERS)
-	$(PYTHON) tools/gen_abi_manifest.py $(NEXT_NEX_BUILD_DIR)/$(ZX_NAME).map --output $(NEXT_ABI_MANIFEST) --write-baseline $(NEXT_ABI_BASELINE)
+	"$(PYTHON)" tools/gen_abi_manifest.py $(NEXT_NEX_BUILD_DIR)/$(ZX_NAME).map --target next --output $(NEXT_ABI_MANIFEST) --write-baseline $(NEXT_ABI_BASELINE)
 
 abi-baseline: abi-next-baseline tap tools/gen_abi_manifest.py tools/gen_overlay_defs.py $(ABI_HEADERS) | $(BUILD_DIR)
-	$(PYTHON) tools/gen_abi_manifest.py $(BUILD_DIR)/$(ZX_NAME).map --output $(ABI_MANIFEST) --write-baseline $(ABI_BASELINE)
+	"$(PYTHON)" tools/gen_abi_manifest.py $(BUILD_DIR)/$(ZX_NAME).map --target classic --output $(ABI_MANIFEST) --write-baseline $(ABI_BASELINE)
 
 abi-next-check: nex tools/gen_abi_manifest.py tools/gen_overlay_defs.py $(ABI_HEADERS)
-	$(PYTHON) tools/gen_abi_manifest.py $(NEXT_NEX_BUILD_DIR)/$(ZX_NAME).map --output $(NEXT_ABI_MANIFEST) --baseline $(NEXT_ABI_BASELINE) --fail-on-missing-baseline $(ABI_CHECK_FLAGS)
+	"$(PYTHON)" tools/gen_abi_manifest.py $(NEXT_NEX_BUILD_DIR)/$(ZX_NAME).map --target next --output $(NEXT_ABI_MANIFEST) --baseline $(NEXT_ABI_BASELINE) --fail-on-missing-baseline $(ABI_CHECK_FLAGS)
 
 abi-check: abi-next-check tap tools/gen_abi_manifest.py tools/gen_overlay_defs.py $(ABI_HEADERS) | $(BUILD_DIR)
-	$(PYTHON) tools/gen_abi_manifest.py $(BUILD_DIR)/$(ZX_NAME).map --output $(ABI_MANIFEST) --baseline $(ABI_BASELINE) --fail-on-missing-baseline $(ABI_CHECK_FLAGS)
+	"$(PYTHON)" tools/gen_abi_manifest.py $(BUILD_DIR)/$(ZX_NAME).map --target classic --output $(ABI_MANIFEST) --baseline $(ABI_BASELINE) --fail-on-missing-baseline $(ABI_CHECK_FLAGS)
 
 size-report: tap tools/gen_size_report.py | $(BUILD_DIR)
-	$(PYTHON) tools/gen_size_report.py --map $(BUILD_DIR)/$(ZX_NAME).map --code-bin $(BUILD_DIR)/$(ZX_NAME)_CODE.bin --tap $(ZX_TAP) --ovl $(ZX_OVL) --dat $(ZX_DAT) --overlay-sizes $(BUILD_DIR)/overlay_sizes.json --output $(SIZE_REPORT)
+	"$(PYTHON)" tools/gen_size_report.py --map $(BUILD_DIR)/$(ZX_NAME).map --code-bin $(BUILD_DIR)/$(ZX_NAME)_CODE.bin --tap $(ZX_TAP) --ovl $(ZX_OVL) --dat $(ZX_DAT) --overlay-sizes $(BUILD_DIR)/overlay_sizes.json --output $(SIZE_REPORT)
 
 size-baseline: tap tools/gen_size_report.py | $(BUILD_DIR)
-	$(PYTHON) tools/gen_size_report.py --map $(BUILD_DIR)/$(ZX_NAME).map --code-bin $(BUILD_DIR)/$(ZX_NAME)_CODE.bin --tap $(ZX_TAP) --ovl $(ZX_OVL) --dat $(ZX_DAT) --overlay-sizes $(BUILD_DIR)/overlay_sizes.json --output $(SIZE_REPORT) --write-baseline $(SIZE_BASELINE)
+	"$(PYTHON)" tools/gen_size_report.py --map $(BUILD_DIR)/$(ZX_NAME).map --code-bin $(BUILD_DIR)/$(ZX_NAME)_CODE.bin --tap $(ZX_TAP) --ovl $(ZX_OVL) --dat $(ZX_DAT) --overlay-sizes $(BUILD_DIR)/overlay_sizes.json --output $(SIZE_REPORT) --write-baseline $(SIZE_BASELINE)
 
 size-check: tap tools/gen_size_report.py | $(BUILD_DIR)
-	$(PYTHON) tools/gen_size_report.py --map $(BUILD_DIR)/$(ZX_NAME).map --code-bin $(BUILD_DIR)/$(ZX_NAME)_CODE.bin --tap $(ZX_TAP) --ovl $(ZX_OVL) --dat $(ZX_DAT) --overlay-sizes $(BUILD_DIR)/overlay_sizes.json --output $(SIZE_REPORT) --baseline $(SIZE_BASELINE) --fail-on-missing-baseline $(SIZE_CHECK_FLAGS)
+	"$(PYTHON)" tools/gen_size_report.py --map $(BUILD_DIR)/$(ZX_NAME).map --code-bin $(BUILD_DIR)/$(ZX_NAME)_CODE.bin --tap $(ZX_TAP) --ovl $(ZX_OVL) --dat $(ZX_DAT) --overlay-sizes $(BUILD_DIR)/overlay_sizes.json --output $(SIZE_REPORT) --baseline $(SIZE_BASELINE) --fail-on-missing-baseline $(SIZE_CHECK_FLAGS)
 
-full-check:
-	$(MAKE) module-guards
-	$(MAKE) test
-	$(MAKE) abi-check size-check nex-size-report
+# One overlay against an existing Classic/Next/SpectraNext map. Does not
+# relink TAP or pack the atlas. OVERLAY is the atlas name (SETUP, GUI_LOG, ...).
+# Refresh the config stamp first; the builder refuses a stamp newer than the map.
+OVERLAY ?=
+overlay-size: $(BUILD_CONFIG_STAMP) $(UI_LAYOUT_ASM)
+	"$(PYTHON)" tools/build_overlays.py --only "$(OVERLAY)" --size-check --baseline "$(SIZE_BASELINE)" $(SIZE_CHECK_FLAGS)
+
+# Not named `release`: that is the $(RELEASE_DIR) output directory rule.
+# The size baseline is measured at the default allocation budget, so growth
+# against it is only reported here; caps, SP floors and ABI still fail.
+release-check:
+	@$(MAKE) MAX_ALLOCS_PER_NODE=200000 SIZE_CHECK_FLAGS= full-check
+
+.PHONY: release-check
+
+full-check: NEXT_STATIC_TESTS_DONE := 1
+full-check: SIZE_CHECK_FLAGS := --fail-on-growth
+full-check: module-guards test abi-check size-check nex-size-report
+	"$(PYTHON)" tests/tools/test_board_action_z80.py $(BUILD_DIR)
+	"$(PYTHON)" tests/tools/test_board_action_z80.py $(NEXT_NEX_BUILD_DIR) --next
+	"$(PYTHON)" tests/tools/test_editor_append_hot.py --linked-only \
+		--linked-build $(BUILD_DIR) --linked-build $(NEXT_NEX_BUILD_DIR)
+	"$(PYTHON)" tests/tools/test_live_im1_iy.py $(BUILD_DIR) $(NEXT_NEX_BUILD_DIR)
 
 literal-report: tools/gen_literal_report.py | $(BUILD_DIR)
-	$(PYTHON) tools/gen_literal_report.py --root . --output $(LITERAL_REPORT)
+	"$(PYTHON)" tools/gen_literal_report.py --root . --output $(LITERAL_REPORT)
 
 client:
 ifeq ($(CLIENT_BUILD),auto)
@@ -687,15 +1487,12 @@ else
 	@$(MAKE) client-$(CLIENT_BUILD)
 endif
 
-qt-client: client
-pc-client: client
-mac-client: client
-
 # Shared desktop dev loop. Windows preserves its external MSVC build tree;
 # macOS/Linux use the common CMake tree under build/qt-client.
 client-test:
 ifneq ($(CLIENT_HOST_IS_WINDOWS),)
-	cd client && $(CMAKE) --preset msvc && $(CMAKE) --build --preset msvc-release --parallel && ctest --preset msvc-release
+	@command -v "$(POWERSHELL)" >/dev/null 2>&1 || { echo "[ERR] Missing PowerShell 7: set POWERSHELL=pwsh or use CLIENT_BUILD=cmake"; exit 1; }
+	$(POWERSHELL) -NoLogo -NoProfile -ExecutionPolicy Bypass -File client/build-dev.ps1
 else
 	@command -v "$(CMAKE)" >/dev/null 2>&1 || { echo "[ERR] Missing cmake: set CMAKE=/path/to/cmake"; exit 1; }
 	@command -v "$(CTEST)" >/dev/null 2>&1 || { echo "[ERR] Missing ctest: set CTEST=/path/to/ctest"; exit 1; }
@@ -706,7 +1503,7 @@ endif
 
 client-msvc:
 	@command -v "$(POWERSHELL)" >/dev/null 2>&1 || { echo "[ERR] Missing PowerShell 7: set POWERSHELL=pwsh or use CLIENT_BUILD=cmake"; exit 1; }
-	$(POWERSHELL) -NoLogo -NoProfile -ExecutionPolicy Bypass -File client/build-msvc.ps1 -QtDir "$(CLIENT_MSVC_QT_DIR)" -Config "$(CLIENT_MSVC_CONFIG)" -Generator "$(CLIENT_MSVC_GENERATOR)" -Architecture "$(CLIENT_MSVC_ARCH)" -DeployTimeoutSeconds $(CLIENT_MSVC_DEPLOY_TIMEOUT) -CleanTimeoutSeconds $(CLIENT_MSVC_CLEAN_TIMEOUT)
+	$(POWERSHELL) -NoLogo -NoProfile -ExecutionPolicy Bypass -File client/build-msvc.ps1 -QtDir "$(CLIENT_MSVC_QT_DIR)" -Config "$(CLIENT_MSVC_CONFIG)" -Generator "$(CLIENT_MSVC_GENERATOR)" -Architecture "$(CLIENT_MSVC_ARCH)" -CleanTimeoutSeconds $(CLIENT_MSVC_CLEAN_TIMEOUT)
 
 client-cmake:
 	@command -v "$(CMAKE)" >/dev/null 2>&1 || { echo "[ERR] Missing cmake: set CMAKE=/path/to/cmake"; exit 1; }
@@ -714,7 +1511,7 @@ client-cmake:
 ifeq ($(HOST_UNAME),Darwin)
 	$(CMAKE) -E rm -rf "$(CLIENT_CMAKE_BUILD_DIR)/shatranj-client.app"
 endif
-	$(CMAKE) --build "$(CLIENT_CMAKE_BUILD_DIR)" --config "$(CLIENT_CMAKE_CONFIG)"
+	$(CMAKE) --build "$(CLIENT_CMAKE_BUILD_DIR)" --config "$(CLIENT_CMAKE_CONFIG)" --parallel
 ifeq ($(HOST_UNAME),Darwin)
 	@command -v "$(MACDEPLOYQT)" >/dev/null 2>&1 || { echo "[ERR] Missing macdeployqt: set MACDEPLOYQT=/path/to/macdeployqt"; exit 1; }
 	@command -v "$(CODESIGN)" >/dev/null 2>&1 || { echo "[ERR] Missing codesign: set CODESIGN=/path/to/codesign"; exit 1; }
@@ -724,14 +1521,18 @@ ifeq ($(HOST_UNAME),Darwin)
 	$(CMAKE) -E make_directory \
 		"$(CLIENT_CMAKE_BUILD_DIR)/shatranj-client.app/Contents/PlugIns/platforms" \
 		"$(CLIENT_CMAKE_BUILD_DIR)/shatranj-client.app/Contents/PlugIns/styles" \
-		"$(CLIENT_CMAKE_BUILD_DIR)/shatranj-client.app/Contents/PlugIns/imageformats"
+		"$(CLIENT_CMAKE_BUILD_DIR)/shatranj-client.app/Contents/PlugIns/imageformats" \
+		"$(CLIENT_CMAKE_BUILD_DIR)/shatranj-client.app/Contents/PlugIns/tls"
 	$(CMAKE) -E copy_if_different "$$($(QTPATHS) --plugin-dir)/platforms/libqcocoa.dylib" "$(CLIENT_CMAKE_BUILD_DIR)/shatranj-client.app/Contents/PlugIns/platforms/libqcocoa.dylib"
 	$(CMAKE) -E copy_if_different "$$($(QTPATHS) --plugin-dir)/styles/libqmacstyle.dylib" "$(CLIENT_CMAKE_BUILD_DIR)/shatranj-client.app/Contents/PlugIns/styles/libqmacstyle.dylib"
 	$(CMAKE) -E copy_if_different "$$($(QTPATHS) --plugin-dir)/imageformats/libqjpeg.dylib" "$(CLIENT_CMAKE_BUILD_DIR)/shatranj-client.app/Contents/PlugIns/imageformats/libqjpeg.dylib"
+	# HTTPS (Stockfish download) needs a Qt TLS backend; SecureTransport is native.
+	$(CMAKE) -E copy_if_different "$$($(QTPATHS) --plugin-dir)/tls/libqsecuretransportbackend.dylib" "$(CLIENT_CMAKE_BUILD_DIR)/shatranj-client.app/Contents/PlugIns/tls/libqsecuretransportbackend.dylib"
 	$(MACDEPLOYQT) "$(CLIENT_CMAKE_BUILD_DIR)/shatranj-client.app" -always-overwrite -no-codesign -no-plugins \
 		-executable="$(CLIENT_CMAKE_BUILD_DIR)/shatranj-client.app/Contents/PlugIns/platforms/libqcocoa.dylib" \
 		-executable="$(CLIENT_CMAKE_BUILD_DIR)/shatranj-client.app/Contents/PlugIns/styles/libqmacstyle.dylib" \
-		-executable="$(CLIENT_CMAKE_BUILD_DIR)/shatranj-client.app/Contents/PlugIns/imageformats/libqjpeg.dylib"
+		-executable="$(CLIENT_CMAKE_BUILD_DIR)/shatranj-client.app/Contents/PlugIns/imageformats/libqjpeg.dylib" \
+		-executable="$(CLIENT_CMAKE_BUILD_DIR)/shatranj-client.app/Contents/PlugIns/tls/libqsecuretransportbackend.dylib"
 	$(CODESIGN) --force --deep --sign - "$(CLIENT_CMAKE_BUILD_DIR)/shatranj-client.app"
 	$(CODESIGN) --verify --deep --strict "$(CLIENT_CMAKE_BUILD_DIR)/shatranj-client.app"
 	$(CMAKE) -E make_directory "$(CLIENT_MAC_APPLICATIONS_DIR)"
@@ -743,145 +1544,113 @@ endif
 $(RELEASE_DIR):
 	mkdir -p $(RELEASE_DIR)
 
-$(BUILD_DAT): tools/gen_assets.py $(ASSET_ASM) $(PIECE_ASM) $(ABOUT_BOARD) $(SCREEN_ASM) $(OVERLAY_LOADER_ASM) VERSION | $(BUILD_DIR)
-	$(PYTHON) tools/gen_assets.py $(ASSET_ASM) $(PIECE_ASM) $(SCREEN_ASM) $(OVERLAY_LOADER_ASM) $(ABOUT_BOARD) $(BUILD_DAT) --version $(APP_VERSION) $(DAT_PLATFORM_FLAG)
+$(PIECE_ASM): tools/build_piece_sets.py $(ASM_DATA_TOOL) $(PIECE_PNGS)
+	"$(PYTHON)" tools/build_piece_sets.py
+
+$(ABOUT_BOARD): tools/make_about_board.py $(ASM_DATA_TOOL) $(ABOUT_BOARD_SRC) assets/spectrum/ui_runtime_assets.asm
+	"$(PYTHON)" tools/make_about_board.py $(ABOUT_BOARD_SRC) assets/spectrum/ui_runtime_assets.asm $(ABOUT_BOARD)
+
+$(UI_LAYOUT_ASM): $(UI_LAYOUT_INPUTS) | $(BUILD_DIR)
+	"$(PYTHON)" tools/gen_ui_layout.py $(UI_LAYOUT_HEADER) $@
+
+$(BUILD_DAT): $(BUILD_CONFIG_STAMP) tools/gen_assets.py tools/next_bundle_codec.py $(ASM_DATA_TOOL) $(ASSET_ASM) $(PIECE_ASM) $(ABOUT_BOARD) $(SCREEN_ASM) $(OVERLAY_LOADER_ASM) $(DAT_PLATFORM_DEPS) VERSION | $(BUILD_DIR)
+	"$(PYTHON)" tools/gen_assets.py $(ASSET_ASM) $(PIECE_ASM) $(SCREEN_ASM) $(OVERLAY_LOADER_ASM) $(ABOUT_BOARD) $(BUILD_DAT) --version $(APP_VERSION) --zx0 "$(ZX0)" $(DAT_PLATFORM_FLAG)
 
 $(ZX_DAT): $(BUILD_DAT) | $(RELEASE_DIR)
 	cp -f $(BUILD_DAT) $(ZX_DAT)
 
-$(OVL_ATLAS_TABLE): tools/gen_overlay_atlas.py | $(BUILD_DIR)
-	$(PYTHON) tools/gen_overlay_atlas.py --build-dir $(BUILD_DIR) --name $(ZX_NAME) --out $(BUILD_DIR)/$(ZX_NAME).OVL.bootstrap --asm-out $(OVL_ATLAS_TABLE) --bootstrap-asm
+$(BUILD_CONFIG_STAMP): FORCE tools/write_build_config.py Makefile | $(BUILD_DIR)
+	@"$(PYTHON)" tools/write_build_config.py --out $@ \
+		--value "PORT=$(PORT)" \
+		--value "MQTT_HOST=$(MQTT_HOST)" \
+		--value "MQTT_PORT=$(MQTT_PORT)" \
+		--value "MQTT_CODE=$(MQTT_CODE)" \
+		--value "TIME_HOST=$(TIME_HOST)" \
+		--value "UART_BACKEND=$(UART_BACKEND)" \
+		--value "NET_BACKEND=$(NET_BACKEND)" \
+		--value "FS_BACKEND=$(FS_BACKEND)" \
+		--value "SPXN_DIR=$(SPXN_DIR_ABS)" \
+		--value "SCREEN_ASM=$(SCREEN_ASM)" \
+		--value "OVERLAY_LOADER_ASM=$(OVERLAY_LOADER_ASM)" \
+		--value "OVERLAY_BLOCK_SIZE=$(OVERLAY_BLOCK_SIZE)" \
+		--value "OVERLAY_SIZE_LIMIT=$(OVERLAY_SIZE_LIMIT)" \
+		--value "RESIDENT_EXTRA_ASM=$(RESIDENT_EXTRA_ASM)" \
+		--value "ZCC=$(ZCC)" \
+		--value "ZCC_ID=$(ZCC_ID)" \
+		--value "Z80ASM=$(Z80ASM)" \
+		--value "Z80ASM_ID=$(Z80ASM_ID)" \
+		--value "ZX0=$(ZX0)" \
+		--value "ZX_CFLAGS=$(ZX_CFLAGS)" \
+		--value "ZX_OVL_CFLAGS=$(ZX_OVL_CFLAGS)" \
+		--value "MQTT_CONNECT_OVL_CFLAGS=$(MQTT_CONNECT_OVL_CFLAGS)" \
+		--value "CONFIG_OVL_CFLAGS=$(CONFIG_OVL_CFLAGS)" \
+		--value "SPXN_CLOCK_OVL_CFLAGS=$(SPXN_CLOCK_OVL_CFLAGS)" \
+		--value "ATLAS_EXTRA=$(ATLAS_EXTRA)" \
+		--value "JOURNAL_HOOK=$(JOURNAL_HOOK)" \
+		--value "STJ_SAVELOAD=$(STJ_SAVELOAD)"
 
-$(ZX_TAP): FORCE $(SPECTRUM_SRC) $(UART_ASM) $(SHRINK_ASM) $(SCREEN_ASM) asm/spectrum/text.asm $(OVERLAY_LOADER_ASM) tools/netchesszx_bool_copt tools/check_sdcc_iy_contract.py tools/check_tap_image.py $(BUILD_DAT) $(OVL_ATLAS_TABLE) | $(BUILD_DIR) $(RELEASE_DIR)
+ATLAS_EXTRA_ARGS = $(addprefix --extra ,$(ATLAS_EXTRA))
+ATLAS_BINDING_ARGS = $(foreach path,$(ATLAS_BINDING_PATHS),--binding-path "$(path)") \
+	$(ATLAS_BINDING_EXCLUDES) \
+	--binding-value "PORT=$(PORT)" \
+	--binding-value "MQTT_HOST=$(MQTT_HOST)" \
+	--binding-value "MQTT_PORT=$(MQTT_PORT)" \
+	--binding-value "MQTT_CODE=$(MQTT_CODE)" \
+	--binding-value "TIME_HOST=$(TIME_HOST)" \
+	--binding-value "UART_BACKEND=$(UART_BACKEND)" \
+	--binding-value "NET_BACKEND=$(NET_BACKEND)" \
+	--binding-value "FS_BACKEND=$(FS_BACKEND)" \
+	--binding-value "OVERLAY_BLOCK_SIZE=$(OVERLAY_BLOCK_SIZE)" \
+	--binding-value "OVERLAY_SIZE_LIMIT=$(OVERLAY_SIZE_LIMIT)" \
+	--binding-value "ZX_TARGET_CFLAGS=$(ZX_TARGET_CFLAGS)"
+
+$(OVL_ATLAS_TABLE): tools/gen_overlay_atlas.py $(ATLAS_SEED_FILE) $(ATLAS_BINDING_DEPS) | $(BUILD_DIR)
+	"$(PYTHON)" tools/gen_overlay_atlas.py --build-dir $(BUILD_DIR) --name $(ZX_NAME) --out $(BUILD_DIR)/$(ZX_NAME).OVL.bootstrap --asm-out $(OVL_ATLAS_TABLE) --bootstrap-asm --seed-json $(ATLAS_SEED_FILE) --seed-profile $(ATLAS_SEED_PROFILE) --block-size $(OVERLAY_BLOCK_SIZE) --size-limit $(OVERLAY_SIZE_LIMIT) $(addprefix --extra ,$(ATLAS_EXTRA)) $(ATLAS_BINDING_ARGS)
+
+$(ZX_TAP): $(BUILD_CONFIG_STAMP) $(SPECTRUM_SRC) $(SPECTRUM_HEADERS) $(SPXN_RESIDENT_OBJS) $(UART_ASM) $(SHRINK_ASM) $(FRAME_CLOCK_ASM) $(CLASSIC_BOOT_ASM) $(EDIT_FIELD_ASM) $(SAN_ASM) $(SCREEN_ASM) $(SCREEN_INCLUDE_DEPS) $(UI_LAYOUT_ASM) $(EDITOR_STATE_ASM) $(RESIDENT_EXTRA_ASM) $(RESIDENT_INCLUDE_DEPS) asm/spectrum/text.asm $(OVERLAY_LOADER_ASM) tools/netchesszx_bool_copt tools/check_sdcc_iy_contract.py tools/check_tap_image.py tools/package_classic_boot.py tools/package_spectranext_tap.py $(SPXN_LOADING_SCREEN) $(BUILD_DAT) $(OVL_ATLAS_TABLE) | $(BUILD_DIR) $(RELEASE_DIR)
 	rm -f $(BUILD_DIR)/$(ZX_NAME) $(BUILD_DIR)/$(ZX_NAME).tap $(BUILD_DIR)/$(ZX_NAME)_CODE.bin $(BUILD_DIR)/$(ZX_NAME).map
 	rm -f $(BUILD_DIR)/NCHESSZX $(BUILD_DIR)/NCHESSZX.tap $(BUILD_DIR)/NCHESSZX_CODE.bin $(BUILD_DIR)/NCHESSZX.map
 	rm -f $(RELEASE_DIR)/NCHESSZX.tap $(RELEASE_DIR)/NCHESSZX.OVL $(RELEASE_DIR)/NCHESSZX.DAT
-	@{ cd $(BUILD_DIR) && $(ZCC) +zx $(ZX_CFLAGS) $(addprefix $(BUILD_DIR_UP),$(SPECTRUM_SRC)) $(BUILD_DIR_UP)$(UART_ASM) $(BUILD_DIR_UP)$(SHRINK_ASM) $(BUILD_DIR_UP)$(SCREEN_ASM) $(BUILD_DIR_UP)asm/spectrum/text.asm $(BUILD_DIR_UP)$(OVERLAY_LOADER_ASM) -o $(ZX_NAME) -create-app; printf "%s\n" $$? > $(ZX_NAME).build.status; } 2>&1 | tee $(ZX_BUILD_LOG); \
+	@{ cd $(BUILD_DIR) && $(ZCC) +zx $(ZX_CFLAGS) $(addprefix $(BUILD_DIR_UP),$(SPECTRUM_SRC)) $(SPXN_RESIDENT_LINK_OBJS) $(addprefix $(BUILD_DIR_UP),$(UART_ASM)) $(BUILD_DIR_UP)$(SHRINK_ASM) $(BUILD_DIR_UP)$(FRAME_CLOCK_ASM) $(BUILD_DIR_UP)$(EDIT_FIELD_ASM) $(BUILD_DIR_UP)$(SAN_ASM) $(BUILD_DIR_UP)$(SCREEN_ASM) $(BUILD_DIR_UP)$(EDITOR_STATE_ASM) $(addprefix $(BUILD_DIR_UP),$(RESIDENT_EXTRA_ASM)) $(BUILD_DIR_UP)asm/spectrum/text.asm $(BUILD_DIR_UP)$(OVERLAY_LOADER_ASM) -o $(ZX_NAME) -create-app; printf "%s\n" $$? > $(ZX_NAME).build.status; } 2>&1 | tee $(ZX_BUILD_LOG); \
 	build_rc=$$(cat $(BUILD_DIR)/$(ZX_NAME).build.status 2>/dev/null || echo 1); \
 	rm -f $(BUILD_DIR)/$(ZX_NAME).build.status; \
 	if [ "$$build_rc" -ne 0 ]; then exit $$build_rc; fi
+	@if [ "$(CLASSIC_BOOT)" = "1" ]; then \
+		"$(PYTHON)" tools/package_classic_boot.py --map $(BUILD_DIR)/$(ZX_NAME).map --source $(CLASSIC_BOOT_ASM) --build-dir $(BUILD_DIR) --assembler "$(Z80ASM)" --tap $(BUILD_DIR)/$(ZX_NAME).tap; \
+	fi
+	@if [ "$(NET_BACKEND)" = "spectranext" ]; then \
+		backend="$(BUILD_DIR)/$(ZX_NAME)_spxn_overlay_backend.bin"; \
+		combined="$(BUILD_DIR)/$(ZX_NAME)_SPXN_CODE.bin"; \
+		backend_size=$$(wc -c < "$$backend"); \
+		pad=$$(( $(ZX_ORG) - 0x6e00 - backend_size )); \
+		if [ "$$pad" -lt 0 ]; then echo "[ERR] Spectranext overlay backend exceeds 0x6e00..0x6fff"; exit 1; fi; \
+		cp -f "$$backend" "$$combined"; \
+		dd if=/dev/zero bs=1 count="$$pad" >> "$$combined" 2>/dev/null; \
+		cat "$(BUILD_DIR)/$(ZX_NAME)_CODE.bin" >> "$$combined"; \
+		rm -f "$(BUILD_DIR)/$(ZX_NAME).tap"; \
+		"$(PYTHON)" tools/package_spectranext_tap.py --code "$$combined" --org 28160 --clearaddr 28159 --usraddr $(ZX_ORG) --screen $(SPXN_LOADING_SCREEN) -o "$(BUILD_DIR)/$(ZX_NAME).tap"; \
+	fi
 	@$(MAKE) sdcc-iy-contract-check
-	$(PYTHON) tools/check_lowmem_layout.py --map $(BUILD_DIR)/$(ZX_NAME).map
+	"$(PYTHON)" tools/check_lowmem_layout.py --map $(BUILD_DIR)/$(ZX_NAME).map --target $(LOWMEM_LAYOUT)
 	cp -f $(BUILD_DIR)/$(ZX_NAME).tap $(ZX_TAP)
-	$(PYTHON) tools/check_tap_image.py --map $(BUILD_DIR)/$(ZX_NAME).map --code-bin $(BUILD_DIR)/$(ZX_NAME)_CODE.bin --tap $(ZX_TAP) --org $(ZX_ORG)
+	@if [ "$(NET_BACKEND)" = "spectranext" ]; then \
+		"$(PYTHON)" tools/check_tap_image.py --map $(BUILD_DIR)/$(ZX_NAME).map --code-bin $(BUILD_DIR)/$(ZX_NAME)_CODE.bin --tap $(ZX_TAP) --org $(ZX_ORG) --load-org 0x6e00 --low-code-bin $(BUILD_DIR)/$(ZX_NAME)_spxn_overlay_backend.bin; \
+	else \
+		"$(PYTHON)" tools/check_tap_image.py --map $(BUILD_DIR)/$(ZX_NAME).map --code-bin $(BUILD_DIR)/$(ZX_NAME)_CODE.bin --tap $(ZX_TAP) --org $(ZX_ORG) $(if $(filter 1,$(CLASSIC_BOOT)),--boot-bin $(BUILD_DIR)/$(ZX_NAME)_CLASSIC_BOOT.bin --boot-org 0x6800 --clearaddr 0x67ff --usraddr $(ZX_ORG)); \
+	fi
 
-$(ZX_OVL): $(ZX_TAP) asm/overlay/rules/entry_rules.asm asm/overlay/rules/rules_stub.asm asm/overlay/board/entry_board.asm asm/overlay/board/helpers.asm src/spectrum/overlay/board_apply_ovl.c asm/overlay/gui_log/entry_gui_log.asm src/spectrum/overlay/gui_log_ovl.c asm/overlay/input_edit/entry_input_edit.asm src/spectrum/overlay/input_edit_ovl.c asm/overlay/mqtt_connect/entry_mqtt_connect.asm src/spectrum/overlay/mqtt_connect_ovl.c asm/overlay/mqtt_tx/entry_mqtt_tx.asm src/spectrum/overlay/mqtt_tx_ovl.c asm/overlay/direct/entry_direct.asm src/spectrum/overlay/direct_ovl.c asm/overlay/menu_config/entry_menu_config.asm asm/overlay/menu_logic/entry_menu_logic.asm src/spectrum/overlay/status_ovl.c asm/overlay/fileui/entry_fileui.asm src/spectrum/overlay/fileui_ovl.c asm/overlay/setup/entry_setup.asm asm/overlay/saveload/entry_saveload.asm src/spectrum/overlay/saveload_ovl.c asm/overlay/restore/entry_restore.asm src/spectrum/overlay/restore_ovl.c asm/overlay/about/entry_about.asm asm/overlay/control/entry_control.asm src/spectrum/overlay/control_ovl.c $(ESX_COMMON_ASM) $(ESX_FILEUI_ASM) $(ESX_SAVELOAD_ASM) tools/gen_overlay_defs.py tools/gen_overlay_atlas.py src/spectrum/overlay/overlay_api.h | $(BUILD_DIR) $(RELEASE_DIR)
-	@SLOT=$$(grep '_overlay_code_slot ' $(BUILD_DIR)/$(ZX_NAME).map | sed -n 's/.*= \$$\([0-9A-Fa-f]*\).*/\1/p' | head -1); \
-	if [ -z "$$SLOT" ]; then \
-		printf "[ERR] _overlay_code_slot not found in $(BUILD_DIR)/$(ZX_NAME).map\n"; \
-		exit 1; \
-	fi; \
-	echo "  overlay_code_slot = 0x$$SLOT"; \
-	$(PYTHON) tools/gen_overlay_defs.py $(BUILD_DIR)/$(ZX_NAME).map > $(OVL_DEFS) || exit 1; \
-	echo "  overlay_defs.asm generated"; \
-	rm -f $(BUILD_DIR)/overlay_defs.o $(BUILD_DIR)/overlay_defs.o~; \
-	$(ZX_Z80ASM) asm/overlay/rules/entry_rules.asm 2>&1 || exit 1; \
-	$(ZX_Z80ASM) asm/overlay/rules/rules_stub.asm 2>&1 || exit 1; \
-	$(ZX_Z80ASM) -b -r0x$$SLOT -o=$(BUILD_DIR)/$(ZX_NAME)_RULES.OVL \
-		asm/overlay/rules/entry_rules.o asm/overlay/rules/rules_stub.o $(OVL_DEFS) 2>&1 || exit 1; \
-	$(ZX_Z80ASM) asm/overlay/board/entry_board.asm 2>&1 || exit 1; \
-	$(ZX_Z80ASM) asm/overlay/board/helpers.asm 2>&1 || exit 1; \
-	(cd $(BUILD_DIR) && $(ZCC) +z80 $(ZX_OVL_CFLAGS) -c $(BUILD_DIR_UP)src/spectrum/overlay/board_apply_ovl.c -o board_apply_ovl.o) 2>&1 || exit 1; \
-	rm -f $(BUILD_DIR)/overlay_defs.o $(BUILD_DIR)/overlay_defs.o~; \
-	$(ZX_Z80ASM) -b -r0x$$SLOT -o=$(BUILD_DIR)/$(ZX_NAME)_BOARD.OVL \
-		asm/overlay/board/entry_board.o asm/overlay/board/helpers.o $(BUILD_DIR)/board_apply_ovl.o $(OVL_DEFS) 2>&1 || exit 1; \
-	$(ZX_Z80ASM) asm/overlay/gui_log/entry_gui_log.asm 2>&1 || exit 1; \
-	(cd $(BUILD_DIR) && $(ZCC) +z80 $(ZX_OVL_CFLAGS) -c $(BUILD_DIR_UP)src/spectrum/overlay/gui_log_ovl.c -o gui_log_ovl.o) 2>&1 || exit 1; \
-	rm -f $(BUILD_DIR)/overlay_defs.o $(BUILD_DIR)/overlay_defs.o~; \
-	$(ZX_Z80ASM) -b -r0x$$SLOT -o=$(BUILD_DIR)/$(ZX_NAME)_GUI_LOG.OVL \
-		asm/overlay/gui_log/entry_gui_log.o $(BUILD_DIR)/gui_log_ovl.o $(OVL_DEFS) 2>&1 || exit 1; \
-	$(ZX_Z80ASM) asm/overlay/input_edit/entry_input_edit.asm 2>&1 || exit 1; \
-	(cd $(BUILD_DIR) && $(ZCC) +z80 $(ZX_OVL_CFLAGS) -c $(BUILD_DIR_UP)src/spectrum/overlay/input_edit_ovl.c -o input_edit_ovl.o) 2>&1 || exit 1; \
-	rm -f $(BUILD_DIR)/overlay_defs.o $(BUILD_DIR)/overlay_defs.o~; \
-	$(ZX_Z80ASM) -b -r0x$$SLOT -o=$(BUILD_DIR)/$(ZX_NAME)_INPUT_EDIT.OVL \
-		asm/overlay/input_edit/entry_input_edit.o $(BUILD_DIR)/input_edit_ovl.o $(OVL_DEFS) 2>&1 || exit 1; \
-	$(ZX_Z80ASM) asm/overlay/mqtt_connect/entry_mqtt_connect.asm 2>&1 || exit 1; \
-	(cd $(BUILD_DIR) && $(ZCC) +z80 $(ZX_OVL_CFLAGS) $(MQTT_CONNECT_OVL_CFLAGS) -c $(BUILD_DIR_UP)src/spectrum/overlay/mqtt_connect_ovl.c -o mqtt_connect_ovl.o) 2>&1 || exit 1; \
-	rm -f $(BUILD_DIR)/overlay_defs.o $(BUILD_DIR)/overlay_defs.o~; \
-	$(ZX_Z80ASM) -b -r0x$$SLOT -o=$(BUILD_DIR)/$(ZX_NAME)_MQTT_CONNECT.OVL \
-		asm/overlay/mqtt_connect/entry_mqtt_connect.o $(BUILD_DIR)/mqtt_connect_ovl.o $(OVL_DEFS) 2>&1 || exit 1; \
-	$(ZX_Z80ASM) asm/overlay/mqtt_tx/entry_mqtt_tx.asm 2>&1 || exit 1; \
-	(cd $(BUILD_DIR) && $(ZCC) +z80 $(ZX_OVL_CFLAGS) -c $(BUILD_DIR_UP)src/spectrum/overlay/mqtt_tx_ovl.c -o mqtt_tx_ovl.o) 2>&1 || exit 1; \
-	rm -f $(BUILD_DIR)/overlay_defs.o $(BUILD_DIR)/overlay_defs.o~; \
-	$(ZX_Z80ASM) -b -r0x$$SLOT -o=$(BUILD_DIR)/$(ZX_NAME)_MQTT_TX.OVL \
-		asm/overlay/mqtt_tx/entry_mqtt_tx.o $(BUILD_DIR)/mqtt_tx_ovl.o $(OVL_DEFS) 2>&1 || exit 1; \
-	$(ZX_Z80ASM) asm/overlay/direct/entry_direct.asm 2>&1 || exit 1; \
-	(cd $(BUILD_DIR) && $(ZCC) +z80 $(ZX_OVL_CFLAGS) -c $(BUILD_DIR_UP)src/spectrum/overlay/direct_ovl.c -o direct_ovl.o) 2>&1 || exit 1; \
-	rm -f $(BUILD_DIR)/overlay_defs.o $(BUILD_DIR)/overlay_defs.o~; \
-	$(ZX_Z80ASM) -b -r0x$$SLOT -o=$(BUILD_DIR)/$(ZX_NAME)_DIRECT.OVL \
-		asm/overlay/direct/entry_direct.o $(BUILD_DIR)/direct_ovl.o $(OVL_DEFS) 2>&1 || exit 1
-	@SLOT=$$(grep '_overlay_code_slot ' $(BUILD_DIR)/$(ZX_NAME).map | sed -n 's/.*= \$$\([0-9A-Fa-f]*\).*/\1/p' | head -1); \
-	ovl_size=$$(wc -c < $(BUILD_DIR)/$(ZX_NAME)_RULES.OVL); \
-	hints_size=0; \
-	board_size=$$(wc -c < $(BUILD_DIR)/$(ZX_NAME)_BOARD.OVL); \
-	gui_log_size=$$(wc -c < $(BUILD_DIR)/$(ZX_NAME)_GUI_LOG.OVL); \
-	input_edit_size=$$(wc -c < $(BUILD_DIR)/$(ZX_NAME)_INPUT_EDIT.OVL); \
-	mqtt_connect_size=$$(wc -c < $(BUILD_DIR)/$(ZX_NAME)_MQTT_CONNECT.OVL); \
-	mqtt_tx_size=$$(wc -c < $(BUILD_DIR)/$(ZX_NAME)_MQTT_TX.OVL); \
-	direct_size=$$(wc -c < $(BUILD_DIR)/$(ZX_NAME)_DIRECT.OVL); \
-	$(ZX_Z80ASM) asm/overlay/menu_config/entry_menu_config.asm 2>&1 || exit 1; \
-	rm -f $(BUILD_DIR)/overlay_defs.o $(BUILD_DIR)/overlay_defs.o~; \
-	$(ZX_Z80ASM) -b -r0x$$SLOT -o=$(BUILD_DIR)/$(ZX_NAME)_MENU_CONFIG.OVL \
-		asm/overlay/menu_config/entry_menu_config.o $(OVL_DEFS) 2>&1 || exit 1; \
-	menu_config_size=$$(wc -c < $(BUILD_DIR)/$(ZX_NAME)_MENU_CONFIG.OVL); \
-	$(ZX_Z80ASM) asm/overlay/menu_logic/entry_menu_logic.asm 2>&1 || exit 1; \
-	(cd $(BUILD_DIR) && $(ZCC) +z80 $(ZX_OVL_CFLAGS) -c $(BUILD_DIR_UP)src/spectrum/overlay/status_ovl.c -o status_ovl.o) 2>&1 || exit 1; \
-	rm -f $(BUILD_DIR)/overlay_defs.o $(BUILD_DIR)/overlay_defs.o~; \
-	$(ZX_Z80ASM) -b -r0x$$SLOT -o=$(BUILD_DIR)/$(ZX_NAME)_MENU_LOGIC.OVL \
-		asm/overlay/menu_logic/entry_menu_logic.o $(BUILD_DIR)/status_ovl.o $(OVL_DEFS) 2>&1 || exit 1; \
-	menu_logic_size=$$(wc -c < $(BUILD_DIR)/$(ZX_NAME)_MENU_LOGIC.OVL); \
-	$(ZX_Z80ASM) asm/overlay/fileui/entry_fileui.asm 2>&1 || exit 1; \
-	$(ZX_Z80ASM) $(ESX_FILEUI_ASM) 2>&1 || exit 1; \
-	(cd $(BUILD_DIR) && $(ZCC) +z80 $(ZX_OVL_CFLAGS) -c $(BUILD_DIR_UP)src/spectrum/overlay/fileui_ovl.c -o fileui_ovl.o) 2>&1 || exit 1; \
-	rm -f $(BUILD_DIR)/overlay_defs.o $(BUILD_DIR)/overlay_defs.o~; \
-	$(ZX_Z80ASM) -b -r0x$$SLOT -o=$(BUILD_DIR)/$(ZX_NAME)_FILEUI.OVL \
-		asm/overlay/fileui/entry_fileui.o $(BUILD_DIR)/fileui_ovl.o asm/esxdos/esx_fileui.o $(OVL_DEFS) 2>&1 || exit 1; \
-	fileui_size=$$(wc -c < $(BUILD_DIR)/$(ZX_NAME)_FILEUI.OVL); \
-	$(ZX_Z80ASM) asm/overlay/setup/entry_setup.asm 2>&1 || exit 1; \
-	rm -f $(BUILD_DIR)/overlay_defs.o $(BUILD_DIR)/overlay_defs.o~; \
-	$(ZX_Z80ASM) -b -r0x$$SLOT -o=$(BUILD_DIR)/$(ZX_NAME)_SETUP.OVL \
-		asm/overlay/setup/entry_setup.o $(OVL_DEFS) 2>&1 || exit 1; \
-	setup_size=$$(wc -c < $(BUILD_DIR)/$(ZX_NAME)_SETUP.OVL); \
-	$(ZX_Z80ASM) asm/overlay/saveload/entry_saveload.asm 2>&1 || exit 1; \
-	$(ZX_Z80ASM) $(ESX_SAVELOAD_ASM) 2>&1 || exit 1; \
-	(cd $(BUILD_DIR) && $(ZCC) +z80 $(ZX_OVL_CFLAGS) -c $(BUILD_DIR_UP)src/spectrum/overlay/saveload_ovl.c -o saveload_ovl.o) 2>&1 || exit 1; \
-	rm -f $(BUILD_DIR)/overlay_defs.o $(BUILD_DIR)/overlay_defs.o~; \
-	$(ZX_Z80ASM) -b -r0x$$SLOT -o=$(BUILD_DIR)/$(ZX_NAME)_SAVELOAD.OVL \
-		asm/overlay/saveload/entry_saveload.o $(BUILD_DIR)/saveload_ovl.o asm/esxdos/esx_saveload.o $(OVL_DEFS) 2>&1 || exit 1; \
-	saveload_size=$$(wc -c < $(BUILD_DIR)/$(ZX_NAME)_SAVELOAD.OVL); \
-	$(ZX_Z80ASM) asm/overlay/restore/entry_restore.asm 2>&1 || exit 1; \
-	(cd $(BUILD_DIR) && $(ZCC) +z80 $(ZX_OVL_CFLAGS) -c $(BUILD_DIR_UP)src/spectrum/overlay/restore_ovl.c -o restore_ovl.o) 2>&1 || exit 1; \
-	rm -f $(BUILD_DIR)/overlay_defs.o $(BUILD_DIR)/overlay_defs.o~; \
-	$(ZX_Z80ASM) -b -r0x$$SLOT -o=$(BUILD_DIR)/$(ZX_NAME)_RESTORE.OVL \
-		asm/overlay/restore/entry_restore.o $(BUILD_DIR)/restore_ovl.o $(OVL_DEFS) 2>&1 || exit 1; \
-	restore_size=$$(wc -c < $(BUILD_DIR)/$(ZX_NAME)_RESTORE.OVL); \
-	$(ZX_Z80ASM) asm/overlay/about/entry_about.asm 2>&1 || exit 1; \
-	rm -f $(BUILD_DIR)/overlay_defs.o $(BUILD_DIR)/overlay_defs.o~; \
-	$(ZX_Z80ASM) -b -r0x$$SLOT -o=$(BUILD_DIR)/$(ZX_NAME)_ABOUT.OVL \
-		asm/overlay/about/entry_about.o $(OVL_DEFS) 2>&1 || exit 1; \
-	about_size=$$(wc -c < $(BUILD_DIR)/$(ZX_NAME)_ABOUT.OVL); \
-	$(ZX_Z80ASM) asm/overlay/control/entry_control.asm 2>&1 || exit 1; \
-	(cd $(BUILD_DIR) && $(ZCC) +z80 $(ZX_OVL_CFLAGS) -c $(BUILD_DIR_UP)src/spectrum/overlay/control_ovl.c -o control_ovl.o) 2>&1 || exit 1; \
-	rm -f $(BUILD_DIR)/overlay_defs.o $(BUILD_DIR)/overlay_defs.o~; \
-	$(ZX_Z80ASM) -b -r0x$$SLOT -o=$(BUILD_DIR)/$(ZX_NAME)_CONTROL.OVL \
-		asm/overlay/control/entry_control.o $(BUILD_DIR)/control_ovl.o $(OVL_DEFS) 2>&1 || exit 1; \
-	control_size=$$(wc -c < $(BUILD_DIR)/$(ZX_NAME)_CONTROL.OVL); \
-	status_size=0; \
-	$(PYTHON) tools/gen_overlay_atlas.py --build-dir $(BUILD_DIR) --name $(ZX_NAME) --out $(ZX_OVL) --asm-out $(OVL_ATLAS_TABLE) --changed-stamp $(BUILD_DIR)/overlay_atlas_table.changed > $(BUILD_DIR)/overlay_sizes.json || exit 1; \
-	atlas_changed=$$(cat $(BUILD_DIR)/overlay_atlas_table.changed 2>/dev/null || echo 0); \
-	if [ "$$atlas_changed" = "1" ] && [ "$(ATLAS_FINAL)" != "1" ]; then \
-		printf "[INFO] overlay atlas table changed; rebuilding resident with baked offsets\\n"; \
-		$(MAKE) ATLAS_FINAL=1 $(ZX_OVL) || exit 1; \
-		exit 0; \
-	fi; \
-	if [ "$$atlas_changed" = "1" ] && [ "$(ATLAS_FINAL)" = "1" ]; then \
-		printf "[ERR] overlay atlas table changed during final pass\\n"; \
-		exit 1; \
-	fi; \
-	ovl_total=$$(wc -c < $(ZX_OVL)); \
-	printf "[OK] $(ZX_NAME).OVL atlas: RULES $$ovl_size bytes, BOARD $$board_size bytes, GUI_LOG $$gui_log_size bytes, INPUT_EDIT $$input_edit_size bytes, MQTT_CONNECT $$mqtt_connect_size bytes, MQTT_TX $$mqtt_tx_size bytes, DIRECT $$direct_size bytes, MENU_CONFIG $$menu_config_size bytes, MENU_LOGIC $$menu_logic_size bytes, HINTS $$hints_size bytes, SETUP $$setup_size bytes, FILEUI $$fileui_size bytes, STATUS $$status_size bytes, SAVELOAD $$saveload_size bytes, RESTORE $$restore_size bytes, ABOUT $$about_size bytes, CONTROL $$control_size bytes, total $$ovl_total bytes\n"
-	@rm -f asm/overlay/rules/entry_rules.o asm/overlay/rules/rules_stub.o asm/overlay/board/entry_board.o asm/overlay/board/helpers.o asm/overlay/gui_log/entry_gui_log.o asm/overlay/input_edit/entry_input_edit.o asm/overlay/mqtt_connect/entry_mqtt_connect.o asm/overlay/mqtt_tx/entry_mqtt_tx.o asm/overlay/direct/entry_direct.o asm/overlay/menu_config/entry_menu_config.o asm/overlay/menu_logic/entry_menu_logic.o asm/overlay/fileui/entry_fileui.o asm/overlay/setup/entry_setup.o asm/overlay/saveload/entry_saveload.o asm/overlay/restore/entry_restore.o asm/overlay/about/entry_about.o asm/esxdos/esx_fileio_spectalk.o asm/esxdos/esx_fileui.o asm/esxdos/esx_saveload.o $(BUILD_DIR)/asm/overlay/rules/rules_stub.o $(BUILD_DIR)/board_apply_ovl.o $(BUILD_DIR)/gui_log_ovl.o $(BUILD_DIR)/input_edit_ovl.o $(BUILD_DIR)/mqtt_connect_ovl.o $(BUILD_DIR)/mqtt_tx_ovl.o $(BUILD_DIR)/direct_ovl.o $(BUILD_DIR)/status_ovl.o $(BUILD_DIR)/fileui_ovl.o $(BUILD_DIR)/saveload_ovl.o $(BUILD_DIR)/restore_ovl.o $(BUILD_DIR)/overlay_defs.o $(BUILD_DIR)/overlay_defs.o~ $(BUILD_DIR)/$(ZX_NAME)_RULES.OVL $(BUILD_DIR)/$(ZX_NAME)_BOARD.OVL $(BUILD_DIR)/$(ZX_NAME)_GUI_LOG.OVL $(BUILD_DIR)/$(ZX_NAME)_INPUT_EDIT.OVL $(BUILD_DIR)/$(ZX_NAME)_MQTT_CONNECT.OVL $(BUILD_DIR)/$(ZX_NAME)_MQTT_TX.OVL $(BUILD_DIR)/$(ZX_NAME)_DIRECT.OVL $(BUILD_DIR)/$(ZX_NAME)_MENU_CONFIG.OVL $(BUILD_DIR)/$(ZX_NAME)_MENU_LOGIC.OVL $(BUILD_DIR)/$(ZX_NAME)_FILEUI.OVL $(BUILD_DIR)/$(ZX_NAME)_SETUP.OVL $(BUILD_DIR)/$(ZX_NAME)_SAVELOAD.OVL $(BUILD_DIR)/$(ZX_NAME)_RESTORE.OVL $(BUILD_DIR)/$(ZX_NAME)_ABOUT.OVL $(BUILD_DIR)/$(ZX_NAME).OVL.tmp $(BUILD_DIR)/overlay_atlas_table.changed $(BUILD_DIR)/$(ZX_NAME).OVL.bootstrap 2>/dev/null || true
-	@rm -f asm/overlay/control/entry_control.o $(BUILD_DIR)/control_ovl.o $(BUILD_DIR)/$(ZX_NAME)_CONTROL.OVL
+# -o preserves the converged atlas in the final pass but hides its timestamp.
+ifeq ($(ATLAS_FINAL),1)
+$(ZX_TAP): FORCE
+endif
+
+# Overlay recipes stay in tools/build_overlays.py so the Make command line
+# stays under the Windows 8191-character cap. Export what the builder reads.
+export SPXN_ATOMIC_OBJ SPXN_ATOMIC_SRC SPXN_RESOLVE_C SPXN_MATCH_C SPXN_XFS_OVERLAY_ASM
+export ATLAS_EXTRA_ARGS ATLAS_BINDING_ARGS ATLAS_EXTRA ATLAS_FINAL BUILD_DIR BUILD_DIR_UP CONFIG_OVL_CFLAGS EDIT_BUF_OVL ESX_COMMON_ASM ESX_FILEUI_ASM ESX_FILEUI_OBJ ESX_SAVELOAD_ASM ESX_SAVELOAD_OBJ GAME_PROTOCOL_MACH_SRC JOURNAL_HOOK MAKE MQTT_CONNECT_OVL_CFLAGS OVERLAY_BLOCK_SIZE OVERLAY_SIZE_LIMIT OVL_ATLAS_TABLE OVL_DEFS PYTHON RESIDENT_EXTRA_ASM SPXN_CLOCK_C SPXN_CLOCK_HEADERS SPXN_CLOCK_OVL_CFLAGS SPXN_DIR_ABS STJ_SAVELOAD ZCC ZX_NAME ZX_OVL ZX_OVL_CFLAGS ZX_Z80ASM
+
+$(ZX_OVL): $(ZX_TAP) $(BUILD_CONFIG_STAMP) $(SPECTRUM_HEADERS) $(OVERLAY_SRC) tools/build_overlays.py tools/gen_overlay_defs.py tools/gen_overlay_atlas.py | $(BUILD_DIR) $(RELEASE_DIR)
+	"$(PYTHON)" tools/build_overlays.py
 
 FORCE:
 
@@ -899,8 +1668,8 @@ else
 	rm -f $(RELEASE_DIR)/$(ZX_NAME)_MQTT_W.tap $(RELEASE_DIR)/$(ZX_NAME)_MQTT_W.OVL $(RELEASE_DIR)/$(ZX_NAME)_MQTT_W.DAT
 	rm -f $(RELEASE_DIR)/$(ZX_NAME)_MQTT_B.tap $(RELEASE_DIR)/$(ZX_NAME)_MQTT_B.OVL $(RELEASE_DIR)/$(ZX_NAME)_MQTT_B.DAT
 	rm -f $(RELEASE_DIR)/MQTTW $(RELEASE_DIR)/MQTTB $(RELEASE_DIR)/MQTTWKEY $(RELEASE_DIR)/MQTTBKEY $(RELEASE_DIR)/ZXCHNET.tap
-	rm -f asm/overlay/rules/entry_rules.o asm/overlay/rules/rules_stub.o asm/overlay/board/entry_board.o asm/overlay/board/helpers.o asm/overlay/gui_log/entry_gui_log.o asm/overlay/input_edit/entry_input_edit.o asm/overlay/mqtt_connect/entry_mqtt_connect.o asm/overlay/mqtt_tx/entry_mqtt_tx.o asm/overlay/direct/entry_direct.o asm/overlay/menu_config/entry_menu_config.o asm/overlay/menu_logic/entry_menu_logic.o asm/overlay/fileui/entry_fileui.o asm/overlay/setup/entry_setup.o asm/overlay/saveload/entry_saveload.o asm/overlay/restore/entry_restore.o asm/overlay/about/entry_about.o asm/esxdos/esx_fileio_spectalk.o asm/esxdos/esx_fileui.o asm/esxdos/esx_saveload.o $(BUILD_DIR)/asm/overlay/rules/rules_stub.o $(BUILD_DIR)/board_apply_ovl.o $(BUILD_DIR)/gui_log_ovl.o $(BUILD_DIR)/input_edit_ovl.o $(BUILD_DIR)/mqtt_connect_ovl.o $(BUILD_DIR)/mqtt_tx_ovl.o $(BUILD_DIR)/direct_ovl.o $(BUILD_DIR)/status_ovl.o $(BUILD_DIR)/fileui_ovl.o $(BUILD_DIR)/saveload_ovl.o $(BUILD_DIR)/restore_ovl.o $(BUILD_DIR)/overlay_defs.o $(BUILD_DIR)/overlay_defs.o~ $(BUILD_DIR)/$(ZX_NAME)_RULES.OVL $(BUILD_DIR)/$(ZX_NAME)_BOARD.OVL $(BUILD_DIR)/$(ZX_NAME)_GUI_LOG.OVL $(BUILD_DIR)/$(ZX_NAME)_INPUT_EDIT.OVL $(BUILD_DIR)/$(ZX_NAME)_MQTT_CONNECT.OVL $(BUILD_DIR)/$(ZX_NAME)_MQTT_TX.OVL $(BUILD_DIR)/$(ZX_NAME)_DIRECT.OVL $(BUILD_DIR)/$(ZX_NAME)_MENU_CONFIG.OVL $(BUILD_DIR)/$(ZX_NAME)_MENU_LOGIC.OVL $(BUILD_DIR)/$(ZX_NAME)_FILEUI.OVL $(BUILD_DIR)/$(ZX_NAME)_SETUP.OVL $(BUILD_DIR)/$(ZX_NAME)_SAVELOAD.OVL $(BUILD_DIR)/$(ZX_NAME)_RESTORE.OVL $(BUILD_DIR)/$(ZX_NAME)_ABOUT.OVL $(BUILD_DIR)/$(ZX_NAME).OVL.tmp $(BUILD_DIR)/overlay_atlas_table.changed $(BUILD_DIR)/$(ZX_NAME).OVL.bootstrap 2>/dev/null || true
-	rm -f asm/overlay/control/entry_control.o $(BUILD_DIR)/control_ovl.o $(BUILD_DIR)/$(ZX_NAME)_CONTROL.OVL
+	rm -f asm/overlay/rules/entry_rules.o asm/overlay/rules/rules_stub.o asm/overlay/board/entry_board.o asm/overlay/board/helpers.o asm/overlay/gui_log/entry_gui_log.o asm/overlay/input_edit/entry_input_edit.o asm/overlay/input_edit/setup_edit_line.o asm/overlay/edit/edit_buf.o asm/overlay/mqtt_connect/entry_mqtt_connect.o asm/overlay/mqtt_tx/entry_mqtt_tx.o asm/overlay/direct/entry_direct.o asm/overlay/menu_config/entry_menu_config.o asm/overlay/menu_logic/entry_menu_logic.o asm/overlay/fileui/entry_fileui.o asm/overlay/setup/entry_setup.o asm/overlay/saveload/entry_saveload.o asm/overlay/restore/entry_restore.o asm/overlay/about/entry_about.o asm/esxdos/esx_fileio_spectalk.o asm/esxdos/esx_fileui.o asm/esxdos/esx_saveload.o $(BUILD_DIR)/asm/overlay/rules/rules_stub.o $(BUILD_DIR)/board_apply_ovl.o $(BUILD_DIR)/gui_log_ovl.o $(BUILD_DIR)/input_edit_ovl.o $(BUILD_DIR)/mqtt_connect_ovl.o $(BUILD_DIR)/mqtt_tx_ovl.o $(BUILD_DIR)/direct_ovl.o $(BUILD_DIR)/status_ovl.o $(BUILD_DIR)/fileui_ovl.o $(BUILD_DIR)/saveload_ovl.o $(BUILD_DIR)/restore_ovl.o $(BUILD_DIR)/overlay_defs.o $(BUILD_DIR)/overlay_defs.o~ $(BUILD_DIR)/$(ZX_NAME)_RULES.OVL $(BUILD_DIR)/$(ZX_NAME)_BOARD.OVL $(BUILD_DIR)/$(ZX_NAME)_GUI_LOG.OVL $(BUILD_DIR)/$(ZX_NAME)_INPUT_EDIT.OVL $(BUILD_DIR)/$(ZX_NAME)_MQTT_CONNECT.OVL $(BUILD_DIR)/$(ZX_NAME)_MQTT_TX.OVL $(BUILD_DIR)/$(ZX_NAME)_DIRECT.OVL $(BUILD_DIR)/$(ZX_NAME)_MENU_CONFIG.OVL $(BUILD_DIR)/$(ZX_NAME)_MENU_LOGIC.OVL $(BUILD_DIR)/$(ZX_NAME)_FILEUI.OVL $(BUILD_DIR)/$(ZX_NAME)_SETUP.OVL $(BUILD_DIR)/$(ZX_NAME)_SAVELOAD.OVL $(BUILD_DIR)/$(ZX_NAME)_RESTORE.OVL $(BUILD_DIR)/$(ZX_NAME)_ABOUT.OVL $(BUILD_DIR)/$(ZX_NAME).OVL.tmp $(BUILD_DIR)/overlay_atlas_table.changed $(BUILD_DIR)/$(ZX_NAME).OVL.bootstrap 2>/dev/null || true
+	rm -f asm/overlay/control/entry_control.o asm/overlay/config/entry_config.o asm/overlay/time_config/entry_time_config.o asm/overlay/time/entry_time.o asm/overlay/edit/edit_buf.o $(BUILD_DIR)/control_ovl.o $(BUILD_DIR)/config_ovl.o $(BUILD_DIR)/game_protocol_mach_ovl.o $(BUILD_DIR)/time_ovl.o $(BUILD_DIR)/spxudp_ovl.o $(BUILD_DIR)/spxtime_ovl.o $(BUILD_DIR)/$(ZX_NAME)_CONTROL.OVL $(BUILD_DIR)/$(ZX_NAME)_CONFIG.OVL $(BUILD_DIR)/$(ZX_NAME)_TIME_CONFIG.OVL $(BUILD_DIR)/$(ZX_NAME)_TIME.OVL
 	rmdir $(RELEASE_DIR) 2>/dev/null || true
 endif
 
@@ -913,6 +1682,9 @@ else
 	rm -f main.obj
 	rmdir $(RELEASE_DIR) 2>/dev/null || true
 endif
+
+SPRINTER_COMPAT_DIR := src/sprinter/compat
+SPRINTER_DIRECT_REFERENCE_SRC := $(SPRINTER_COMPAT_DIR)/common/session/session.c $(SPRINTER_COMPAT_DIR)/common/session/direct_session.c $(SPRINTER_COMPAT_DIR)/common/session/mqtt_session.c $(SPRINTER_COMPAT_DIR)/common/protocol/mqtt_session_protocol.c src/common/protocol/mqtt_session_protocol_format.c $(SPRINTER_COMPAT_DIR)/common/protocol/direct_session_protocol.c $(SPRINTER_COMPAT_DIR)/common/protocol/game_protocol.c $(SPRINTER_COMPAT_DIR)/common/protocol/game_protocol_extra.c $(SPRINTER_COMPAT_DIR)/common/protocol/game_protocol_format.c
 
 # ---------------------------------------------------------------------------
 # Sprinter (Estex DSS) target -- additive port scaffolding, see port.md.
@@ -975,7 +1747,7 @@ SPRINTER_NET_CORE_CRT0 := $(SPRINTER_ASM_DIR)/zcc/net_core_crt0.asm
 # SPRINTER_RESIDENT_C_SRC (unlike keepalive/direct_session_protocol's
 # first move in step 4) -- it is large enough (~1.2 KiB) and has few
 # enough distinct WIN1 call sites (src/sprinter/main.c,
-# src/common/protocol/game_protocol_extra.c) that bridging its dozen-odd
+# $(SPRINTER_COMPAT_DIR)/common/protocol/game_protocol_extra.c) that bridging its dozen-odd
 # entry points/string constants once outright was simpler than a second
 # shim.
 # S8 step 6 relief (WIN1 overran the 16000-byte budget by 1448 bytes after
@@ -1031,10 +1803,10 @@ SPRINTER_NET_CORE_CRT0 := $(SPRINTER_ASM_DIR)/zcc/net_core_crt0.asm
 # byte cost there) for a real round-trip proof of the reassembler feeding
 # this exact codec, unaffected by which target build links it.
 SPRINTER_NET_FRAME_C_SRC := src/sprinter/transport/net_frame.c \
-                           src/common/protocol/game_protocol.c \
-                           src/common/protocol/mqtt_session_protocol.c \
-                           src/spectrum/transport/keepalive_protocol.c \
-                           src/common/protocol/direct_session_protocol.c
+                           $(SPRINTER_COMPAT_DIR)/common/protocol/game_protocol.c \
+                           $(SPRINTER_COMPAT_DIR)/common/protocol/mqtt_session_protocol.c \
+                           $(SPRINTER_COMPAT_DIR)/spectrum/transport/keepalive_protocol.c \
+                           $(SPRINTER_COMPAT_DIR)/common/protocol/direct_session_protocol.c
 SPRINTER_NET_FRAME_C_BIN := $(SPRINTER_BUILD_DIR)/net_frame_c.bin
 SPRINTER_NET_FRAME_C_MAP := $(SPRINTER_BUILD_DIR)/net_frame_c.map
 
@@ -1063,7 +1835,7 @@ SPRINTER_COLD_PAGE_CRT0 := $(SPRINTER_ASM_DIR)/zcc/cold_page_crt0.asm
 # two halves of the bridge it needed.
 SPRINTER_COLD_PAGE_SRC := $(SPRINTER_ASM_DIR)/zcc/render_core.asm \
                           $(SPRINTER_ASM_DIR)/zcc/render_core_cold.asm \
-                          src/spectrum/ui/gui.c \
+                          $(SPRINTER_COMPAT_DIR)/spectrum/ui/gui.c \
                           src/sprinter/session_sprinter.c
 # src/sprinter/net_ui_sprinter.c moved OFF this page in S8 step 8b, onto its
 # own WIN3 page as the NET overlay (SPRINTER_OVL_NET_BIN below) -- the cold
@@ -1480,7 +2252,8 @@ $(SPRINTER_PLATFORM_DEFS_ASM): tools/gen_sprinter_platform_defs.py $(SPRINTER_PL
 		--out $(SPRINTER_PLATFORM_DEFS_ASM)
 
 # Define header prerequisites before any of the independent Sprinter C links.
-SPRINTER_C_HEADERS := $(wildcard src/*.h src/*/*.h src/*/*/*.h)
+SPRINTER_C_HEADERS := $(wildcard src/*.h src/*/*.h src/*/*/*.h) \
+                      $(wildcard $(SPRINTER_COMPAT_DIR)/*/*.h $(SPRINTER_COMPAT_DIR)/*/*/*.h)
 
 # net_frame.c (S7, port.md section 3.7): the fourth splice blob, built
 # independently of the resident C image with its own crt0 (net_core_crt0.
@@ -1506,7 +2279,7 @@ $(SPRINTER_NET_FRAME_C_BIN): sprinter-missing-net-map
 endif
 
 $(SPRINTER_NET_FRAME_C_BIN): $(SPRINTER_NET_FRAME_C_DEPS) | $(SPRINTER_BUILD_DIR)
-	$(ZCC) +pps -clib=default -SO3 -Isrc -I$(SPRINTER_ASM_DIR)/zcc -I$(SPRINTER_GENERATED_DIR) \
+	$(ZCC) +pps -clib=default -SO3 -I$(SPRINTER_COMPAT_DIR) -Isrc -I$(SPRINTER_ASM_DIR)/zcc -I$(SPRINTER_GENERATED_DIR) \
 		-DNETCHESSZX_SPRINTER -DNETCHESSZX_FIXED_LOW_RAM \
 		-pragma-define:CRT_ORG_CODE=$$($(PYTHON) tools/gen_sprinter_layout.py \
 			--layout $(SPRINTER_LAYOUT_JSON) --print-symbol NET_FRAME_C_ADDR) \
@@ -1596,7 +2369,7 @@ $(SPRINTER_COLD_IMAGE_BIN): $(SPRINTER_COLD_PAGE_SRC) $(SPRINTER_C_HEADERS) \
                             $(SPRINTER_PLATFORM_DEFS_ASM) $(SPRINTER_NETFRAME_DEFS_ASM) \
                             $(SPRINTER_LAYOUT_INC) \
                             | $(SPRINTER_BUILD_DIR)
-	$(ZCC) +pps -clib=default -SO3 -Isrc -I$(SPRINTER_ASM_DIR)/zcc -I$(SPRINTER_GENERATED_DIR) \
+	$(ZCC) +pps -clib=default -SO3 -I$(SPRINTER_COMPAT_DIR) -Isrc -I$(SPRINTER_ASM_DIR)/zcc -I$(SPRINTER_GENERATED_DIR) \
 		-Ca-I$(SPRINTER_GENERATED_DIR) \
 		-DNETCHESSZX_SPRINTER -DNETCHESSZX_FIXED_LOW_RAM \
 		-pragma-define:CRT_ORG_CODE=$(SPRINTER_COLD_PAGE_ORG) \
@@ -1639,23 +2412,23 @@ sprinter-cold-page-check: tools/gen_sprinter_cold_thunks.py tools/gen_sprinter_c
 # overlay C sources EXTERN this resident copy instead of re-linking it.
 SPRINTER_RESIDENT_C_SRC := src/sprinter/main.c asm/sprinter/zcc/setup_isa.asm asm/sprinter/zcc/stj_stage.asm \
                            src/sprinter/gui_log_sprinter.c \
-                           src/common/protocol/game_protocol_extra.c \
-                           src/spectrum/board/board.c \
-                           src/common/chess/move_coords.c \
-                           src/spectrum/restore/restore.c \
-                           src/spectrum/fileui/fileui.c \
-                           src/spectrum/config/session.c \
+                           $(SPRINTER_COMPAT_DIR)/common/protocol/game_protocol_extra.c \
+                           $(SPRINTER_COMPAT_DIR)/spectrum/board/board.c \
+                           $(SPRINTER_COMPAT_DIR)/common/chess/move_coords.c \
+                           $(SPRINTER_COMPAT_DIR)/spectrum/restore/restore.c \
+                           $(SPRINTER_COMPAT_DIR)/spectrum/fileui/fileui.c \
+                           $(SPRINTER_COMPAT_DIR)/spectrum/config/session.c \
                            src/sprinter/session_classify_sprinter.c \
-                           src/spectrum/session/event.c \
-                           src/spectrum/session/ping.c \
-                           src/spectrum/session/direct.c \
-                           src/spectrum/session/outgoing.c \
-                           src/spectrum/session/poll.c \
-                           src/spectrum/platform/text.c \
-                           src/spectrum/transport/mqtt_min.c \
+                           $(SPRINTER_COMPAT_DIR)/spectrum/session/event.c \
+                           $(SPRINTER_COMPAT_DIR)/spectrum/session/ping.c \
+                           $(SPRINTER_COMPAT_DIR)/spectrum/session/direct.c \
+                           $(SPRINTER_COMPAT_DIR)/spectrum/session/outgoing.c \
+                           $(SPRINTER_COMPAT_DIR)/spectrum/session/poll.c \
+                           $(SPRINTER_COMPAT_DIR)/spectrum/platform/text.c \
+                           $(SPRINTER_COMPAT_DIR)/spectrum/transport/mqtt_min.c \
                            src/sprinter/transport/unet_link.c \
-                           src/spectrum/session/mqtt.c \
-                           src/spectrum/transport/mqtt_session_wire.c
+                           $(SPRINTER_COMPAT_DIR)/spectrum/session/mqtt.c \
+                           $(SPRINTER_COMPAT_DIR)/spectrum/transport/mqtt_session_wire.c
 # game_protocol.c/keepalive_protocol.c/direct_session_protocol.c moved to
 # SPRINTER_NET_FRAME_C_SRC above (S8 steps 4/5 relief) -- every resident
 # caller (main.c, game_protocol_extra.c, session/{event,poll,ping,direct,
@@ -1689,7 +2462,7 @@ $(SPRINTER_RESIDENT_C_BIN): $(SPRINTER_RESIDENT_C_SRC) $(SPRINTER_C_HEADERS) \
                             $(SPRINTER_RENDER_SHIM_ASM) $(SPRINTER_COLD_THUNKS_ASM) \
                             $(SPRINTER_PLATFORM_DEFS_ASM) $(SPRINTER_NETFRAME_DEFS_ASM) \
                             $(SPRINTER_LAYOUT_JSON) $(SPRINTER_MQTT_BROKER_CONFIG) | $(SPRINTER_BUILD_DIR)
-	$(ZCC) +pps -clib=default -SO3 -Isrc -I$(SPRINTER_ASM_DIR)/zcc -I$(SPRINTER_GENERATED_DIR) \
+	$(ZCC) +pps -clib=default -SO3 -I$(SPRINTER_COMPAT_DIR) -Isrc -I$(SPRINTER_ASM_DIR)/zcc -I$(SPRINTER_GENERATED_DIR) \
 		-DNETCHESSZX_SPRINTER -DNETCHESSZX_FIXED_LOW_RAM \
 		-DNETCHESSZX_MQTT_HOST_TOKEN=$(MQTT_HOST) -DNETCHESSZX_MQTT_PORT=$(MQTT_PORT) \
 		-pragma-define:CRT_ORG_CODE=$$($(PYTHON) tools/gen_sprinter_layout.py \
@@ -1716,7 +2489,7 @@ sprinter-overlay-defs-check: tools/gen_sprinter_overlay_defs.py
 	$(PYTHON) tools/gen_sprinter_overlay_defs.py --self-test
 
 # CONTROL (SPECTRUM_OVL_CONTROL=14u, plan D7): first real overlay ported to
-# Sprinter, same src/spectrum/overlay/control_ovl.c ZX links, proving the
+# Sprinter, same $(SPRINTER_COMPAT_DIR)/spectrum/overlay/control_ovl.c ZX links, proving the
 # zcc+z80asm overlay pipeline end to end (D3's lowram_map.h
 # NETCHESSZX_SPRINTER branch gets its first real consumer here). Embedded
 # in the assets page at the same slot (36-43) the S3-successor proof
@@ -1730,7 +2503,7 @@ sprinter-overlay-defs-check: tools/gen_sprinter_overlay_defs.py
 # piece_page2 already give bench/piece tiles a second and third WIN0 page
 # -- that allocation is a separate decision, deferred (port.md).
 SPRINTER_OVL_CONTROL_ENTRY_ASM := $(SPRINTER_ASM_DIR)/zcc/entry_control_sprinter.asm
-SPRINTER_OVL_CFLAGS := -clib=default -SO3 -Isrc -I$(SPRINTER_GENERATED_DIR) \
+SPRINTER_OVL_CFLAGS := -clib=default -SO3 -I$(SPRINTER_COMPAT_DIR) -Isrc -I$(SPRINTER_GENERATED_DIR) \
                        -DNETCHESSZX_SPRINTER -DNETCHESSZX_FIXED_LOW_RAM
 
 # zcc's own link driver pulls the z88dk clib archive (l_gint/l_eq/... runtime
@@ -1743,11 +2516,11 @@ SPRINTER_OVL_CFLAGS := -clib=default -SO3 -Isrc -I$(SPRINTER_GENERATED_DIR) \
 SPRINTER_Z88DK_ROOT := $(patsubst %/bin/,%,$(dir $(shell command -v $(ZCC))))
 SPRINTER_OVL_LIBDIRS := -L$(SPRINTER_Z88DK_ROOT)/lib/clibs
 
-$(SPRINTER_OVL_CONTROL_BIN): $(SPRINTER_OVL_CONTROL_ENTRY_ASM) src/spectrum/overlay/control_ovl.c \
+$(SPRINTER_OVL_CONTROL_BIN): $(SPRINTER_OVL_CONTROL_ENTRY_ASM) $(SPRINTER_COMPAT_DIR)/spectrum/overlay/control_ovl.c \
                              $(SPRINTER_C_HEADERS) \
                              $(SPRINTER_OVERLAY_DEFS_ASM) $(SPRINTER_LAYOUT_H) \
                              $(SPRINTER_LAYOUT_JSON) | $(SPRINTER_BUILD_DIR)
-	$(ZCC) +pps $(SPRINTER_OVL_CFLAGS) -c src/spectrum/overlay/control_ovl.c \
+	$(ZCC) +pps $(SPRINTER_OVL_CFLAGS) -c $(SPRINTER_COMPAT_DIR)/spectrum/overlay/control_ovl.c \
 		-o $(SPRINTER_BUILD_DIR)/control_ovl.o
 	$(Z80ASM) $(SPRINTER_OVL_CONTROL_ENTRY_ASM)
 	$(Z80ASM) $(SPRINTER_OVERLAY_DEFS_ASM)
@@ -1788,7 +2561,7 @@ $(SPRINTER_OVL_RULES_BIN): $(SPRINTER_OVL_RULES_ENTRY_ASM) $(SPRINTER_OVL_RULES_
 sprinter-overlay-rules-check: $(SPRINTER_OVL_RULES_BIN)
 
 # BOARD (SPECTRUM_OVL_BOARD=1u, plan D7, S5 substep 3b): all four entries.
-# src/spectrum/overlay/board_apply_ovl.c is untouched, shared byte-for-byte
+# $(SPRINTER_COMPAT_DIR)/spectrum/overlay/board_apply_ovl.c is untouched, shared byte-for-byte
 # with ZX/Next; board_helpers_sprinter.c replaces asm/overlay/board/
 # helpers.asm (SDCC/IY-only stack ABI, incompatible with Sprinter's classic
 # z88dk C -- see that file's own header). Needs overlay_defs_sprinter.asm
@@ -1801,13 +2574,13 @@ sprinter-overlay-rules-check: $(SPRINTER_OVL_RULES_BIN)
 SPRINTER_OVL_BOARD_ENTRY_ASM := $(SPRINTER_ASM_DIR)/zcc/entry_board_sprinter.asm
 SPRINTER_OVL_BOARD_HELPERS_C := $(SPRINTER_ASM_DIR)/zcc/board_helpers_sprinter.c
 
-$(SPRINTER_OVL_BOARD_BIN): $(SPRINTER_OVL_BOARD_ENTRY_ASM) src/spectrum/overlay/board_apply_ovl.c \
+$(SPRINTER_OVL_BOARD_BIN): $(SPRINTER_OVL_BOARD_ENTRY_ASM) $(SPRINTER_COMPAT_DIR)/spectrum/overlay/board_apply_ovl.c \
                            $(SPRINTER_C_HEADERS) \
                            $(SPRINTER_OVL_BOARD_HELPERS_C) $(SPRINTER_OVERLAY_DEFS_ASM) \
                            $(SPRINTER_PLATFORM_DEFS_ASM) \
                            $(SPRINTER_LAYOUT_H) $(SPRINTER_LAYOUT_JSON) $(SPRINTER_OVERLAY_PAGE_TOOL) \
                            | $(SPRINTER_BUILD_DIR)
-	$(ZCC) +pps $(SPRINTER_OVL_CFLAGS) -c src/spectrum/overlay/board_apply_ovl.c \
+	$(ZCC) +pps $(SPRINTER_OVL_CFLAGS) -c $(SPRINTER_COMPAT_DIR)/spectrum/overlay/board_apply_ovl.c \
 		-o $(SPRINTER_BUILD_DIR)/board_apply_ovl.o
 	$(ZCC) +pps $(SPRINTER_OVL_CFLAGS) -c $(SPRINTER_OVL_BOARD_HELPERS_C) \
 		-o $(SPRINTER_BUILD_DIR)/board_helpers_sprinter.o
@@ -1826,7 +2599,7 @@ $(SPRINTER_OVL_BOARD_BIN): $(SPRINTER_OVL_BOARD_ENTRY_ASM) src/spectrum/overlay/
 sprinter-overlay-board-check: $(SPRINTER_OVL_BOARD_BIN)
 
 # RESTORE (SPECTRUM_OVL_RESTORE=11u, S6 plan step 3): both entries.
-# src/spectrum/overlay/restore_ovl.c is the same source ZX links, byte-for-
+# $(SPRINTER_COMPAT_DIR)/spectrum/overlay/restore_ovl.c is the same source ZX links, byte-for-
 # byte unchanged (a pure b64+CRC codec, no I/O, no platform ifdef, no
 # resident-symbol or platform_core dependency at all) -- overlay_defs_
 # sprinter.asm/platform_defs.asm are linked anyway for consistency with
@@ -1834,12 +2607,12 @@ sprinter-overlay-board-check: $(SPRINTER_OVL_BOARD_BIN)
 # precedent for CONTROL).
 SPRINTER_OVL_RESTORE_ENTRY_ASM := $(SPRINTER_ASM_DIR)/zcc/entry_restore_sprinter.asm
 
-$(SPRINTER_OVL_RESTORE_BIN): $(SPRINTER_OVL_RESTORE_ENTRY_ASM) src/spectrum/overlay/restore_ovl.c \
+$(SPRINTER_OVL_RESTORE_BIN): $(SPRINTER_OVL_RESTORE_ENTRY_ASM) $(SPRINTER_COMPAT_DIR)/spectrum/overlay/restore_ovl.c \
                              $(SPRINTER_C_HEADERS) \
                              $(SPRINTER_OVERLAY_DEFS_ASM) $(SPRINTER_PLATFORM_DEFS_ASM) \
                              $(SPRINTER_LAYOUT_H) $(SPRINTER_LAYOUT_JSON) $(SPRINTER_OVERLAY_PAGE_TOOL) \
                              | $(SPRINTER_BUILD_DIR)
-	$(ZCC) +pps $(SPRINTER_OVL_CFLAGS) -c src/spectrum/overlay/restore_ovl.c \
+	$(ZCC) +pps $(SPRINTER_OVL_CFLAGS) -c $(SPRINTER_COMPAT_DIR)/spectrum/overlay/restore_ovl.c \
 		-o $(SPRINTER_BUILD_DIR)/restore_ovl.o
 	$(Z80ASM) $(SPRINTER_OVL_RESTORE_ENTRY_ASM)
 	$(Z80ASM) $(SPRINTER_OVERLAY_DEFS_ASM)
@@ -1855,19 +2628,19 @@ $(SPRINTER_OVL_RESTORE_BIN): $(SPRINTER_OVL_RESTORE_ENTRY_ASM) src/spectrum/over
 sprinter-overlay-restore-check: $(SPRINTER_OVL_RESTORE_BIN)
 
 # FILEUI (SPECTRUM_OVL_FILEUI=13u, S6 plan step 4): both entries.
-# src/spectrum/overlay/fileui_ovl.c is the same source ZX links (one
+# $(SPRINTER_COMPAT_DIR)/spectrum/overlay/fileui_ovl.c is the same source ZX links (one
 # ifdef'd line, its own fileui_dir -> spectrum_platform_save_dir()
 # branch); needs platform_defs.asm for the esx_* bridge (directory scan)
 # and the clib/crt0 archives (CONTROL's own comment on SPRINTER_OVL_LIBDIRS
 # explains why).
 SPRINTER_OVL_FILEUI_ENTRY_ASM := $(SPRINTER_ASM_DIR)/zcc/entry_fileui_sprinter.asm
 
-$(SPRINTER_OVL_FILEUI_BIN): $(SPRINTER_OVL_FILEUI_ENTRY_ASM) src/spectrum/overlay/fileui_ovl.c \
+$(SPRINTER_OVL_FILEUI_BIN): $(SPRINTER_OVL_FILEUI_ENTRY_ASM) $(SPRINTER_COMPAT_DIR)/spectrum/overlay/fileui_ovl.c \
                             $(SPRINTER_C_HEADERS) \
                             $(SPRINTER_OVERLAY_DEFS_ASM) $(SPRINTER_PLATFORM_DEFS_ASM) \
                             $(SPRINTER_LAYOUT_H) $(SPRINTER_LAYOUT_JSON) $(SPRINTER_OVERLAY_PAGE_TOOL) \
                             | $(SPRINTER_BUILD_DIR)
-	$(ZCC) +pps $(SPRINTER_OVL_CFLAGS) -c src/spectrum/overlay/fileui_ovl.c \
+	$(ZCC) +pps $(SPRINTER_OVL_CFLAGS) -c $(SPRINTER_COMPAT_DIR)/spectrum/overlay/fileui_ovl.c \
 		-o $(SPRINTER_BUILD_DIR)/fileui_ovl.o
 	$(Z80ASM) $(SPRINTER_OVL_FILEUI_ENTRY_ASM)
 	$(Z80ASM) $(SPRINTER_OVERLAY_DEFS_ASM)
@@ -2145,13 +2918,13 @@ sprinter-z80-test: tools/run_sprinter_z80_tests.sh $(SPRINTER_LAYOUT_INC) \
 # at zero byte cost, ahead of step 8 actually linking it on-target.
 SPRINTER_NET_FRAME_HOST_TEST := $(SPRINTER_BUILD_DIR)/netchesszx_sprinter_net_frame_test.exe
 SPRINTER_NET_FRAME_HOST_TEST_SRC := src/sprinter/transport/net_frame.c \
-                                    src/spectrum/transport/mqtt_min.c \
+                                    $(SPRINTER_COMPAT_DIR)/spectrum/transport/mqtt_min.c \
                                     tests/sprinter/host/test_net_frame.c
 
 $(SPRINTER_NET_FRAME_HOST_TEST): $(SPRINTER_NET_FRAME_HOST_TEST_SRC) \
                                   src/sprinter/transport/net_frame.h \
-                                  src/spectrum/transport/mqtt_min.h | $(SPRINTER_BUILD_DIR)
-	$(CC) $(CFLAGS) $(SPRINTER_NET_FRAME_HOST_TEST_SRC) -o $@
+                                  $(SPRINTER_COMPAT_DIR)/spectrum/transport/mqtt_min.h | $(SPRINTER_BUILD_DIR)
+	$(CC) -I$(SPRINTER_COMPAT_DIR) $(CFLAGS) $(SPRINTER_NET_FRAME_HOST_TEST_SRC) -o $@
 
 # net_ui_fields.c (S9 NETWORK SETUP pass): the NET overlay's field-editing
 # and validation helpers, extracted specifically so they can be proven here
@@ -2163,7 +2936,7 @@ SPRINTER_NET_UI_FIELDS_HOST_TEST_SRC := src/sprinter/net_ui_fields.c \
 
 $(SPRINTER_NET_UI_FIELDS_HOST_TEST): $(SPRINTER_NET_UI_FIELDS_HOST_TEST_SRC) \
                                       src/sprinter/net_ui_fields.h | $(SPRINTER_BUILD_DIR)
-	$(CC) $(CFLAGS) $(SPRINTER_NET_UI_FIELDS_HOST_TEST_SRC) -o $@
+	$(CC) -I$(SPRINTER_COMPAT_DIR) $(CFLAGS) $(SPRINTER_NET_UI_FIELDS_HOST_TEST_SRC) -o $@
 
 # chat_sprinter.h's KEY_* return codes and the predicate main.c's frame loop
 # routes keystrokes by. Header-only (plain integer constants plus one macro,
@@ -2174,17 +2947,17 @@ SPRINTER_CHAT_KEY_HOST_TEST_SRC := tests/sprinter/host/test_chat_key_contract.c
 
 $(SPRINTER_CHAT_KEY_HOST_TEST): $(SPRINTER_CHAT_KEY_HOST_TEST_SRC) \
                                  src/sprinter/chat_sprinter.h | $(SPRINTER_BUILD_DIR)
-	$(CC) $(CFLAGS) $(SPRINTER_CHAT_KEY_HOST_TEST_SRC) -o $@
+	$(CC) -I$(SPRINTER_COMPAT_DIR) $(CFLAGS) $(SPRINTER_CHAT_KEY_HOST_TEST_SRC) -o $@
 
 SPRINTER_DIRECT_HOST_TEST := $(SPRINTER_BUILD_DIR)/direct_host_test
 SPRINTER_DIRECT_HOST_TEST_SRC := tests/sprinter/host/test_direct_host.c \
     src/sprinter/net_ui_fields.c src/sprinter/transport/net_frame.c \
-    src/spectrum/config/session.c src/spectrum/session/direct.c src/spectrum/session/ping.c \
-    src/spectrum/platform/text.c src/common/protocol/direct_session_protocol.c \
-    src/common/protocol/game_protocol.c tests/session/direct_reference_runner.c \
-    $(filter-out tests/session/test_direct_session_core.c,$(SESSION_DIRECT_CORE_TEST_SRC))
-$(SPRINTER_DIRECT_HOST_TEST): $(SPRINTER_DIRECT_HOST_TEST_SRC) tests/session/direct_parity.h src/sprinter/net_ui_sprinter.c src/sprinter/direct_host.h $(SPRINTER_LAYOUT_H)
-	$(CC) $(CFLAGS) -Wno-pointer-to-int-cast -D__z88dk_fastcall= \
+    $(SPRINTER_COMPAT_DIR)/spectrum/config/session.c $(SPRINTER_COMPAT_DIR)/spectrum/session/direct.c $(SPRINTER_COMPAT_DIR)/spectrum/session/ping.c \
+    $(SPRINTER_COMPAT_DIR)/spectrum/platform/text.c $(SPRINTER_COMPAT_DIR)/common/protocol/direct_session_protocol.c \
+    $(SPRINTER_COMPAT_DIR)/common/protocol/game_protocol.c $(SPRINTER_COMPAT_DIR)/tests/session/direct_reference_runner.c \
+    $(SPRINTER_DIRECT_REFERENCE_SRC)
+$(SPRINTER_DIRECT_HOST_TEST): $(SPRINTER_DIRECT_HOST_TEST_SRC) $(SPRINTER_COMPAT_DIR)/tests/session/direct_parity.h src/sprinter/net_ui_sprinter.c src/sprinter/direct_host.h $(SPRINTER_LAYOUT_H)
+	$(CC) -I$(SPRINTER_COMPAT_DIR) $(CFLAGS) -Wno-pointer-to-int-cast -D__z88dk_fastcall= \
 	    -DNETCHESSZX_SPRINTER -DSPRINTER_HOST_TEST -I$(SPRINTER_GENERATED_DIR) \
 	    $(sort $(SPRINTER_DIRECT_HOST_TEST_SRC)) -o $@
 
@@ -2299,7 +3072,7 @@ sprinter-direct-peer:
 	$(CMAKE) --build "$(CLIENT_CMAKE_BUILD_DIR)" --target shatranj-common --config "$(CLIENT_CMAKE_CONFIG)"
 	$(MAKE) $(SPRINTER_BUILD_DIR)/qt_direct_peer
 $(SPRINTER_BUILD_DIR)/qt_direct_peer: tests/sprinter/host/qt_direct_peer.cpp src/pc/client/direct_session_adapter.cpp $(CLIENT_CMAKE_BUILD_DIR)/libshatranj-common.a | $(SPRINTER_BUILD_DIR)
-	$(CXX) -std=c++17 -Isrc $$(pkg-config --cflags Qt6Core Qt6Network) \
+	$(CXX) -std=c++17 -I$(SPRINTER_COMPAT_DIR) -Isrc $$(pkg-config --cflags Qt6Core Qt6Network) \
 	    tests/sprinter/host/qt_direct_peer.cpp src/pc/client/direct_session_adapter.cpp \
 	    $(CLIENT_CMAKE_BUILD_DIR)/libshatranj-common.a \
 	    $$(pkg-config --libs Qt6Core Qt6Network) -o $@
@@ -2355,10 +3128,10 @@ $(SPRINTER_SETUP_DEFS): tools/gen_sprinter_setup_defs.py tools/gen_sprinter_cold
 SPRINTER_SETUP_SRC := src/sprinter/setup_sprinter.c src/sprinter/setup_model.c \
                       src/sprinter/setup_moved.c \
                       src/sprinter/game_journal.c asm/sprinter/zcc/setup_input.asm \
-                      src/common/protocol/platform_protocol.c src/sprinter/identity.c \
+                      $(SPRINTER_COMPAT_DIR)/common/protocol/platform_protocol.c src/sprinter/identity.c \
                       asm/sprinter/zcc/player_headers.asm
 $(SPRINTER_SETUP_IMAGE): $(SPRINTER_C_HEADERS) $(SPRINTER_SETUP_SRC) asm/sprinter/zcc/setup_crt0.asm $(SPRINTER_SETUP_DEFS) $(SPRINTER_PLATFORM_DEFS_ASM)
-	$(ZCC) +pps -clib=default -SO3 -Isrc -I$(SPRINTER_GENERATED_DIR) -Ca-I$(SPRINTER_GENERATED_DIR) \
+	$(ZCC) +pps -clib=default -SO3 -I$(SPRINTER_COMPAT_DIR) -Isrc -I$(SPRINTER_GENERATED_DIR) -Ca-I$(SPRINTER_GENERATED_DIR) \
 		-DNETCHESSZX_SPRINTER -DNETCHESSZX_FIXED_LOW_RAM -pragma-define:CRT_ORG_CODE=0xC000 \
 		-crt0=asm/sprinter/zcc/setup_crt0 -m -o $@ $(SPRINTER_SETUP_SRC) \
 		$(SPRINTER_SETUP_DEFS) $(SPRINTER_PLATFORM_DEFS_ASM)
@@ -2369,11 +3142,11 @@ $(SPRINTER_SETUP_PAGE): $(SPRINTER_SETUP_IMAGE) tools/make_sprinter_cold_page.py
 SPRINTER_STJ_SRC := src/sprinter/stj_save.c src/sprinter/stj_format.c src/sprinter/stj_replay.c \
                     src/sprinter/game_snapshot.c \
                     src/common/savegame/journal.c \
-                    src/spectrum/overlay/board_apply_ovl.c asm/sprinter/zcc/board_helpers_sprinter.c
+                    $(SPRINTER_COMPAT_DIR)/spectrum/overlay/board_apply_ovl.c asm/sprinter/zcc/board_helpers_sprinter.c
 $(SPRINTER_BUILD_DIR)/stj_defs.asm: tools/gen_sprinter_stj_defs.py tools/gen_sprinter_cold_defs.py $(SPRINTER_RESIDENT_C_BIN)
 	$(PYTHON) tools/gen_sprinter_stj_defs.py file $(SPRINTER_RESIDENT_C_MAP) $@
 $(SPRINTER_BUILD_DIR)/stj_image.bin: $(SPRINTER_STJ_SRC) $(SPRINTER_C_HEADERS) asm/sprinter/zcc/stj_crt0.asm asm/sprinter/zcc/stj_dss.inc $(SPRINTER_BUILD_DIR)/stj_defs.asm $(SPRINTER_PLATFORM_DEFS_ASM)
-	$(ZCC) +pps -clib=default -SO3 -Isrc -I$(SPRINTER_GENERATED_DIR) -Ca-I$(SPRINTER_GENERATED_DIR) \
+	$(ZCC) +pps -clib=default -SO3 -I$(SPRINTER_COMPAT_DIR) -Isrc -I$(SPRINTER_GENERATED_DIR) -Ca-I$(SPRINTER_GENERATED_DIR) \
 		-DNETCHESSZX_SPRINTER -DNETCHESSZX_FIXED_LOW_RAM -DSPRINTER_STJ_REPLAY \
 		-crt0=asm/sprinter/zcc/stj_crt0 -m -o $@ $(SPRINTER_STJ_SRC) \
 		$(SPRINTER_BUILD_DIR)/stj_defs.asm $(SPRINTER_PLATFORM_DEFS_ASM)
@@ -2384,7 +3157,7 @@ SPRINTER_RECOVERY_SRC := src/sprinter/recovery_store.c src/sprinter/resume_sprin
 $(SPRINTER_BUILD_DIR)/recovery_defs.asm: tools/gen_sprinter_stj_defs.py tools/gen_sprinter_cold_defs.py $(SPRINTER_RESIDENT_C_BIN)
 	$(PYTHON) tools/gen_sprinter_stj_defs.py recovery $(SPRINTER_RESIDENT_C_MAP) $@
 $(SPRINTER_BUILD_DIR)/recovery_image.bin: $(SPRINTER_RECOVERY_SRC) $(SPRINTER_C_HEADERS) asm/sprinter/zcc/recovery_crt0.asm asm/sprinter/zcc/stj_dss.inc $(SPRINTER_BUILD_DIR)/recovery_defs.asm $(SPRINTER_PLATFORM_DEFS_ASM)
-	$(ZCC) +pps -clib=default -SO3 -Isrc -I$(SPRINTER_GENERATED_DIR) -Ca-I$(SPRINTER_GENERATED_DIR) \
+	$(ZCC) +pps -clib=default -SO3 -I$(SPRINTER_COMPAT_DIR) -Isrc -I$(SPRINTER_GENERATED_DIR) -Ca-I$(SPRINTER_GENERATED_DIR) \
 		-DNETCHESSZX_SPRINTER -DNETCHESSZX_FIXED_LOW_RAM \
 		-crt0=asm/sprinter/zcc/recovery_crt0 -m -o $@ $(SPRINTER_RECOVERY_SRC) \
 		$(SPRINTER_BUILD_DIR)/recovery_defs.asm $(SPRINTER_PLATFORM_DEFS_ASM)
@@ -2392,9 +3165,9 @@ $(SPRINTER_BUILD_DIR)/recovery_page.bin: $(SPRINTER_BUILD_DIR)/recovery_image.bi
 	$(PYTHON) tools/make_sprinter_cold_page.py --image $< --output $@
 
 SPRINTER_SETUP_HOST_SRC := tests/sprinter/host/test_setup.c src/sprinter/setup_model.c \
-                          src/common/protocol/platform_protocol.c src/spectrum/transport/mqtt_min.c
-$(SPRINTER_BUILD_DIR)/test_setup: $(SPRINTER_SETUP_HOST_SRC) src/sprinter/setup_sprinter.c src/sprinter/setup_model.h src/sprinter/setup_sprinter.h src/sprinter/ui_sprinter.h src/sprinter/identity.c src/sprinter/identity.h src/common/protocol/platform_protocol.h src/spectrum/transport/mqtt_min.h | $(SPRINTER_BUILD_DIR)
-	$(CC) $(CFLAGS) -DNETCHESSZX_SPRINTER -D__z88dk_fastcall= -I$(SPRINTER_GENERATED_DIR) $(SPRINTER_SETUP_HOST_SRC) -o $@
+                          $(SPRINTER_COMPAT_DIR)/common/protocol/platform_protocol.c $(SPRINTER_COMPAT_DIR)/spectrum/transport/mqtt_min.c
+$(SPRINTER_BUILD_DIR)/test_setup: $(SPRINTER_SETUP_HOST_SRC) src/sprinter/setup_sprinter.c src/sprinter/setup_model.h src/sprinter/setup_sprinter.h src/sprinter/ui_sprinter.h src/sprinter/identity.c src/sprinter/identity.h $(SPRINTER_COMPAT_DIR)/common/protocol/platform_protocol.h $(SPRINTER_COMPAT_DIR)/spectrum/transport/mqtt_min.h | $(SPRINTER_BUILD_DIR)
+	$(CC) -I$(SPRINTER_COMPAT_DIR) $(CFLAGS) -DNETCHESSZX_SPRINTER -D__z88dk_fastcall= -I$(SPRINTER_GENERATED_DIR) $(SPRINTER_SETUP_HOST_SRC) -o $@
 sprinter-setup-test: $(SPRINTER_BUILD_DIR)/test_setup
 	$(SPRINTER_BUILD_DIR)/test_setup
 sprinter-host-test: sprinter-setup-test
@@ -2442,7 +3215,7 @@ SPRINTER_STJ_HOST_SRC := tests/sprinter/host/test_stj_store.c src/sprinter/stj_s
                          src/sprinter/stj_format.c src/sprinter/recovery_store.c \
                          src/common/savegame/journal.c
 $(SPRINTER_BUILD_DIR)/test_stj_store: $(SPRINTER_STJ_HOST_SRC) $(SPRINTER_C_HEADERS) | $(SPRINTER_BUILD_DIR)
-	$(CC) $(CFLAGS) -DNETCHESSZX_HOST_TEST -D__z88dk_fastcall= $(SPRINTER_STJ_HOST_SRC) -o $@
+	$(CC) -I$(SPRINTER_COMPAT_DIR) $(CFLAGS) -DNETCHESSZX_HOST_TEST -D__z88dk_fastcall= $(SPRINTER_STJ_HOST_SRC) -o $@
 .PHONY: sprinter-stj-host-test
 sprinter-stj-host-test: $(SPRINTER_BUILD_DIR)/test_stj_store
 	$(SPRINTER_BUILD_DIR)/test_stj_store

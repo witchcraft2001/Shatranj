@@ -1,78 +1,38 @@
 #include "spectrum/config/session.h"
 #include "spectrum/lowram_map.h"
 
-#define NETCHESSZX_DEFAULT_COLOR NETCHESSZX_COLOR_WHITE
-
-uint8_t netchesszx_session_role = NETCHESSZX_SESSION_ROLE_HOST;
-uint8_t netchesszx_transport = NETCHESSZX_TRANSPORT_MQTT;
-uint8_t netchesszx_local_color = NETCHESSZX_DEFAULT_COLOR;
-uint8_t netchesszx_host_color = NETCHESSZX_DEFAULT_COLOR;
-uint8_t netchesszx_host_color_ready = 1u;
 uint8_t netchesszx_notation = NETCHESSZX_NOTATION_COORD;
 uint8_t netchesszx_movement_hints = 0u;
 uint8_t netchesszx_board_theme_index = 0u;
 uint8_t netchesszx_piece_set_index = NETCHESSZX_PIECE_SET_STD;
 uint8_t netchesszx_board_light_attr = 0x38u;
 uint8_t netchesszx_board_dark_attr = 0x07u;
-uint16_t netchesszx_mqtt_session_id = 0u;
-#if defined(NETCHESSZX_FIXED_LOW_RAM) && !defined(NETCHESSZX_SPRINTER)
+#if defined(NETCHESSZX_FIXED_LOW_RAM)
 __at(NETCHESSZX_LOWRAM_HINTED_ROWS_ADDR) uint8_t netchesszx_hinted_rows[8];
-#elif !defined(NETCHESSZX_FIXED_LOW_RAM)
+#else
 uint8_t netchesszx_hinted_rows[8];
 #endif
-/* Sprinter: netchesszx_hinted_rows is a raw-pointer macro (session.h), no
-   storage declaration here -- see that header's own comment. */
-void netchesszx_session_configure(uint8_t role,
-                                  uint8_t transport,
-                                  uint8_t host_color)
-{
-    if (role != NETCHESSZX_SESSION_ROLE_JOIN) {
-        role = NETCHESSZX_SESSION_ROLE_HOST;
-    }
-    if (host_color != NETCHESSZX_COLOR_BLACK) {
-        host_color = NETCHESSZX_COLOR_WHITE;
-    }
-
-    if (transport != NETCHESSZX_TRANSPORT_DIRECT) {
-        transport = NETCHESSZX_TRANSPORT_MQTT;
-    }
-
-    netchesszx_session_role = role;
-    netchesszx_transport = transport;
-    netchesszx_host_color = host_color;
-    netchesszx_local_color = (role == NETCHESSZX_SESSION_ROLE_HOST)
-                                  ? host_color
-                                  : (uint8_t)(host_color ^ 1u);
-    netchesszx_host_color_ready = 1u;
-}
-
-const char *netchesszx_session_start_text(void)
-{
-    if (netchesszx_transport_is_mqtt()) {
-        return netchesszx_text_game_start;
-    }
-    return netchesszx_local_is_white()
-               ? "GAME START WHITE=HOST"
-               : "GAME START WHITE=GUEST";
-}
-
-#ifndef NETCHESSZX_DIRECT_ONLY
-/* Sprinter (S8 step 8c) still resolves DIRECT host/port from the NETHOST/
-   NETPORT env vars at connect time (net_gate.asm's ng_env_nethost/
-   ng_env_netport, S7 step 1) -- netchesszx_direct_host/port below are
-   unused there, kept only because ZX/Next's SETUP overlay writes them.
-   MQTT host/port are the opposite: mutable there (session.h's own comment
-   on the #if defined(NETCHESSZX_SPRINTER) branch explains why), so the
-   initialiser is a plain strcpy-shaped byte loop, not a string literal a
-   const array could borrow storage from directly. */
-#if defined(NETCHESSZX_SPRINTER)
-char netchesszx_mqtt_host[NETCHESSZX_MQTT_HOST_MAX + 1u] = NETCHESSZX_MQTT_HOST;
-uint16_t netchesszx_mqtt_port = NETCHESSZX_MQTT_PORT;
-#else
 const char netchesszx_mqtt_host[] = NETCHESSZX_MQTT_HOST;
-const uint16_t netchesszx_mqtt_port = NETCHESSZX_MQTT_PORT;
-#endif
+/* AT+CIPSTART prefix/tail, a five-digit uint16_t port, and the NUL. */
+typedef char netchesszx_mqtt_host_size_check[
+    (sizeof(netchesszx_mqtt_host) - 1u + 27u <=
+     NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_SIZE)
+        ? 1
+        : -1];
 char netchesszx_mqtt_code[NETCHESSZX_MQTT_CODE_MAX + 1u];
+const uint16_t netchesszx_mqtt_port = NETCHESSZX_MQTT_PORT;
 char netchesszx_direct_host[NETCHESSZX_DIRECT_HOST_MAX + 1u] = "";
 uint16_t netchesszx_direct_port = NETCHESSZX_PORT;
+#if !defined(NETCHESSZX_FIXED_LOW_RAM)
+char netchesszx_player_name_line[NETCHESS_PROTO_NAME_LINE_SIZE] =
+    NETCHESS_PROTO_NAME_PREFIX;
+char netchesszx_peer_name[NETCHESS_PLAYER_NAME_SIZE];
 #endif
+/* The fixed low-RAM identity holds exactly the MNAME line and one name. */
+#if NETCHESSZX_LOWRAM_PLAYER_NAME_LINE_SIZE != NETCHESS_PROTO_NAME_LINE_SIZE || \
+    NETCHESSZX_LOWRAM_PEER_NAME_SIZE != NETCHESS_PLAYER_NAME_SIZE
+#error "low-RAM player identity sizes differ from the MNAME protocol"
+#endif
+int8_t netchesszx_timezone = NETCHESSZX_TIME_RTC;
+int8_t netchesszx_timezone_last = NETCHESSZX_TZ;
+uint8_t netchesszx_rtc_available = 0u;

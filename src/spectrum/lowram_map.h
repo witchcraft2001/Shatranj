@@ -1,58 +1,103 @@
 #ifndef NETCHESSZX_SPECTRUM_LOWRAM_MAP_H
 #define NETCHESSZX_SPECTRUM_LOWRAM_MAP_H
 
-#if defined(NETCHESSZX_SPRINTER)
-
-/* Sprinter (plan D3): same fixed-shared-address model as ZX/Next -- resident
-   C and each separately linked overlay .c must agree on these addresses out
-   of band, same reason RTC_PRESENT is fixed rather than EXTERNed (port.md
-   S5). The flat #4000-#BFFF resident has no 48K sysvars to dodge and no byte
-   budget tight enough to justify ZX's overlapping aliases (LAST_IP/
-   MQTT_PRESENCE packed inside STATUS), so buffers here sit back-to-back with
-   no aliasing. src/sprinter/fixed_layout.json's LOWRAM_* regions are the
-   actual source of truth; its own validator (gen_sprinter_layout.py, run by
-   the sprinter-layout-check build step) proves no overlap, so the ZX
-   branch's #error chain below is not duplicated for this one. */
-#include "fixed_layout.h"
-
-#define NETCHESSZX_LOWRAM_MOVE_LOG_ADDR SHATRANJ_SPRINTER_LOWRAM_MOVE_LOG_ADDR
-#define NETCHESSZX_LOWRAM_MOVE_LOG_SIZE SHATRANJ_SPRINTER_LOWRAM_MOVE_LOG_SIZE
-#define NETCHESSZX_LOWRAM_CHAT_LOG_ADDR SHATRANJ_SPRINTER_LOWRAM_CHAT_LOG_ADDR
-#define NETCHESSZX_LOWRAM_CHAT_LOG_SIZE SHATRANJ_SPRINTER_LOWRAM_CHAT_LOG_SIZE
-#define NETCHESSZX_LOWRAM_CLOCK_SAVE_ADDR SHATRANJ_SPRINTER_LOWRAM_CLOCK_SAVE_ADDR
-#define NETCHESSZX_LOWRAM_CLOCK_SAVE_SIZE SHATRANJ_SPRINTER_LOWRAM_CLOCK_SAVE_SIZE
-#define NETCHESSZX_LOWRAM_GAME_TIMER_SAVE_ADDR SHATRANJ_SPRINTER_LOWRAM_GAME_TIMER_SAVE_ADDR
-#define NETCHESSZX_LOWRAM_GAME_TIMER_SAVE_SIZE SHATRANJ_SPRINTER_LOWRAM_GAME_TIMER_SAVE_SIZE
-#define NETCHESSZX_LOWRAM_LOCAL_INPUT_ADDR SHATRANJ_SPRINTER_LOWRAM_LOCAL_INPUT_ADDR
-#define NETCHESSZX_LOWRAM_LOCAL_INPUT_SIZE SHATRANJ_SPRINTER_LOWRAM_LOCAL_INPUT_SIZE
-#define NETCHESSZX_LOWRAM_INPUT_HISTORY_ADDR SHATRANJ_SPRINTER_LOWRAM_INPUT_HISTORY_ADDR
-#define NETCHESSZX_LOWRAM_INPUT_HISTORY_SIZE SHATRANJ_SPRINTER_LOWRAM_INPUT_HISTORY_SIZE
-#define NETCHESSZX_LOWRAM_STATUS_ADDR SHATRANJ_SPRINTER_LOWRAM_STATUS_ADDR
-#define NETCHESSZX_LOWRAM_STATUS_SIZE SHATRANJ_SPRINTER_LOWRAM_STATUS_SIZE
-#define NETCHESSZX_LOWRAM_STATUS_TEXT_END (SHATRANJ_SPRINTER_LOWRAM_STATUS_END - 1)
-#define NETCHESSZX_LOWRAM_LAST_IP_ADDR SHATRANJ_SPRINTER_LOWRAM_LAST_IP_ADDR
-#define NETCHESSZX_LOWRAM_LAST_IP_SIZE SHATRANJ_SPRINTER_LOWRAM_LAST_IP_SIZE
-#define NETCHESSZX_LOWRAM_MQTT_PRESENCE_ADDR SHATRANJ_SPRINTER_LOWRAM_MQTT_PRESENCE_ADDR
-#define NETCHESSZX_LOWRAM_MQTT_PRESENCE_SIZE SHATRANJ_SPRINTER_LOWRAM_MQTT_PRESENCE_SIZE
-#define NETCHESSZX_LOWRAM_CHESS_BOARD_ADDR SHATRANJ_SPRINTER_LOWRAM_CHESS_BOARD_ADDR
-#define NETCHESSZX_LOWRAM_BOARD_CELL_COUNT 64u
-#define NETCHESSZX_LOWRAM_RULES_BOARD_ADDR SHATRANJ_SPRINTER_LOWRAM_RULES_BOARD_ADDR
-#define NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_ADDR SHATRANJ_SPRINTER_LOWRAM_OVERLAY_CONTEXT_ADDR
-#define NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_SIZE SHATRANJ_SPRINTER_LOWRAM_OVERLAY_CONTEXT_SIZE
-#define NETCHESSZX_LOWRAM_HINTED_ROWS_ADDR SHATRANJ_SPRINTER_LOWRAM_HINTED_ROWS_ADDR
-#define NETCHESSZX_LOWRAM_HINTED_ROWS_SIZE SHATRANJ_SPRINTER_LOWRAM_HINTED_ROWS_SIZE
-#define NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR SHATRANJ_SPRINTER_LOWRAM_OVERLAY_SCRATCH_ADDR
-#define NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_SIZE SHATRANJ_SPRINTER_LOWRAM_OVERLAY_SCRATCH_SIZE
-#define NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_END SHATRANJ_SPRINTER_LOWRAM_OVERLAY_SCRATCH_END
-#define NETCHESSZX_LOWRAM_RENDER_SHARED_ADDR SHATRANJ_SPRINTER_LOWRAM_RENDER_SHARED_ADDR
-
-#else /* ZX / Next: same physical 48K address space, one shared layout. */
-
 /* 0x5b00-0x5bff: ZX printer buffer, untouched by the ROM IM1 ISR and esxDOS.
    Reclaimed for the UART RX ring (exactly 256 bytes, ends right where the
    0x5c00 sysvars the ROM ISR does touch begin). */
 #define NETCHESSZX_LOWRAM_UART_RING_ADDR 0x5b00
 #define NETCHESSZX_LOWRAM_UART_RING_SIZE 0x100
+#ifdef NETCHESSZX_SPECTRANEXT
+#define NETCHESSZX_LOWRAM_UART_RING_ACTIVE 0u
+#else
+#define NETCHESSZX_LOWRAM_UART_RING_ACTIVE 1u
+#endif
+
+/* Spectranext does not run the Classic UART RX ring.  The XFS compatibility
+   adapter therefore owns a fixed 20-byte state block in the otherwise-unused
+   printer-buffer range.  Its 256-byte READDIR scratch deliberately occupies
+   the pre-existing ABOUT staging prefix and ends at the shared overlay
+   scratch boundary; ABOUT and XFS overlays never retain that range across a
+   call.  The assembler binding must pass these values to xfs_compat.asm. */
+#define NETCHESSZX_LOWRAM_SPXN_BSS_USER_ADDR 0x5b00u
+#define NETCHESSZX_LOWRAM_SPXN_BSS_USER_LIMIT 0x50u
+#define NETCHESSZX_LOWRAM_XFS_STATE_ADDR 0x5b50u
+#define NETCHESSZX_LOWRAM_XFS_STATE_SIZE 20u
+#define NETCHESSZX_LOWRAM_XFS_STATE_END \
+    (NETCHESSZX_LOWRAM_XFS_STATE_ADDR + \
+     NETCHESSZX_LOWRAM_XFS_STATE_SIZE)
+/* Spectranext transport state follows the XFS block and replaces the inactive
+   UART ring.  The native backend has no AT line buffer. */
+#define NETCHESSZX_LOWRAM_SPXN_NET_STATE_ADDR \
+    NETCHESSZX_LOWRAM_XFS_STATE_END
+#define NETCHESSZX_LOWRAM_SPXN_ACTIVE_LINK_ADDR \
+    NETCHESSZX_LOWRAM_SPXN_NET_STATE_ADDR
+#define NETCHESSZX_LOWRAM_SPXN_DIRECT_RX_ADDR \
+    (NETCHESSZX_LOWRAM_SPXN_ACTIVE_LINK_ADDR + 1u)
+#define NETCHESSZX_LOWRAM_SPXN_DIRECT_RX2_ADDR \
+    (NETCHESSZX_LOWRAM_SPXN_DIRECT_RX_ADDR + 48u)
+#define NETCHESSZX_LOWRAM_SPXN_DIRECT_COUNT_ADDR \
+    (NETCHESSZX_LOWRAM_SPXN_DIRECT_RX2_ADDR + 48u)
+#define NETCHESSZX_LOWRAM_SPXN_DIRECT_HEAD_ADDR \
+    (NETCHESSZX_LOWRAM_SPXN_DIRECT_COUNT_ADDR + 1u)
+#define NETCHESSZX_LOWRAM_SPXN_DIRECT_LEN_ADDR \
+    (NETCHESSZX_LOWRAM_SPXN_DIRECT_HEAD_ADDR + 1u)
+#define NETCHESSZX_LOWRAM_SPXN_DIRECT_DISCARD_ADDR \
+    (NETCHESSZX_LOWRAM_SPXN_DIRECT_LEN_ADDR + 1u)
+#define NETCHESSZX_LOWRAM_SPXN_DIRECT_CLOSED_ADDR \
+    (NETCHESSZX_LOWRAM_SPXN_DIRECT_DISCARD_ADDR + 1u)
+#define NETCHESSZX_LOWRAM_SPXN_ACTIVITY_ADDR \
+    (NETCHESSZX_LOWRAM_SPXN_DIRECT_CLOSED_ADDR + 1u)
+#define NETCHESSZX_LOWRAM_SPXN_FLAGS_ADDR \
+    (NETCHESSZX_LOWRAM_SPXN_ACTIVITY_ADDR + 1u)
+#define NETCHESSZX_LOWRAM_SPXN_MQTT_ID_ADDR \
+    (NETCHESSZX_LOWRAM_SPXN_FLAGS_ADDR + 1u)
+#define NETCHESSZX_LOWRAM_SPXN_MQTT_STREAM_LEN_ADDR \
+    (NETCHESSZX_LOWRAM_SPXN_MQTT_ID_ADDR + 2u)
+#define NETCHESSZX_LOWRAM_SPXN_MQTT_STREAM_ACTIVE_ADDR \
+    (NETCHESSZX_LOWRAM_SPXN_MQTT_STREAM_LEN_ADDR + 1u)
+#define NETCHESSZX_LOWRAM_SPXN_MQTT_QUEUE_COUNT_ADDR \
+    (NETCHESSZX_LOWRAM_SPXN_MQTT_STREAM_ACTIVE_ADDR + 1u)
+#define NETCHESSZX_LOWRAM_SPXN_MQTT_QUEUE_HEAD_ADDR \
+    (NETCHESSZX_LOWRAM_SPXN_MQTT_QUEUE_COUNT_ADDR + 1u)
+#define NETCHESSZX_LOWRAM_SPXN_MQTT_RESERVED_ADDR \
+    (NETCHESSZX_LOWRAM_SPXN_MQTT_QUEUE_HEAD_ADDR + 1u)
+#define NETCHESSZX_LOWRAM_SPXN_MQTT_KEEPALIVE_ADDR \
+    (NETCHESSZX_LOWRAM_SPXN_MQTT_RESERVED_ADDR + 2u)
+#define NETCHESSZX_LOWRAM_SPXN_DIRECT_3S_POLLS_ADDR \
+    (NETCHESSZX_LOWRAM_SPXN_MQTT_KEEPALIVE_ADDR + 2u)
+#define NETCHESSZX_LOWRAM_SPXN_NET_STATE_END \
+    (NETCHESSZX_LOWRAM_SPXN_DIRECT_3S_POLLS_ADDR + 1u)
+/* Spectranext MATCH link: the selection (DIRECT transport through the
+   firmware matchmaking menu), Setup's three-way LINK focus and whether the
+   firmware offers matchmaking at all, in the free printer-buffer tail after
+   the transport state. Literal addresses so the ASM mirror in
+   asm/app/link_match_layout.inc can be checked. */
+#define NETCHESSZX_LOWRAM_SPXN_LINK_MATCH_ADDR 0x5bd7u
+#define NETCHESSZX_LOWRAM_SPXN_LINK_FOCUS_ADDR 0x5bd8u
+#define NETCHESSZX_LOWRAM_SPXN_LINK_MATCH_OK_ADDR 0x5bd9u
+/* MATCH host lobby (DIRECT overlay, kept across its wait batches): the
+   mailbox phase (PAIRED after a game asks for MATCH leave on the next
+   listen), the pause before the next poll, the socket's hardware index and
+   the cartridge name to restore on cancel (empty restores a blank name; the
+   KEEP marker skips SET_NAME). The name is a ROM (operation 21) argument, so
+   it lives outside the overlay page. */
+#define NETCHESSZX_LOWRAM_SPXN_MATCH_PHASE_ADDR 0x5bdau
+#define NETCHESSZX_LOWRAM_SPXN_MATCH_TICKS_ADDR 0x5bdbu
+#define NETCHESSZX_LOWRAM_SPXN_MATCH_SOCKET_ADDR 0x5bdcu
+#define NETCHESSZX_LOWRAM_SPXN_MATCH_SAVED_NAME_ADDR 0x5bddu
+#define NETCHESSZX_LOWRAM_SPXN_MATCH_SAVED_NAME_SIZE 24u
+#define NETCHESSZX_LOWRAM_SPXN_LINK_END \
+    (NETCHESSZX_LOWRAM_SPXN_MATCH_SAVED_NAME_ADDR + \
+     NETCHESSZX_LOWRAM_SPXN_MATCH_SAVED_NAME_SIZE)
+#ifdef NETCHESSZX_NEXT_BANKING
+#define NETCHESSZX_LOWRAM_XFS_DIR_SCRATCH_ADDR 0x3b78u
+#else
+#define NETCHESSZX_LOWRAM_XFS_DIR_SCRATCH_ADDR 0x662bu
+#endif
+#define NETCHESSZX_LOWRAM_XFS_DIR_SCRATCH_SIZE 0x100u
+#define NETCHESSZX_LOWRAM_XFS_DIR_SCRATCH_END \
+    (NETCHESSZX_LOWRAM_XFS_DIR_SCRATCH_ADDR + \
+     NETCHESSZX_LOWRAM_XFS_DIR_SCRATCH_SIZE)
 #define NETCHESSZX_LOWRAM_MOVE_LOG_ADDR 0x5cb6
 #define NETCHESSZX_LOWRAM_MOVE_LOG_SIZE 0xe0
 #define NETCHESSZX_LOWRAM_CHAT_LOG_ADDR 0x5d96
@@ -65,10 +110,44 @@
 #define NETCHESSZX_LOWRAM_LOCAL_INPUT_SIZE 0x2b
 #define NETCHESSZX_LOWRAM_INPUT_HISTORY_ADDR 0x5edd
 #define NETCHESSZX_LOWRAM_INPUT_HISTORY_SIZE 0x40
+/* The status-line notice text (NETCHESSZX_NOTICE_TEXT_SIZE, gui.c) fills the
+   bytes between input history and the status buffer. */
+#define NETCHESSZX_LOWRAM_NOTICE_TEXT_ADDR 0x5f1du
+#define NETCHESSZX_LOWRAM_NOTICE_TEXT_SIZE 29u
+#define NETCHESSZX_LOWRAM_NOTICE_TEXT_END \
+    (NETCHESSZX_LOWRAM_NOTICE_TEXT_ADDR + NETCHESSZX_LOWRAM_NOTICE_TEXT_SIZE)
+/* Player identity: the local "MNAME <name>" advisory line (17 bytes; CONFIG
+   loads the name, Setup rebuilds the prefix) and the peer's accepted name
+   (11 bytes, cleared with the peer). Classic and Spectranext use the slack
+   between the MQTT stream (0x64fa + 223) and the MQTT packet/ABOUT work;
+   Next follows the timer-roll arena in its permanent MMU1 page. Neither
+   survives power-off; neither costs resident BSS. check_lowmem_layout.py
+   proves the linked neighbours on every build. */
+#ifdef NETCHESSZX_NEXT_BANKING
+#define NETCHESSZX_LOWRAM_PLAYER_NAME_LINE_ADDR 0x3f2au
+#else
+#define NETCHESSZX_LOWRAM_PLAYER_NAME_LINE_ADDR 0x65d9u
+#endif
+#define NETCHESSZX_LOWRAM_PLAYER_NAME_LINE_SIZE 17u
+#define NETCHESSZX_LOWRAM_PEER_NAME_ADDR \
+    (NETCHESSZX_LOWRAM_PLAYER_NAME_LINE_ADDR + \
+     NETCHESSZX_LOWRAM_PLAYER_NAME_LINE_SIZE)
+#define NETCHESSZX_LOWRAM_PEER_NAME_SIZE 11u
+#define NETCHESSZX_LOWRAM_PEER_NAME_END \
+    (NETCHESSZX_LOWRAM_PEER_NAME_ADDR + NETCHESSZX_LOWRAM_PEER_NAME_SIZE)
+/* Current-game statistics: timing (19), single-move undo (9), captures (5);
+   see common/chess/game_stats.h. Classic ends exactly at the transient
+   MQTT/ABOUT buffer, 0x6616 (that buffer ends 0x67f2, below the slot). */
+#define NETCHESSZX_LOWRAM_GAME_STATS_ADDR NETCHESSZX_LOWRAM_PEER_NAME_END
+#define NETCHESSZX_LOWRAM_GAME_STATS_SIZE 33u
+#define NETCHESSZX_LOWRAM_GAME_STATS_END \
+    (NETCHESSZX_LOWRAM_GAME_STATS_ADDR + NETCHESSZX_LOWRAM_GAME_STATS_SIZE)
 #define NETCHESSZX_LOWRAM_STATUS_ADDR 0x5f3a
 #define NETCHESSZX_LOWRAM_STATUS_SIZE 0x26
 #define NETCHESSZX_LOWRAM_STATUS_TEXT_END 0x5f5f
 #define NETCHESSZX_LOWRAM_LAST_IP_ADDR NETCHESSZX_LOWRAM_STATUS_ADDR
+/* Bytes 0..16 hold the NUL-terminated IPv4 text; byte 17 is the transient
+   Next hard-reset budget shared by one connection attempt. */
 #define NETCHESSZX_LOWRAM_LAST_IP_SIZE 18u
 #define NETCHESSZX_LOWRAM_MQTT_PRESENCE_ADDR \
     (NETCHESSZX_LOWRAM_LAST_IP_ADDR + NETCHESSZX_LOWRAM_LAST_IP_SIZE)
@@ -80,20 +159,68 @@
 #define NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_SIZE 8u
 #define NETCHESSZX_LOWRAM_HINTED_ROWS_ADDR 0x5ff0
 #define NETCHESSZX_LOWRAM_HINTED_ROWS_SIZE 8u
+#define NETCHESSZX_LOWRAM_GUI_STATE_ADDR 0x5ff8u
+#define NETCHESSZX_LOWRAM_NOTICE_TICKS_ADDR \
+    NETCHESSZX_LOWRAM_GUI_STATE_ADDR
+#define NETCHESSZX_LOWRAM_NOTICE_ERROR_ADDR \
+    (NETCHESSZX_LOWRAM_NOTICE_TICKS_ADDR + 1u)
+#define NETCHESSZX_LOWRAM_NOTICE_SUCCESS_ADDR \
+    (NETCHESSZX_LOWRAM_NOTICE_ERROR_ADDR + 1u)
+#define NETCHESSZX_LOWRAM_LAST_PLY_SEEN_ADDR \
+    (NETCHESSZX_LOWRAM_NOTICE_SUCCESS_ADDR + 1u)
+#define NETCHESSZX_LOWRAM_MOVE_LINE_COUNT_ADDR \
+    (NETCHESSZX_LOWRAM_LAST_PLY_SEEN_ADDR + 2u)
+#define NETCHESSZX_LOWRAM_CHAT_LINE_COUNT_ADDR \
+    (NETCHESSZX_LOWRAM_MOVE_LINE_COUNT_ADDR + 1u)
+#define NETCHESSZX_LOWRAM_GUI_STATE_END \
+    (NETCHESSZX_LOWRAM_CHAT_LINE_COUNT_ADDR + 1u)
 
 /* Shared only by the currently loaded overlay. ABOUT input and Next sprite
    staging reuse adjacent/overlapping bytes outside overlay-call lifetime;
    no overlay may retain this pointer after returning to resident code. */
+#ifdef NETCHESSZX_NEXT_BANKING
+#define NETCHESSZX_NEXT_OVERLAY_SCRATCH_ADDR 0x3c78u
+#define NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR \
+    NETCHESSZX_NEXT_OVERLAY_SCRATCH_ADDR
+#else
 #define NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR 0x672bu
+#endif
 #define NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_SIZE 160u
 #define NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_END \
     (NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR + \
      NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_SIZE)
 
-#endif /* NETCHESSZX_SPRINTER */
+/* Nibble-blit state, a persistent 5-byte menu-label cache and one 8-byte
+   strip. Classic/Spectranext reuse ABOUT's dead post-load tail; Next follows
+   its transient 512-byte palette stage. */
+#ifdef NETCHESSZX_NEXT_BANKING
+#define NETCHESSZX_LOWRAM_TIMER_ROLL_ADDR 0x3f18u
+#else
+#define NETCHESSZX_LOWRAM_TIMER_ROLL_ADDR 0x67cbu
+#endif
+#define NETCHESSZX_LOWRAM_TIMER_ROLL_SIZE 18u
+#define NETCHESSZX_LOWRAM_TIMER_ROLL_END \
+    (NETCHESSZX_LOWRAM_TIMER_ROLL_ADDR + NETCHESSZX_LOWRAM_TIMER_ROLL_SIZE)
 
-/* Derived *_END macros: pure arithmetic on the ADDR/SIZE pair each platform
-   branch above defines, so this section is shared instead of duplicated. */
+/* Independent roll phases, the 16-bit hardware-frame anchor, TURN fractional
+   origin and the three-byte top-menu state fill the pre-hints gap. */
+#define NETCHESSZX_LOWRAM_TIMER_ROLL_STATE_ADDR 0x5fe8u
+#define NETCHESSZX_LOWRAM_TIMER_ROLL_STATE_SIZE 8u
+#define NETCHESSZX_LOWRAM_TIMER_ROLL_STATE_END \
+    (NETCHESSZX_LOWRAM_TIMER_ROLL_STATE_ADDR + \
+     NETCHESSZX_LOWRAM_TIMER_ROLL_STATE_SIZE)
+#define NETCHESSZX_LOWRAM_TIME_LAST_FRAME_ADDR 0x5feau
+#define NETCHESSZX_LOWRAM_TIME_MOVE_PHASE_ADDR 0x5fecu
+#define NETCHESSZX_LOWRAM_MENU_VISIBLE_ADDR 0x5fedu
+#define NETCHESSZX_LOWRAM_MENU_FOCUS_ADDR 0x5feeu
+#define NETCHESSZX_LOWRAM_MENU_ITEM_ADDR 0x5fefu
+
+/* DIRECT reuses the inactive MQTT stream.  Two bytes retain the unread
+   suffix position; the following 160 bytes stage one cartridge recv. */
+#define NETCHESSZX_LOWRAM_SPXN_DIRECT_PENDING_CURSOR_ADDR 0x652bu
+#define NETCHESSZX_LOWRAM_SPXN_DIRECT_PENDING_LENGTH_ADDR 0x652cu
+#define NETCHESSZX_LOWRAM_SPXN_DIRECT_PENDING_DATA_ADDR 0x652du
+
 #define NETCHESSZX_LOWRAM_MOVE_LOG_END \
     (NETCHESSZX_LOWRAM_MOVE_LOG_ADDR + NETCHESSZX_LOWRAM_MOVE_LOG_SIZE)
 #define NETCHESSZX_LOWRAM_CHAT_LOG_END \
@@ -123,14 +250,47 @@
 #define NETCHESSZX_LOWRAM_HINTED_ROWS_END \
     (NETCHESSZX_LOWRAM_HINTED_ROWS_ADDR + NETCHESSZX_LOWRAM_HINTED_ROWS_SIZE)
 
-#ifndef NETCHESSZX_SPRINTER
-/* ZX/Next-specific packing contract: these buffers alias each other to fit
-   the 48K budget (LAST_IP/MQTT_PRESENCE inside STATUS, etc.). Sprinter lays
-   the same buffers out back-to-back with no aliasing (see the branch above),
-   so these adjacency/overlap assertions do not apply there; its own layout
-   is instead proven by src/sprinter/fixed_layout.json's generic validator. */
-#if (NETCHESSZX_LOWRAM_UART_RING_ADDR + NETCHESSZX_LOWRAM_UART_RING_SIZE) > 0x5c00
+#if NETCHESSZX_LOWRAM_UART_RING_ACTIVE && \
+    (NETCHESSZX_LOWRAM_UART_RING_ADDR + NETCHESSZX_LOWRAM_UART_RING_SIZE) > 0x5c00
 #error "low-RAM UART ring overlaps ROM sysvars"
+#endif
+#if NETCHESSZX_LOWRAM_XFS_STATE_END > 0x5c00u
+#error "low-RAM XFS state overlaps ROM sysvars"
+#endif
+#if NETCHESSZX_LOWRAM_SPXN_BSS_USER_ADDR + \
+    NETCHESSZX_LOWRAM_SPXN_BSS_USER_LIMIT > \
+    NETCHESSZX_LOWRAM_XFS_STATE_ADDR
+#error "low-RAM Spectranext bss_user reservation overlaps XFS state"
+#endif
+#if NETCHESSZX_LOWRAM_SPXN_NET_STATE_ADDR != \
+    NETCHESSZX_LOWRAM_XFS_STATE_END
+#error "low-RAM Spectranext state must follow XFS state"
+#endif
+#if NETCHESSZX_LOWRAM_SPXN_NET_STATE_END > 0x5c00u
+#error "low-RAM Spectranext state overlaps ROM sysvars"
+#endif
+#if NETCHESSZX_LOWRAM_SPXN_LINK_MATCH_ADDR != \
+    NETCHESSZX_LOWRAM_SPXN_NET_STATE_END || \
+    NETCHESSZX_LOWRAM_SPXN_MATCH_PHASE_ADDR != \
+    (NETCHESSZX_LOWRAM_SPXN_LINK_MATCH_OK_ADDR + 1u) || \
+    NETCHESSZX_LOWRAM_SPXN_MATCH_TICKS_ADDR != \
+    (NETCHESSZX_LOWRAM_SPXN_MATCH_PHASE_ADDR + 1u) || \
+    NETCHESSZX_LOWRAM_SPXN_MATCH_SOCKET_ADDR != \
+    (NETCHESSZX_LOWRAM_SPXN_MATCH_TICKS_ADDR + 1u) || \
+    NETCHESSZX_LOWRAM_SPXN_MATCH_SAVED_NAME_ADDR != \
+    (NETCHESSZX_LOWRAM_SPXN_MATCH_SOCKET_ADDR + 1u) || \
+    NETCHESSZX_LOWRAM_SPXN_LINK_END > 0x5c00u
+#error "low-RAM Spectranext MATCH link state must follow the transport state"
+#endif
+#if NETCHESSZX_LOWRAM_XFS_DIR_SCRATCH_END != \
+    NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR
+#error "low-RAM XFS scratch must end at overlay scratch"
+#endif
+#if (NETCHESSZX_LOWRAM_XFS_STATE_ADDR < \
+     NETCHESSZX_LOWRAM_XFS_DIR_SCRATCH_END) && \
+    (NETCHESSZX_LOWRAM_XFS_DIR_SCRATCH_ADDR < \
+     NETCHESSZX_LOWRAM_XFS_STATE_END)
+#error "low-RAM XFS state overlaps directory scratch"
 #endif
 #if NETCHESSZX_LOWRAM_MOVE_LOG_END > NETCHESSZX_LOWRAM_CHAT_LOG_ADDR
 #error "low-RAM move log overlaps chat log"
@@ -153,6 +313,24 @@
 #if NETCHESSZX_LOWRAM_INPUT_HISTORY_END > NETCHESSZX_LOWRAM_STATUS_ADDR
 #error "low-RAM input history overlaps status buffer"
 #endif
+#if NETCHESSZX_LOWRAM_INPUT_HISTORY_END != NETCHESSZX_LOWRAM_NOTICE_TEXT_ADDR
+#error "low-RAM notice text must follow input history"
+#endif
+#if NETCHESSZX_LOWRAM_NOTICE_TEXT_END != NETCHESSZX_LOWRAM_STATUS_ADDR
+#error "low-RAM notice text must end at the status buffer"
+#endif
+#ifdef NETCHESSZX_NEXT_BANKING
+#if NETCHESSZX_LOWRAM_PLAYER_NAME_LINE_ADDR != NETCHESSZX_LOWRAM_TIMER_ROLL_END
+#error "Next player identity must follow the timer-roll arena"
+#endif
+#if NETCHESSZX_LOWRAM_PEER_NAME_END > 0x4000u
+#error "Next player identity exceeds the permanent low-RAM page"
+#endif
+#else
+#if NETCHESSZX_LOWRAM_PEER_NAME_END > NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR
+#error "player identity overlaps overlay scratch"
+#endif
+#endif
 #if NETCHESSZX_LOWRAM_STATUS_TEXT_END + 1 != NETCHESSZX_LOWRAM_STATUS_END
 #error "low-RAM status text end must be final status byte"
 #endif
@@ -174,12 +352,52 @@
 #if NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_END > NETCHESSZX_LOWRAM_HINTED_ROWS_ADDR
 #error "low-RAM overlay context overlaps hinted rows"
 #endif
-#if NETCHESSZX_LOWRAM_HINTED_ROWS_END > 0x6000
-#error "low-RAM hinted rows exceed reserved page"
+#if NETCHESSZX_LOWRAM_OVERLAY_CONTEXT_END != \
+    NETCHESSZX_LOWRAM_TIMER_ROLL_STATE_ADDR
+#error "timer roll state must follow the overlay context"
 #endif
-#if NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_END > 0x6800u
+#if NETCHESSZX_LOWRAM_TIMER_ROLL_STATE_END > NETCHESSZX_LOWRAM_HINTED_ROWS_ADDR
+#error "timer roll state overlaps hinted rows"
+#endif
+#if NETCHESSZX_LOWRAM_TIME_MOVE_PHASE_ADDR + 1 != \
+    NETCHESSZX_LOWRAM_MENU_VISIBLE_ADDR
+#error "top-menu state must follow the TURN phase"
+#endif
+#if NETCHESSZX_LOWRAM_MENU_VISIBLE_ADDR + 1 != \
+    NETCHESSZX_LOWRAM_MENU_FOCUS_ADDR || \
+    NETCHESSZX_LOWRAM_MENU_FOCUS_ADDR + 1 != \
+    NETCHESSZX_LOWRAM_MENU_ITEM_ADDR || \
+    NETCHESSZX_LOWRAM_MENU_ITEM_ADDR + 1 != \
+    NETCHESSZX_LOWRAM_HINTED_ROWS_ADDR
+#error "top-menu state must fill the fixed low-RAM gap"
+#endif
+#if NETCHESSZX_LOWRAM_HINTED_ROWS_END != NETCHESSZX_LOWRAM_GUI_STATE_ADDR
+#error "low-RAM GUI state must follow hinted rows"
+#endif
+#if NETCHESSZX_LOWRAM_GUI_STATE_END != 0x5fffu
+#error "low-RAM GUI state must end at reserved-page limit"
+#endif
+#ifdef NETCHESSZX_NEXT_BANKING
+#define NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_LIMIT 0x3d18u
+#else
+#define NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_LIMIT 0x6800u
+#endif
+#if NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_END > \
+    NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_LIMIT
 #error "overlay-only scratch overlaps overlay code slot"
 #endif
-#endif /* NETCHESSZX_SPRINTER */
+#ifdef NETCHESSZX_NEXT_BANKING
+#if NETCHESSZX_LOWRAM_TIMER_ROLL_END > 0x4000u
+#error "timer roll arena exceeds the permanent low-RAM page"
+#endif
+#else
+#if NETCHESSZX_LOWRAM_TIMER_ROLL_ADDR != \
+    NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_END
+#error "timer roll arena must follow overlay scratch"
+#endif
+#if NETCHESSZX_LOWRAM_TIMER_ROLL_END > 0x6800u
+#error "timer roll arena overlaps the Classic overlay slot"
+#endif
+#endif
 
 #endif

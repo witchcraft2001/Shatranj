@@ -11,41 +11,45 @@
 #include <QDateTime>
 #include <QDialog>
 #include <QElapsedTimer>
+#include <QFileDialog>
 #include <QEvent>
-#include <QEventLoop>
 #include <QFileInfo>
 #include <QFont>
+#include <QFontMetrics>
 #include <QGridLayout>
 #include <QHash>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QIcon>
-#include <QImage>
 #include <QKeyEvent>
 #include <QLabel>
-#include <QLinearGradient>
 #include <QLineEdit>
 #include <QLocale>
 #include <QMainWindow>
 #include <QMenu>
 #include <QMessageBox>
-#include <QMouseEvent>
 #include <QNetworkInterface>
 #include <QPainter>
-#include <QPainterPath>
 #include <QPixmap>
 #include <QPlainTextEdit>
+#include <QMenuBar>
+#include <QShortcut>
+#include <QPoint>
 #include <QPointer>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QRandomGenerator>
+#include <QRegularExpression>
+#include <QRegularExpressionValidator>
 #include <QScrollBar>
 #include <QSettings>
 #include <QSet>
+#include <QShowEvent>
 #include <QSize>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStackedWidget>
+#include <QStandardPaths>
 #include <QStatusBar>
 #include <QString>
 #include <QStringList>
@@ -76,6 +80,8 @@
 
 extern "C" {
 #include "common/chess/position.h"
+#include "common/chess/game_stats.h"
+#include "common/protocol/platform_protocol.h"
 #include "common/savegame/savegame_wire.h"
 #include "common/chess/rules_compact.h"
 #include "common/session/session.h"
@@ -83,32 +89,42 @@ extern "C" {
 #include "common/chess/legal.h"
 #include "common/ui_messages.h"
 #include "app_banner.h"
+#include "board_widget.h"
 #include "chess_helpers.h"
+#include "command_input_widget.h"
 #include "desktop_session_controller.h"
 #include "desktop_transport_codec.h"
-#ifdef Q_OS_MACOS
-#include "mac_window_chrome.h"
-#endif
+#include "engine_player.h"
+#include "help_window.h"
+#include "preferences.h"
+#include "preferences_dialog.h"
 #include "piece_renderer.h"
+#include "window_chrome.h"
 #include "save_game_store.h"
+#include "ui_theme.h"
 
 namespace {
 using namespace PieceRenderer;
 
-constexpr int kBoardSquareSize = 52;
-constexpr int kBoardCoordSize = 24;
-constexpr int kPieceIconSize = 50;
 constexpr int kActionButtonWidth = 100;
 constexpr int kSidePanelWidth = 340;
 constexpr int kChatTextMax = SESSION_CHAT_TEXT_MAX;
-constexpr int kSpectrumFrameMs = 20;
-constexpr int kPieceRevealStepMs = 5 * kSpectrumFrameMs;
-constexpr int kPieceRevealMiddlePauseMs = 3 * kSpectrumFrameMs;
 // A TCP listener may exist before the remote app is ready for its DIRECT handshake.
 constexpr const char *kAppVersion = NETCHESSZX_APP_VERSION;
 constexpr const char *kDirectHostBusyStatus = "Host busy";
 constexpr qint64 kUiStallWarnMs = 2500;
 constexpr qint64 kMoveSendWarnMs = 250;
+constexpr int kEngineMoveTimeMs = 800;
+// Restarts of a dead engine before it answers again; reset by each answer.
+constexpr int kEngineRestartLimit = 1;
+// Pause between attempts to announce the engine while the core refuses CHAT.
+constexpr int kEngineAnnounceRetryMs = 1000;
+// Takeback, draw offers and resignation belong to the engine's side, not to
+// the operator: refused while Stockfish plays.
+constexpr char kBotControlsRefused[] = "Not while Stockfish plays";
+// Peer rejections of the engine's move in one position before it stops asking.
+constexpr int kEngineRejectLimit = 3;
+using Preferences::kBotName;
 constexpr qint64 kMaxClockSeconds = 359999; // 99h59m59s ceiling for save-slot elapsed clock
 constexpr uint8_t kMqttLinkId = 1u;
 constexpr int kMqttBufferedPublishMax = 8;
@@ -120,31 +136,10 @@ struct MqttBufferedPublish {
     bool retained = false;
 };
 
-static QStringList directIpHistoryWithImpl(const QStringList &history,
-                                           const QString &host)
-{
-    QStringList result;
-    const auto append = [&result](const QString &candidate) {
-        const QString ip = candidate.trimmed();
-        if (ChessHelpers::isDirectIpSyntaxOk(ip) && !result.contains(ip)) {
-            result.append(ip);
-        }
-    };
-
-    append(host);
-    for (const QString &ip : history) {
-        if (result.size() >= kDirectIpHistoryMax) {
-            break;
-        }
-        append(ip);
-    }
-    return result;
-}
-
 static QIcon directIpHistoryIcon()
 {
     QPixmap pixmap(16, 16);
-    const QColor color(QStringLiteral("#00d7ff"));
+    const QColor color(QStringLiteral(SHZ_ACCENT));
 
     pixmap.fill(Qt::transparent);
     QPainter painter(&pixmap);
@@ -156,13 +151,97 @@ static QIcon directIpHistoryIcon()
     return QIcon(pixmap);
 }
 
-static QByteArray mqttClientIdForImpl(bool host, quint64 nonce)
+static QIcon sessionActionIcon(const char *kind)
 {
-    return QStringLiteral("PC%1%2")
-        .arg(host ? QLatin1Char('H') : QLatin1Char('J'))
-        .arg(nonce, 16, 16, QLatin1Char('0'))
-        .toUpper()
-        .toLatin1();
+    QPixmap pixmap(16, 16);
+    const QColor color(QStringLiteral(SHZ_ACCENT));
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(QPen(color, 1.6, Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin));
+    painter.setBrush(Qt::NoBrush);
+    if (std::strcmp(kind, "takeback") == 0) {
+        painter.drawLine(QPointF(12.5, 4.5), QPointF(12.5, 10.5));
+        painter.drawLine(QPointF(12.5, 10.5), QPointF(4.5, 10.5));
+        QPolygonF head;
+        head << QPointF(4.5, 10.5) << QPointF(8.0, 7.5) << QPointF(8.0, 13.5);
+        painter.setBrush(color);
+        painter.setPen(Qt::NoPen);
+        painter.drawPolygon(head);
+    } else if (std::strcmp(kind, "reset") == 0) {
+        QRectF arc(3.0, 3.0, 10.0, 10.0);
+        painter.drawArc(arc, 50 * 16, 260 * 16);
+        QPolygonF head;
+        head << QPointF(11.5, 3.0) << QPointF(15.0, 6.5) << QPointF(9.5, 6.5);
+        painter.setBrush(color);
+        painter.setPen(Qt::NoPen);
+        painter.drawPolygon(head);
+    } else {
+        painter.drawLine(QPointF(3.5, 6.0), QPointF(12.5, 6.0));
+        painter.drawLine(QPointF(3.5, 10.0), QPointF(12.5, 10.0));
+    }
+    return QIcon(pixmap);
+}
+
+// Three rising bars: dim while the statistics are hidden, accent while shown.
+static QIcon gameStatsIcon()
+{
+    QIcon icon;
+    for (const bool shown : {false, true}) {
+        QPixmap pixmap(16, 16);
+        const QColor color(QLatin1String(shown ? SHZ_ACCENT : SHZ_TEXT_DIM));
+        pixmap.fill(Qt::transparent);
+        QPainter painter(&pixmap);
+        painter.fillRect(2, 9, 3, 4, color);
+        painter.fillRect(7, 6, 3, 7, color);
+        painter.fillRect(12, 3, 3, 10, color);
+        icon.addPixmap(pixmap, QIcon::Normal, shown ? QIcon::On : QIcon::Off);
+    }
+    return icon;
+}
+
+static uint8_t localMachinePlatform()
+{
+#if defined(Q_OS_MACOS)
+    return NETCHESS_PLAT_MAC;
+#elif defined(Q_OS_LINUX)
+    return NETCHESS_PLAT_LNX;
+#elif defined(Q_OS_WIN)
+    return NETCHESS_PLAT_PC;
+#else
+    return NETCHESS_PLAT_UNKNOWN;
+#endif
+}
+
+static QByteArray localMachPayload()
+{
+    char text[16];
+
+    if (!netchess_proto_format_mach(text, sizeof(text),
+                                    localMachinePlatform())) {
+        return QByteArray();
+    }
+    return QByteArray(text);
+}
+
+static QString normalizedPlayerName(const QString &text)
+{
+    const QByteArray name = text.trimmed().toUpper().toLatin1();
+
+    return netchess_player_name_valid(name.constData())
+               ? QString::fromLatin1(name)
+               : QString();
+}
+
+static QByteArray localNamePayload(const QString &name)
+{
+    char text[NETCHESS_PROTO_NAME_LINE_SIZE];
+    const QByteArray latin = name.toLatin1();
+
+    if (!netchess_proto_format_name(text, sizeof(text), latin.constData())) {
+        return QByteArray();
+    }
+    return QByteArray(text);
 }
 
 static bool isSessionControlCommand(const QString &command)
@@ -199,39 +278,98 @@ static QMessageBox::StandardButton askQuestion(
 static QString appStyleSheet()
 {
     return QStringLiteral(
-        "QMainWindow, QWidget { background:#1b1b25; color:#f1f3f6;"
-        " font:10pt \"Segoe UI\"; }"
-        "QLabel { color:#f1f3f6; background:transparent; }"
-        "QLineEdit, QSpinBox, QPlainTextEdit, QTextEdit { background:#2b2b39; color:#f1f3f6;"
-        " border:1px solid #555568; padding:3px 6px; selection-background-color:#00b7d8;"
-        " selection-color:#101018; }"
-        "QLineEdit:disabled, QSpinBox:disabled, QPlainTextEdit:disabled, QTextEdit:disabled {"
-        " background:#252532; color:#88889a; border-color:#3a3a4a; }"
-        "QPlainTextEdit, QTextEdit { padding:5px; }"
-        "QPushButton { background:#3b465b; color:#f1f3f6; border:0;"
-        " font:700 9pt \"Segoe UI\"; padding:3px 10px; min-height:18px; }"
-        "QPushButton:hover { background:#46546d; }"
-        "QPushButton:pressed { background:#31394b; }"
-        "QPushButton:disabled { background:#303040; color:#8a8aa0; }"
-        "QRadioButton { color:#f1f3f6; spacing:5px; }"
-        "QRadioButton::indicator { width:10px; height:10px; border-radius:5px;"
-        " border:1px solid #6a6a7e; background:#242432; }"
-        "QRadioButton::indicator:checked { background:#00d7ff; border:1px solid #00d7ff; }"
-        "QRadioButton::indicator:disabled { background:#303040; border-color:#454557; }"
-        "QRadioButton::indicator:checked:disabled { background:#8a8aa0; border:1px solid #8a8aa0; }"
-        "QRadioButton:checked:disabled { color:#c7c7d2; }"
-        "QScrollBar:vertical { background:#242432; width:12px; margin:0; }"
-        "QScrollBar::handle:vertical { background:#4c4c62; min-height:24px; }"
+        "QMainWindow, QDialog { background:" SHZ_INK "; color:" SHZ_TEXT "; }"
+        "QWidget { color:" SHZ_TEXT "; }"
+        // Exact-class selector: plain layout containers must not paint the
+        // window ground over the card they sit on. Real controls keep theirs.
+        ".QWidget { background:transparent; }"
+        "QWidget#topCard, QWidget#sidePanel { background:" SHZ_CARD ";"
+        " border:1px solid " SHZ_BORDER_SOFT "; border-radius:" SHZ_R_LG "; }"
+        "QLabel { color:" SHZ_TEXT "; background:transparent; }"
+        "QLabel#caption { color:" SHZ_ACCENT "; font-weight:700; font-size:10px;"
+        " letter-spacing:1px; padding:0; background:transparent; }"
+        "QLineEdit, QSpinBox, QComboBox, QPlainTextEdit, QTextEdit {"
+        " background:" SHZ_SURFACE "; color:" SHZ_TEXT ";"
+        " border:1px solid " SHZ_BORDER "; border-radius:" SHZ_R ";"
+        " padding:4px 8px; selection-background-color:" SHZ_ACCENT_DEEP ";"
+        " selection-color:" SHZ_WELL "; }"
+        "QLineEdit:hover, QSpinBox:hover, QComboBox:hover {"
+        " border-color:" SHZ_ACCENT_DEEP "; }"
+        "QLineEdit:focus, QSpinBox:focus, QComboBox:focus,"
+        " QPlainTextEdit:focus, QTextEdit:focus { border-color:" SHZ_ACCENT "; }"
+        "QLineEdit:disabled, QSpinBox:disabled, QComboBox:disabled,"
+        " QPlainTextEdit:disabled, QTextEdit:disabled { background:" SHZ_QUIET ";"
+        " color:" SHZ_TEXT_MUTED "; border-color:" SHZ_BORDER_SOFT "; }"
+        "QPlainTextEdit, QTextEdit { padding:6px; }"
+        "QComboBox::drop-down { border:0; width:18px; }"
+        "QComboBox QAbstractItemView { background:" SHZ_SURFACE ";"
+        " color:" SHZ_TEXT "; border:1px solid " SHZ_BORDER ";"
+        " selection-background-color:" SHZ_ACCENT_DEEP "; selection-color:" SHZ_WELL ";"
+        " outline:0; }"
+        "QPushButton { background:" SHZ_SURFACE_ALT "; color:" SHZ_TEXT ";"
+        " border:1px solid " SHZ_SURFACE_ALT "; border-radius:" SHZ_R ";"
+        " font-weight:600; font-size:9pt; padding:4px 12px; min-height:20px; }"
+        "QPushButton:hover { background:" SHZ_HOVER "; border-color:" SHZ_HOVER "; }"
+        "QPushButton:pressed { background:" SHZ_PRESSED ";"
+        " border-color:" SHZ_PRESSED "; }"
+        "QPushButton:disabled { background:" SHZ_DISABLED ";"
+        " color:" SHZ_TEXT_MUTED "; border-color:" SHZ_DISABLED "; }"
+        "QRadioButton, QCheckBox { color:" SHZ_TEXT "; spacing:6px;"
+        " background:transparent; }"
+        "QRadioButton::indicator { width:11px; height:11px; border-radius:6px;"
+        " border:1px solid " SHZ_TEXT_MUTED "; background:" SHZ_SURFACE "; }"
+        "QRadioButton::indicator:hover { border-color:" SHZ_ACCENT "; }"
+        "QRadioButton::indicator:checked { background:" SHZ_ACCENT ";"
+        " border:1px solid " SHZ_ACCENT "; }"
+        "QRadioButton::indicator:disabled { background:" SHZ_DISABLED ";"
+        " border-color:" SHZ_BORDER "; }"
+        "QRadioButton::indicator:checked:disabled { background:" SHZ_TEXT_MUTED ";"
+        " border:1px solid " SHZ_TEXT_MUTED "; }"
+        "QRadioButton:checked:disabled { color:" SHZ_TEXT_DIM "; }"
+        "QCheckBox::indicator { width:11px; height:11px; border-radius:3px;"
+        " border:1px solid " SHZ_TEXT_MUTED "; background:" SHZ_SURFACE "; }"
+        "QCheckBox::indicator:hover { border-color:" SHZ_ACCENT "; }"
+        "QCheckBox::indicator:checked { background:" SHZ_ACCENT ";"
+        " border:1px solid " SHZ_ACCENT "; }"
+        "QCheckBox::indicator:disabled { background:" SHZ_DISABLED ";"
+        " border-color:" SHZ_BORDER "; }"
+        "QCheckBox::indicator:checked:disabled { background:" SHZ_TEXT_MUTED ";"
+        " border:1px solid " SHZ_TEXT_MUTED "; }"
+        "QTabWidget::pane { background:" SHZ_CARD "; border:1px solid " SHZ_BORDER ";"
+        " border-radius:" SHZ_R "; top:-1px; }"
+        "QTabBar::tab { background:" SHZ_QUIET "; color:" SHZ_TEXT_DIM ";"
+        " border:1px solid " SHZ_BORDER "; padding:5px 14px; margin-right:2px;"
+        " border-top-left-radius:" SHZ_R "; border-top-right-radius:" SHZ_R "; }"
+        "QTabBar::tab:selected { background:" SHZ_CARD "; color:" SHZ_ACCENT ";"
+        " border-bottom-color:" SHZ_CARD "; }"
+        "QListWidget { background:" SHZ_SURFACE "; color:" SHZ_TEXT ";"
+        " border:1px solid " SHZ_BORDER "; border-radius:" SHZ_R "; padding:4px; }"
+        "QListWidget::item { padding:2px 4px; }"
+        "QListWidget::item:selected { background:" SHZ_ACCENT_DEEP ";"
+        " color:" SHZ_WELL "; }"
+        "QProgressBar { background:" SHZ_SURFACE "; border:1px solid " SHZ_BORDER ";"
+        " border-radius:" SHZ_R "; color:" SHZ_TEXT "; text-align:center; }"
+        "QProgressBar::chunk { background:" SHZ_ACCENT_DEEP "; border-radius:" SHZ_R "; }"
+        "QScrollBar:vertical { background:transparent; width:10px; margin:2px; }"
+        "QScrollBar::handle:vertical { background:" SHZ_SCROLL ";"
+        " border-radius:3px; min-height:28px; }"
+        "QScrollBar::handle:vertical:hover { background:" SHZ_ACCENT_DEEP "; }"
         "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }"
-        "QStatusBar { background:#15151d; border-top:1px solid #343445; }"
-        "QStatusBar QLabel { color:#00d7ff; font:700 11px \"Segoe UI\"; }");
+        "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {"
+        " background:transparent; }"
+        "QToolTip { background:" SHZ_SURFACE "; color:" SHZ_TEXT ";"
+        " border:1px solid " SHZ_BORDER "; padding:4px 7px; }"
+        "QStatusBar { background:" SHZ_WELL ";"
+        " border-top:1px solid " SHZ_BORDER_SOFT "; }"
+        "QStatusBar::item { border:0; }"
+        "QStatusBar QLabel { color:" SHZ_ACCENT "; font-weight:700;"
+        " font-size:11px; letter-spacing:0.5px; }");
 }
 
 static QLabel *captionLabel(const QString &text, QWidget *parent)
 {
     auto *label = new QLabel(text.toUpper(), parent);
-    label->setStyleSheet(
-        "QLabel { color:#00d7ff; font:700 10px \"Segoe UI\"; padding:0; }");
+    label->setObjectName(QStringLiteral("caption"));
     return label;
 }
 
@@ -255,12 +393,31 @@ static void setWidgetStyle(QWidget *widget, const QString &style)
 
 QByteArray mqttClientIdFor(bool host, quint64 nonce)
 {
-    return mqttClientIdForImpl(host, nonce);
+    return QStringLiteral("PC%1%2")
+        .arg(host ? QLatin1Char('H') : QLatin1Char('J'))
+        .arg(nonce, 16, 16, QLatin1Char('0'))
+        .toUpper()
+        .toLatin1();
 }
 
 QStringList directIpHistoryWith(const QStringList &history, const QString &host)
 {
-    return directIpHistoryWithImpl(history, host);
+    QStringList result;
+    const auto append = [&result](const QString &candidate) {
+        const QString ip = candidate.trimmed();
+        if (ChessHelpers::isDirectIpSyntaxOk(ip) && !result.contains(ip)) {
+            result.append(ip);
+        }
+    };
+
+    append(host);
+    for (const QString &ip : history) {
+        if (result.size() >= kDirectIpHistoryMax) {
+            break;
+        }
+        append(ip);
+    }
+    return result;
 }
 
 class MainWindowImpl final : public QMainWindow {
@@ -355,6 +512,21 @@ public:
                           payload, retained);
     }
 
+    bool testBeginMqttRestore()
+    {
+        const QByteArray snapshot(SESSION_RESTORE_BYTES, 'A');
+
+        return submitSessionLocalRequest(SESSION_REQUEST_RESTORE, 0u,
+                                         snapshot, SESSION_PHASE_READY) &&
+               directUiBusy_ == SESSION_REQUEST_RESTORE;
+    }
+
+    bool testRestoreUiIdle() const
+    {
+        return directUiBusy_ == 0u && directDecisionRequestId_ == 0u &&
+               directDecisionControl_ == 0u && directDecisionBox_ == nullptr;
+    }
+
     void testSetMqttWriteFailure(bool enabled)
     {
         testMqttWriteFailure_ = enabled;
@@ -363,6 +535,127 @@ public:
     bool testSessionReady() const
     {
         return directSessionReady_;
+    }
+
+    QString testChatLogText() const
+    {
+        return chatLogEdit_->toPlainText();
+    }
+
+    QString testChatDraft() const
+    {
+        return chatEdit_->text();
+    }
+
+    void testSetChatDraft(const QString &text)
+    {
+        chatEdit_->setText(text);
+    }
+
+    QString testStatusContextText() const
+    {
+        return statusContextText();
+    }
+
+    // Needs a linked session: a later notice keeps the game result, and an
+    // opponent request awaiting this side's answer is not shown as waiting.
+    bool testStatusBarProjection()
+    {
+        const bool savedOver = gameOver_;
+        const QString savedResult = gameResult_;
+        const QString savedMessage = statusMessage_;
+
+        gameOver_ = true;
+        gameResult_ = QString::fromLatin1(NETCHESSZX_UI_EVENT_CHECKMATE_WON);
+        setStatusText(QStringLiteral("Game saved"));
+        const bool resultKept =
+            statusStateText() == gameResult_ && turnLabel_->text() == gameResult_ &&
+            statusContextText().startsWith(QStringLiteral("Game saved | "));
+
+        directDecisionControl_ = SESSION_REQUEST_DRAW;
+        setStatusText(NETCHESSZX_UI_NOTICE_DRAW_OFFERED);
+        const bool answerShown =
+            statusStateText() == QLatin1String(NETCHESSZX_UI_NOTICE_DRAW_OFFERED) &&
+            turnLabel_->text() == QStringLiteral("YOUR ANSWER");
+
+        directDecisionControl_ = 0u;
+        gameOver_ = savedOver;
+        gameResult_ = savedResult;
+        setStatusText(savedMessage);
+        return resultKept && answerShown;
+    }
+
+    void testSetPlayerName(const QString &name)
+    {
+        prefs_.playerName = Preferences::userName(name);
+    }
+
+    // Bot identity without launching an engine: reserved name, saved user
+    // name, chat label and locked board input.
+    bool testBotIdentity()
+    {
+        const ClientPreferences saved = prefs_;
+        ClientPreferences bot = prefs_;
+        bot.playerName = QStringLiteral("TESTER");
+        bot.enginePlays = true;
+        bot.engineLevel = 7;
+        applyPreferences(bot, false);
+        const bool identity = localPlayerName() == QLatin1String(kBotName) &&
+                              pcChatName() == QLatin1String(kBotName) &&
+                              engineButton_->isChecked() &&
+                              statusContextText().startsWith(QStringLiteral("STOCKFISH L7"));
+        // The engine plays: the operator cannot take back, offer a draw or
+        // resign on its behalf, by button or by chat command.
+        bool commandsRefused = true;
+        for (const QString &command : {QStringLiteral("/takeback"), QStringLiteral("/draw"),
+                                       QStringLiteral("/resign")}) {
+            chatEdit_->setText(command);
+            sendChat();
+            commandsRefused = commandsRefused &&
+                              statusMessage_ == QLatin1String(kBotControlsRefused) &&
+                              chatEdit_->text().isEmpty();
+        }
+        const bool controlsHidden = takebackButton_->isHidden() && drawButton_->isHidden();
+        ClientPreferences human = bot;
+        human.enginePlays = false;
+        applyPreferences(human, false);
+        const bool restored = localPlayerName() == QStringLiteral("TESTER") &&
+                              !engineButton_->isChecked() &&
+                              !statusContextText().contains(QStringLiteral("STOCKFISH")) &&
+                              !takebackButton_->isHidden() && !drawButton_->isHidden();
+        applyPreferences(saved, false);
+        return identity && commandsRefused && controlsHidden && restored &&
+               Preferences::userName(QStringLiteral("stockfish")).isEmpty();
+    }
+
+    QStringList testMoveHeaderLabels() const
+    {
+        return {moveHeaderWhite_, moveHeaderBlack_};
+    }
+
+    bool testStatusBarAligned()
+    {
+        const bool wasVisible = isVisible();
+        if (!wasVisible) {
+            show();
+        }
+        QCoreApplication::processEvents();
+        alignStatusBarToControls();
+        QCoreApplication::processEvents();
+
+        const int leftAnchor = boardWidget_->flipButtonGlobalPosition().x();
+        const int leftStatus =
+            statusStateLabel_->mapToGlobal(QPoint(0, 0)).x();
+        const int rightAnchor = logToggleButton_->mapToGlobal(
+            QPoint(logToggleButton_->width(), 0)).x();
+        const int rightStatus = moveClockLabel_->mapToGlobal(
+            QPoint(moveClockLabel_->width(), 0)).x();
+        const bool aligned = qAbs(leftStatus - leftAnchor) <= 1 &&
+                             qAbs(rightStatus - rightAnchor) <= 1;
+        if (!wasVisible) {
+            hide();
+        }
+        return aligned;
     }
 
     bool testDisconnectButtonAvailable() const
@@ -466,39 +759,62 @@ public:
 
     bool testResignRestartUiProjection()
     {
+        const auto terminalReasonVisible = [this](const char *reason) {
+            const QString expected = QString::fromLatin1(reason);
+            endGameOver(expected);
+            return gameOver_ && statusMessage_ == expected;
+        };
+        const bool terminalReasons =
+            terminalReasonVisible(NETCHESSZX_UI_EVENT_CHECKMATE_WON) &&
+            terminalReasonVisible(NETCHESSZX_UI_EVENT_CHECKMATE_LOST) &&
+            terminalReasonVisible(NETCHESSZX_UI_EVENT_STALEMATE) &&
+            terminalReasonVisible(NETCHESSZX_UI_EVENT_DRAW_AGREED);
+
         gameOver_ = true;
         gameClockRunning_ = false;
         directLocalResignPending_ = true;
-        directResignRestartPending_ = true;
+        gameResult_ = QString::fromLatin1(NETCHESSZX_UI_EVENT_RESIGNATION_LOST);
         directUiBusy_ = SESSION_REQUEST_RESIGN;
         chatEdit_->setText(QStringLiteral("/resign"));
         sendChat();
         const bool pendingBlocked =
             statusMessage_ ==
-            QString::fromLatin1(NETCHESSZX_UI_NOTICE_WAITING_RESIGN_ACK);
+            QString::fromLatin1(NETCHESSZX_UI_PC_NOTICE_RESIGNING);
         handleDirectControlResult(SESSION_REQUEST_RESIGN,
                                   SESSION_CONTROL_ACCEPTED);
         chatEdit_->setText(QStringLiteral("/resign"));
         sendChat();
         const bool completedBlocked =
-            statusMessage_ ==
-            QString::fromLatin1(NETCHESSZX_UI_NOTICE_RESIGN_ALREADY_APPLIED);
+            statusMessage_ == gameResult_ && directUiBusy_ == 0u;
         handleDirectControlResult(SESSION_REQUEST_RESET,
                                   SESSION_CONTROL_REJECTED);
         const bool failedRestart =
             statusMessage_ ==
-            QString::fromLatin1(NETCHESSZX_UI_ERROR_RESTART_FAILED_GAME_OVER);
+            QString::fromLatin1(NETCHESSZX_UI_ERROR_RESTART_REJECTED) &&
+            gameResult_ == QString::fromLatin1(NETCHESSZX_UI_EVENT_RESIGNATION_LOST);
         gameOver_ = false;
         gameClockRunning_ = true;
-        directResignRestartPending_ = false;
         directUiBusy_ = 0u;
+        const bool originalHost = pcIsHost_;
+        pcIsHost_ = false;
+        directSessionReady_ = true;
         applyDirectResignTransition();
         const bool remoteResign =
             statusMessage_ ==
-                QString::fromLatin1(NETCHESSZX_UI_EVENT_OPPONENT_RESIGN) &&
-            directUiBusy_ == SESSION_REQUEST_RESET &&
-            startGameButton_->text() == QStringLiteral("Restarting...") &&
-            !startGameButton_->isEnabled();
+                QString::fromLatin1(NETCHESSZX_UI_EVENT_RESIGNATION_WON) &&
+            directUiBusy_ == 0u &&
+            startGameButton_->text() == QStringLiteral("Restart Game") &&
+            !startGameButton_->isEnabled() && gameStatsButton_->isEnabled();
+        // Only the host asks for a new game; the guest waits and answers.
+        pcIsHost_ = true;
+        setConnectedUi(true);
+        const bool hostRestarts = startGameButton_->isEnabled();
+        directUiBusy_ = SESSION_REQUEST_RESET;
+        setConnectedUi(true);
+        const bool statsHiddenWhileRestartPending = !gameStatsButton_->isEnabled();
+        directUiBusy_ = 0u;
+        pcIsHost_ = false;
+        setConnectedUi(true);
         const bool controlHighlighted =
             chatLogEdit_->currentCharFormat().foreground().color() ==
             QColor(0xff, 0x5a, 0x5a);
@@ -514,14 +830,173 @@ public:
             !chatCanSharePendingControl(QStringLiteral("/resign"),
                                          SESSION_REQUEST_DRAW, false, false);
         directLocalResignPending_ = false;
-        directResignRestartPending_ = false;
         directUiBusy_ = 0u;
         gameOver_ = false;
+        gameClockRunning_ = false;
+        setConnectedUi(true);
+        const bool guestCannotStart = !startGameButton_->isEnabled();
+        pcIsHost_ = originalHost;
+        directSessionReady_ = false;
         chatEdit_->clear();
         setConnectedUi(false);
         return pendingBlocked && completedBlocked && failedRestart &&
-               remoteResign && controlHighlighted && regularChatNormal &&
-               chatSharesControls;
+               remoteResign && hostRestarts && statsHiddenWhileRestartPending &&
+               terminalReasons && controlHighlighted &&
+               regularChatNormal && chatSharesControls && guestCannotStart;
+    }
+
+    bool testGameStatsProjection()
+    {
+        startGameFromAck();
+        const auto move = [this](const char *text, qint64 seconds) {
+            moveTimerOffsetMs_ = seconds * 1000;
+            moveTimer_.restart();
+            applyDirectLocalMove(static_cast<uint16_t>(nextPly_), QString::fromLatin1(text));
+        };
+        move("e2e4", 3);
+        move("d7d5", 5);
+        move("e4d5", 7);
+        bool ok = game_stats_total(&gameStats_, 0) == 10 &&
+            game_stats_total(&gameStats_, 1) == 5 &&
+            game_stats_longest(&gameStats_, 0) == 7 &&
+            game_stats_at(&gameStats_, 0) == 2 &&
+            game_stats_captured(&gameStats_, 0, 1) == 1;
+        const game_stats_t beforeRejectedLoad = gameStats_;
+        ok = ok && !applyDirectRestore(QByteArray("invalid"), nullptr, nullptr) &&
+            std::memcmp(&gameStats_, &beforeRejectedLoad, sizeof(gameStats_)) == 0;
+        restoreTakebackSnapshot();
+        ok = ok && game_stats_total(&gameStats_, 0) == 3 &&
+            game_stats_captured(&gameStats_, 0, 1) == 0;
+        startGameFromAck();
+        for (const char *text : {"e2e4", "a7a6", "e4e5", "d7d5", "e5d6"}) move(text, 1);
+        ok = ok && game_stats_captured(&gameStats_, 0, 1) == 1;
+        restoreTakebackSnapshot();
+        ok = ok && game_stats_captured(&gameStats_, 0, 1) == 0;
+        netchesszx_save_state_t state = {};
+        std::memset(state.cells, '.', sizeof(state.cells));
+        state.cells[0] = 'Q';  // A previously promoted queen counts as a queen.
+        state.cells[1] = 'r';
+        state.cells[4] = 'k';
+        state.cells[60] = 'K';
+        state.side = NETCHESSZX_SAVE_SIDE_BLACK;
+        state.ply = 1;
+        state.ep = NETCHESSZX_SAVE_EP_NONE;
+        state.host_color = NETCHESSZX_SAVE_HOST_WHITE;
+        state.flags = NETCHESSZX_SAVE_FLAG_ACTIVE;
+        ok = restoreApplyState(state) && ok;
+        move("b8a8", 9);
+        ok = ok && game_stats_captured(&gameStats_, 1, 5) == 1 &&
+            game_stats_balance(&gameStats_) == -9;
+        restoreTakebackSnapshot();
+        ok = ok && game_stats_captured(&gameStats_, 1, 5) == 0;
+        state.cells[0] = '.';
+        state.cells[1] = '.';
+        state.cells[8] = 'P';
+        state.side = NETCHESSZX_SAVE_SIDE_WHITE;
+        state.ply = 20;
+        ok = restoreApplyState(state) && ok;
+        ok = ok && (gameStats_.bytes[GAME_STATS_FLAGS] & GAME_STATS_PARTIAL) &&
+            game_stats_total(&gameStats_, 0) == 0 &&
+            game_stats_moves(&gameStats_, 20, 0) == 0;
+        move("a7a8q", 12);
+        ok = ok && game_stats_balance(&gameStats_) == 0 &&
+            game_stats_moves(&gameStats_, 21, 0) == 1;
+        endGameOver(QStringLiteral("Agreed draw"));
+        setStatusText(QStringLiteral("Waiting for restart"));
+        gameStatsButton_->click();
+        auto *result = boardWidget_->findChild<QLabel *>(QStringLiteral("gameStatsResult"));
+        ok = ok && boardWidget_->gameStatsVisible() && result != nullptr &&
+            result->text() == QStringLiteral("Agreed draw");
+        // A key no longer closes the page; the lit button does.
+        QKeyEvent key(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "));
+        QApplication::sendEvent(chatEdit_, &key);
+        ok = ok && boardWidget_->gameStatsVisible() && gameStatsButton_->isChecked();
+        gameStatsButton_->click();
+        ok = ok && !boardWidget_->gameStatsVisible() && !gameStatsButton_->isChecked();
+        gameStatsButton_->click();
+        ok = restoreApplyState(state) && ok && !boardWidget_->gameStatsVisible();
+        startGameFromAck();
+        ok = ok && gameStats_.bytes[GAME_STATS_FLAGS] == 0 &&
+            game_stats_total(&gameStats_, 0) == 0;
+        endGameOver(QStringLiteral("Agreed draw"));
+        gameStatsButton_->click();
+        resetGame(NETCHESSZX_UI_PHASE_DISCONNECTED);
+        return ok && !boardWidget_->gameStatsVisible() &&
+            gameStats_.bytes[GAME_STATS_FLAGS] == 0 && gameResult_.isEmpty();
+    }
+
+    bool testBoardStateProjection()
+    {
+        const auto resetRulesBoard = [this]() {
+            return netchesszx_rules_reset() == NETCHESSZX_OK &&
+                   syncBoardFromRules();
+        };
+        const auto pieceAt = [this](const char *square) {
+            return board_['8' - square[1]][square[0] - 'a'];
+        };
+        const auto playMoves = [this](const char *const *moves, int count) {
+            for (int index = 0; index < count; ++index) {
+                if (!applyMoveToBoard(QString::fromLatin1(moves[index]))) {
+                    return false;
+                }
+            }
+            return true;
+        };
+
+        bool ok = resetRulesBoard();
+        nextPly_ = 1;
+        bool takebackOk = saveTakebackSnapshot(1, true) &&
+                          applyMoveToBoard(QStringLiteral("e2e4")) &&
+                          pieceAt("e2") == '.' && pieceAt("e4") == 'P';
+        restoreTakebackSnapshot();
+        takebackOk = takebackOk && pieceAt("e2") == 'P' && pieceAt("e4") == '.';
+        ok = ok && takebackOk;
+
+        static const char *const castleMoves[] = {
+            "e2e4", "e7e5", "g1f3", "b8c6", "f1e2", "g8f6", "e1g1"
+        };
+        bool castleOk = resetRulesBoard() &&
+                        playMoves(castleMoves,
+                                  static_cast<int>(sizeof(castleMoves) /
+                                                   sizeof(castleMoves[0])));
+        castleOk = castleOk && pieceAt("g1") == 'K' && pieceAt("f1") == 'R' &&
+                   pieceAt("e1") == '.' && pieceAt("h1") == '.';
+        ok = ok && castleOk;
+
+        static const char *const enPassantMoves[] = {
+            "e2e4", "a7a6", "e4e5", "d7d5", "e5d6"
+        };
+        bool enPassantOk = resetRulesBoard() &&
+            playMoves(enPassantMoves,
+                      static_cast<int>(sizeof(enPassantMoves) /
+                                       sizeof(enPassantMoves[0])));
+        enPassantOk = enPassantOk && pieceAt("d6") == 'P' && pieceAt("d5") == '.';
+        ok = ok && enPassantOk;
+
+        netchesszx_save_state_t promotion = {};
+        std::memset(promotion.cells, '.', sizeof(promotion.cells));
+        promotion.cells[4] = 'k';
+        promotion.cells[8] = 'P';
+        promotion.cells[60] = 'K';
+        promotion.side = NETCHESSZX_SAVE_SIDE_WHITE;
+        promotion.ep = NETCHESSZX_SAVE_EP_NONE;
+        promotion.host_color = NETCHESSZX_SAVE_HOST_WHITE;
+        bool promotionOk = restoreApplyState(promotion) &&
+                           applyMoveToBoard(QStringLiteral("a7a8q")) &&
+                           pieceAt("a8") == 'Q' && pieceAt("a7") == '.';
+        netchesszx_save_state_t projected = {};
+        promotionOk = promotionOk && currentSaveState(&projected, false) &&
+                      projected.cells[0] == 'Q' && projected.cells[8] == '.';
+        ok = ok && promotionOk;
+
+        const bool resetOk = resetRulesBoard();
+        nextPly_ = 1;
+        gameOver_ = false;
+        gameCheck_ = false;
+        clearTakebackState();
+        clearMoveHistory();
+        refreshBoard();
+        return ok && resetOk;
     }
 
     bool testRestoredMoveProjection()
@@ -546,7 +1021,7 @@ public:
              "", "", "RESTORED", "1.", "E2E4"},
         };
         netchesszx_save_state_t base;
-        bool ok = currentSaveState(&base, false);
+        bool ok = testBoardStateProjection() && currentSaveState(&base, false);
         const auto cellText = [this](int row, int col) {
             QTableWidgetItem *item = moveTable_->item(row, col);
             return item != nullptr ? item->text() : QString();
@@ -560,12 +1035,16 @@ public:
                 ok = false;
                 break;
             }
+            const int restoredColumn = (test.ply & 1u) != 0u ? 1 : 2;
+            QTableWidgetItem *restoredItem =
+                moveTable_->item(0, restoredColumn);
             appendMoveRecord(test.nextPly,
                              (test.nextPly & 1) != 0
                                  ? QStringLiteral("e2e4")
                                  : QStringLiteral("e7e5"),
                              QString());
             ok = moveTable_->rowCount() == test.rows &&
+                 moveTable_->item(0, restoredColumn) == restoredItem &&
                  cellText(0, 0) == QString::fromLatin1(test.row0Number) &&
                  cellText(0, 1) == QString::fromLatin1(test.row0White) &&
                  cellText(0, 2) == QString::fromLatin1(test.row0Black);
@@ -578,9 +1057,103 @@ public:
                 break;
             }
         }
+
+        clearMoveHistory();
+        for (int ply = 1; ok && ply <= 400; ++ply) {
+            appendMoveRecord(ply, QStringLiteral("e2e4"), QString());
+        }
+        QTableWidgetItem *middleItem = moveTable_->item(100, 1);
+        appendMoveRecord(401, QStringLiteral("e2e4"), QString());
+        appendMoveRecord(402, QStringLiteral("e7e5"), QString());
+        ok = ok && moveHistoryRecords_.size() == 400 &&
+             moveTable_->rowCount() == 200 &&
+             moveTable_->item(99, 1) == middleItem &&
+             cellText(0, 0) == QStringLiteral("2.") &&
+             cellText(199, 0) == QStringLiteral("201.");
         clearMoveHistory();
         setConnectedUi(false);
         return ok;
+    }
+
+    bool testSessionEndPresentation()
+    {
+        struct EndCase {
+            uint8_t reason;
+            const char *expected;
+        };
+        static const EndCase cases[] = {
+            {SESSION_END_REASON_LOCAL_BYE,
+             NETCHESSZX_UI_PHASE_DISCONNECTED},
+            {SESSION_END_REASON_REMOTE_BYE,
+             NETCHESSZX_UI_PC_EVENT_OPPONENT_LEFT},
+            {SESSION_END_REASON_TRANSPORT_LOST,
+             NETCHESSZX_UI_PC_ERROR_CONNECTION_LOST},
+        };
+        const QSignalBlocker directBlocker(directRadio_);
+        const QSignalBlocker mqttBlocker(mqttRadio_);
+        bool ok = true;
+
+        directRadio_->setChecked(true);
+        mqttRadio_->setChecked(false);
+        for (const EndCase &test : cases) {
+            directSessionReady_ = true;
+            directEndStatus_.clear();
+            localDisconnectPending_ = false;
+            handleDirectSessionChanged(SESSION_CHANGED_ENDED, test.reason);
+            const QString expected = QString::fromLatin1(test.expected);
+            ok = ok && statusMessage_ == expected &&
+                 statusStateText() == expected;
+        }
+        return ok;
+    }
+
+    bool testCancelPendingPieceFlash()
+    {
+        const bool pending = boardWidget_->hasPendingPieceFlash();
+
+        boardWidget_->invalidatePieceFlash();
+        return pending && directUiBusy_ == 0u;
+    }
+
+    bool testClickDrawButton()
+    {
+        if (drawButton_ == nullptr || !drawButton_->isEnabled()) {
+            return false;
+        }
+        drawButton_->click();
+        return true;
+    }
+
+    QString testTurnLabelText() const
+    {
+        return turnLabel_ != nullptr ? turnLabel_->text() : QString();
+    }
+
+    bool testEngineAnnounceKeepsRetrying()
+    {
+        const ClientPreferences saved = prefs_;
+        ClientPreferences bot = prefs_;
+        bot.enginePlays = true;
+        applyPreferences(bot, false);
+        // No session: every attempt is refused.
+        gameClockRunning_ = true;
+        engineAnnounced_ = false;
+        engineAnnounceAttempts_ = 0;
+        engineAnnounceTimer_.setInterval(5);
+        announceEngine();
+        QElapsedTimer wait;
+        wait.start();
+        while (wait.elapsed() < 200) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+        }
+        const bool keepsTrying = engineAnnounceTimer_.isActive() &&
+                                 engineAnnounceAttempts_ > 8;
+        engineAnnounceTimer_.stop();
+        engineAnnounceTimer_.setInterval(kEngineAnnounceRetryMs);
+        gameClockRunning_ = false;
+        engineAnnounceAttempts_ = 0;
+        applyPreferences(saved, false);
+        return keepsTrying;
     }
 #endif
 
@@ -590,21 +1163,22 @@ public:
         setWindowTitle(QStringLiteral("Shatranj %1").arg(
             QString::fromLatin1(kAppVersion)));
         setStyleSheet(appStyleSheet());
-        resetBoard();
-        PieceRenderer::prewarmPieceIcons();
         netchesszx_rules_reset();
+        (void)syncBoardFromRules();
         auto *root = new QWidget(this);
         auto *layout = new QVBoxLayout(root);
-        layout->setContentsMargins(8, 8, 8, 4);
-        layout->setSpacing(6);
+        layout->setContentsMargins(10, 10, 10, 6);
+        layout->setSpacing(10);
         auto *banner = new AppBanner(root);
         banner->clicked = [this]() {
             showAboutDialog();
         };
         layout->addWidget(banner);
-        auto *topRows = new QVBoxLayout();
-        topRows->setContentsMargins(0, 0, 0, 0);
-        topRows->setSpacing(14);
+        auto *topCard = new QWidget(root);
+        topCard->setObjectName(QStringLiteral("topCard"));
+        auto *topRows = new QVBoxLayout(topCard);
+        topRows->setContentsMargins(12, 6, 12, 6);
+        topRows->setSpacing(4);
         auto *connectionRow = new QHBoxLayout();
         connectionRow->setContentsMargins(0, 0, 0, 0);
         connectionRow->setSpacing(0);
@@ -656,9 +1230,10 @@ public:
         hostEdit_->setMinimumWidth(hostEdit_->sizeHint().width());
         directIpHistoryMenu_ = new QMenu(hostEdit_);
         directIpHistoryMenu_->setStyleSheet(
-            "QMenu { background:#242432; color:#f1f3f6; border:1px solid #555568; padding:4px; }"
-            "QMenu::item { min-width:140px; padding:7px 12px; }"
-            "QMenu::item:selected { background:#00b7d8; color:#101018; }");
+            "QMenu { background:" SHZ_SURFACE "; color:" SHZ_TEXT ";"
+            " border:1px solid " SHZ_BORDER "; border-radius:" SHZ_R "; padding:4px; }"
+            "QMenu::item { min-width:140px; padding:7px 12px; border-radius:4px; }"
+            "QMenu::item:selected { background:" SHZ_ACCENT_DEEP "; color:" SHZ_WELL "; }");
 
         portSpin_ = new QSpinBox(root);
         portSpin_->setAccessibleName(QStringLiteral("Port"));
@@ -668,9 +1243,9 @@ public:
 
         roomEdit_ = new QLineEdit(root);
         roomEdit_->setAccessibleName(QStringLiteral("Room"));
-        roomEdit_->setPlaceholderText("Room");
-        roomEdit_->setMaxLength(8);
-        roomEdit_->setText(settings.value("connection/room", "DEVROOM").toString());
+        roomEdit_->setPlaceholderText("NC0000");
+        roomEdit_->setMaxLength(6);
+        roomEdit_->setText(settings.value("connection/room", "NC0000").toString());
         roomEdit_->setClearButtonEnabled(true);
         roomEdit_->setMinimumWidth(100);
 
@@ -710,7 +1285,11 @@ public:
         connectionControls->setSpacing(8);
         connectionControls->addWidget(directRadio_);
         connectionControls->addWidget(mqttRadio_);
-        hostCaptionLabel_ = captionLabel("Host", root);
+        hostCaptionLabel_ = captionLabel("LOCAL IP", root);
+        hostCaptionLabel_->setMinimumWidth(
+            hostCaptionLabel_->fontMetrics().horizontalAdvance(
+                QStringLiteral("LOCAL IP")));
+        hostCaptionLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         roomCaptionLabel_ = captionLabel("Room", root);
         connectionControls->addWidget(hostCaptionLabel_);
         connectionControls->addWidget(hostEdit_);
@@ -735,6 +1314,7 @@ public:
         auto *roleRow = new QHBoxLayout(roleWidget);
         roleRow->setContentsMargins(0, 0, 0, 0);
         roleRow->setSpacing(8);
+        /* COLOR is last: it hides for guests and must not move the rest. */
         roleRow->addWidget(captionLabel("Role", root), 0, Qt::AlignBaseline);
         roleRow->addWidget(roleHostRadio_, 0, Qt::AlignBaseline);
         roleRow->addWidget(roleGuestRadio_, 0, Qt::AlignBaseline);
@@ -744,61 +1324,27 @@ public:
         roleRow->addWidget(hostColorLabel_, 0, Qt::AlignBaseline);
         roleRow->addWidget(hostWhiteRadio_, 0, Qt::AlignBaseline);
         roleRow->addWidget(hostBlackRadio_, 0, Qt::AlignBaseline);
+        resetButton_->hide();
         sessionRow->addWidget(roleWidget);
         sessionRow->addStretch(1);
         sessionRow->addWidget(actionWidget);
         topRows->addLayout(connectionRow);
         topRows->addLayout(sessionRow);
-        layout->addLayout(topRows);
+        layout->addWidget(topCard);
 
         auto *mainRow = new QHBoxLayout();
         mainRow->setContentsMargins(0, 0, 0, 0);
         mainRow->setSpacing(10);
 
-        auto *boardWidget = new QWidget(root);
-        boardWidget->setObjectName("boardFrame");
-        boardFrame_ = boardWidget;
-        boardWidget->setFixedSize(kBoardCoordSize * 2 + kBoardSquareSize * 8 + 2,
-                                  kBoardCoordSize * 2 + kBoardSquareSize * 8 + 2);
-        boardWidget->setStyleSheet(
-            "QWidget#boardFrame { background:#101010; border:1px solid #e6e6e2; }");
-        auto *boardLayout = new QGridLayout(boardWidget);
-        boardLayout->setContentsMargins(1, 1, 1, 1);
-        boardLayout->setSpacing(0);
-        addBoardCoordinates(boardLayout, boardWidget);
-        for (int row = 0; row < 8; ++row) {
-            for (int col = 0; col < 8; ++col) {
-                auto *button = new QPushButton(boardWidget);
-                button->setFixedSize(kBoardSquareSize, kBoardSquareSize);
-                button->setIconSize(QSize(kBoardSquareSize, kBoardSquareSize));
-                button->setFocusPolicy(Qt::StrongFocus);
-                connect(button, &QPushButton::clicked, this, [this, row, col]() {
-                    squareClicked(row, col);
-                });
-                squares_[row][col] = button;
-                setSquareStyle(row, col, squareStyle(row, col, false, false, false, false));
-                boardLayout->addWidget(button, row + 1, col + 1);
-            }
-        }
-        flipBoardButton_ = new QPushButton(QString(QChar(0x21bb)), boardWidget);
-        flipBoardButton_->setAccessibleName(QStringLiteral("Flip board"));
-        flipBoardButton_->setToolTip("Flip board");
-        flipBoardButton_->setFixedSize(kBoardCoordSize - 4, kBoardCoordSize - 4);
-        flipBoardButton_->setFocusPolicy(Qt::StrongFocus);
-        flipBoardButton_->setGeometry(2,
-                                      boardWidget->height() - kBoardCoordSize + 2,
-                                      kBoardCoordSize - 4,
-                                      kBoardCoordSize - 4);
-        flipBoardButton_->setStyleSheet(
-            "QPushButton { background:#20202a; color:#00d7ff; border:1px solid #454557;"
-            " font:700 11px \"Segoe UI\"; padding:0; }"
-            "QPushButton:hover { background:#2b3442; color:#ffffff; }");
-        flipBoardButton_->raise();
+        auto *boardWidget = new BoardWidget(root);
+        boardWidget_ = boardWidget;
+        boardWidget_->setPosition(board_);
 
         auto *sideWidget = new QWidget(root);
+        sideWidget->setObjectName(QStringLiteral("sidePanel"));
         sideWidget->setFixedSize(kSidePanelWidth, boardWidget->height());
         auto *sidePanel = new QVBoxLayout(sideWidget);
-        sidePanel->setContentsMargins(0, 0, 0, 0);
+        sidePanel->setContentsMargins(12, 10, 12, 10);
         sidePanel->setSpacing(6);
 
         sidePanel->addWidget(captionLabel("Status / Move", root));
@@ -810,38 +1356,82 @@ public:
 
         selectedLabel_ = new QLabel(root);
         selectedLabel_->hide();
-        selectedLabel_->setStyleSheet("QLabel { color:#c7c7d8; font:10px \"Segoe UI\"; }");
-
-        showHintsCheck_ = new QCheckBox("Enabled", root);
-        showHintsCheck_->setAccessibleName(QStringLiteral("Show legal move hints"));
-        showHintsCheck_->setChecked(settings.value("ui/showHints", true).toBool());
-        showHintsCheck_->setStyleSheet(
-            "QCheckBox { color:#c7c7d8; font:10px \"Segoe UI\"; spacing:5px; }"
-            "QCheckBox::indicator { width:8px; height:8px; border:1px solid #6a6a7e; background:#242432; }"
-            "QCheckBox::indicator:checked { background:#00d7ff; border:1px solid #00d7ff; }"
-            "QCheckBox::indicator:disabled { background:#303040; border-color:#454557; }"
-            "QCheckBox::indicator:checked:disabled { background:#8a8aa0; border:1px solid #8a8aa0; }"
-            "QCheckBox:checked:disabled { color:#c7c7d2; }"
-        );
+        selectedLabel_->setStyleSheet(
+            "QLabel { color:" SHZ_TEXT_DIM "; font-size:10px; }");
 
         auto *settingsButton = new QToolButton(root);
         settingsButton->setText(QString(QChar(0x2699)));
-        settingsButton->setAccessibleName(QStringLiteral("Settings"));
-        settingsButton->setToolTip("Settings");
-        settingsButton->setPopupMode(QToolButton::InstantPopup);
-        settingsButton->setFixedSize(24, 22);
+        settingsButton->setAccessibleName(QStringLiteral("Preferences"));
+        settingsButton->setToolTip(QStringLiteral("Preferences (Ctrl+,)"));
+        settingsButton->setFixedSize(32, 32);  // square, like the save/load buttons
         settingsButton->setFocusPolicy(Qt::StrongFocus);
         settingsButton->setStyleSheet(
-            "QToolButton { background:#242432; color:#00d7ff; border:1px solid #555568;"
-            " font:700 13px \"Segoe UI\"; padding:0; }"
-            "QToolButton:hover { background:#2b3442; color:#ffffff; }");
+            "QToolButton { background:" SHZ_QUIET "; color:" SHZ_ACCENT ";"
+            " border:1px solid " SHZ_BORDER "; border-radius:" SHZ_R ";"
+            " font-weight:700; font-size:13px; padding:0; }"
+            "QToolButton::menu-indicator { image:none; width:0; }"
+            "QToolButton:hover { background:" SHZ_SURFACE_ALT ";"
+            " border-color:" SHZ_ACCENT "; color:" SHZ_TEXT "; }");
 
         auto *chatHeaderRow = new QHBoxLayout();
         chatHeaderRow->setContentsMargins(0, 0, 0, 0);
         chatHeaderRow->setSpacing(6);
         chatHeaderRow->addWidget(captionLabel("Chat", root));
         chatHeaderRow->addStretch(1);
-        actionRow->insertWidget(2, settingsButton);
+        // Stockfish switch: a square glyph button like the gear, shown only
+        // when the engine is installed and enabled in Preferences.
+        engineButton_ = new QToolButton(root);
+        engineButton_->setText(QString(QChar(0x265E)));
+        engineButton_->setCheckable(true);
+        engineButton_->setAccessibleName(QStringLiteral("Stockfish plays this side"));
+        engineButton_->setFixedSize(32, 32);
+        engineButton_->setFocusPolicy(Qt::StrongFocus);
+        // Off is a grey glyph. On wears the engine's violet (the board frame
+        // and turn label colours) and keeps it while locked in a session, so
+        // a game never starts with Stockfish on unnoticed.
+        engineButton_->setStyleSheet(
+            "QToolButton { background:" SHZ_QUIET "; color:" SHZ_TEXT_MUTED ";"
+            " border:1px solid " SHZ_BORDER "; border-radius:" SHZ_R ";"
+            " font-weight:700; font-size:17px; padding:0; }"
+            "QToolButton:hover { background:" SHZ_SURFACE_ALT ";"
+            " border-color:" SHZ_ACCENT "; color:" SHZ_TEXT "; }"
+            "QToolButton:checked { background:" SHZ_BOT_FILL ";"
+            " border:2px solid " SHZ_BOT "; color:#ffffff; }"
+            "QToolButton:checked:hover { background:" SHZ_BOT_HIT_EDGE ";"
+            " border-color:" SHZ_BOT_HIT "; }"
+            "QToolButton:disabled { color:" SHZ_BORDER "; }"
+            "QToolButton:checked:disabled { background:" SHZ_BOT_FILL ";"
+            " border-color:" SHZ_BOT "; color:" SHZ_TEXT_DIM "; }");
+        actionRow->insertWidget(2, engineButton_);
+        actionRow->insertWidget(3, settingsButton);
+        auto *helpButton = new QToolButton(root);
+        helpButton->setText(QStringLiteral("?"));
+        helpButton->setAccessibleName(QStringLiteral("Help"));
+        helpButton->setToolTip(QStringLiteral("Help and manual (F1)"));
+        helpButton->setFixedSize(32, 32);
+        helpButton->setFocusPolicy(Qt::StrongFocus);
+        helpButton->setStyleSheet(settingsButton->styleSheet());
+        actionRow->insertWidget(4, helpButton);
+        connect(settingsButton, &QToolButton::clicked, this, [this]() { openPreferences(); });
+        connect(engineButton_, &QToolButton::clicked, this, [this](bool on) {
+            setEnginePlays(on);
+        });
+        connect(helpButton, &QToolButton::clicked, this, [this]() { openHelp(); });
+        connect(new QShortcut(QKeySequence::HelpContents, this), &QShortcut::activated,
+                this, [this]() { openHelp(); });
+        connect(new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Comma), this),
+                &QShortcut::activated, this, [this]() { openPreferences(); });
+#ifdef Q_OS_MACOS
+        {
+            QMenu *appMenu = menuBar()->addMenu(QStringLiteral("Shatranj"));
+            QAction *prefsAction = appMenu->addAction(QStringLiteral("Preferences..."));
+            prefsAction->setMenuRole(QAction::PreferencesRole);
+            connect(prefsAction, &QAction::triggered, this, [this]() { openPreferences(); });
+            QMenu *helpMenu = menuBar()->addMenu(QStringLiteral("Help"));
+            connect(helpMenu->addAction(QStringLiteral("Shatranj Help")), &QAction::triggered,
+                    this, [this]() { openHelp(); });
+        }
+#endif
         sidePanel->addLayout(chatHeaderRow);
         chatLogEdit_ = new QPlainTextEdit(root);
         chatLogEdit_->setAccessibleName(QStringLiteral("Chat log"));
@@ -849,104 +1439,73 @@ public:
         chatLogEdit_->setFixedHeight(132);
         chatLogEdit_->setLineWrapMode(QPlainTextEdit::WidgetWidth);
         chatLogEdit_->setStyleSheet(
-            "QPlainTextEdit { background:#2b2b39; color:#e8eef6;"
-            " font:10pt \"Segoe UI\"; border:1px solid #555568; padding:5px; }");
+            "QPlainTextEdit { background:" SHZ_SURFACE "; color:" SHZ_TEXT ";"
+            " font-size:10pt; border:1px solid " SHZ_BORDER ";"
+            " border-radius:" SHZ_R "; padding:7px; }");
         chatLogEdit_->document()->setMaximumBlockCount(200);
         sidePanel->addWidget(chatLogEdit_);
 
         auto *chatControls = new QVBoxLayout();
         chatControls->setSpacing(4);
 
-        chatEdit_ = new QLineEdit(root);
-        chatEdit_->setAccessibleName(QStringLiteral("Chat message or move"));
-        chatEdit_->setPlaceholderText("Message or move (e2e4)");
-        chatEdit_->setClearButtonEnabled(true);
-        chatEdit_->setMaxLength(kChatTextMax);
-        chatEdit_->setMinimumHeight(32);
-        chatEdit_->setStyleSheet(
-            "QLineEdit { background:#202b35; color:#ffffff; border:1px solid #00d7ff;"
-            " padding:3px 6px; selection-background-color:#00b7d8; selection-color:#101018; }"
-            "QLineEdit:focus { background:#243444; border:1px solid #6fefff; }");
-        chatEdit_->installEventFilter(this);
-        moveEdit_ = chatEdit_;
+        chatEdit_ = new CommandInputWidget(kChatTextMax, root);
         chatButton_ = new QPushButton("SEND", root);
         chatButton_->setEnabled(false);
         configureActionButton(chatButton_);
         chatButton_->setMinimumSize(72, 32);
         setWidgetStyle(chatButton_, chatButtonStyle(false));
 
-        auto *chatCountLabel = new QLabel(
-            QStringLiteral("0/%1").arg(kChatTextMax), root);
-        chatCountLabel->setAccessibleName(QStringLiteral("Chat character count"));
-        chatCountLabel->setStyleSheet(
-            "QLabel { color:#8a8aa0; font:9px \"Segoe UI\"; }");
+        takebackButton_ = new QPushButton(root);
+        resetIconButton_ = new QPushButton(root);
+        drawButton_ = new QPushButton(root);
+        takebackButton_->setIcon(sessionActionIcon("takeback"));
+        resetIconButton_->setIcon(sessionActionIcon("reset"));
+        drawButton_->setIcon(sessionActionIcon("draw"));
+        takebackButton_->setAccessibleName(QStringLiteral("Request takeback"));
+        resetIconButton_->setAccessibleName(QStringLiteral("Reset game"));
+        drawButton_->setAccessibleName(QStringLiteral("Offer draw"));
+        takebackButton_->setToolTip(QStringLiteral("Takeback"));
+        resetIconButton_->setToolTip(QStringLiteral("Reset game"));
+        drawButton_->setToolTip(QStringLiteral("Offer a draw"));
+        const QString iconButtonStyle =
+            "QPushButton { background:" SHZ_QUIET "; color:" SHZ_ACCENT ";"
+            " border:1px solid " SHZ_BORDER "; border-radius:" SHZ_R ";"
+            " padding:0; min-height:0; min-width:0; }"
+            "QPushButton:hover { background:" SHZ_SURFACE_ALT ";"
+            " border-color:" SHZ_ACCENT "; }"
+            "QPushButton:disabled { background:" SHZ_DISABLED ";"
+            " border-color:" SHZ_DISABLED "; }";
+        for (QPushButton *button : {takebackButton_, resetIconButton_, drawButton_}) {
+            button->setIconSize(QSize(16, 16));
+            button->setFixedSize(32, 32);
+            button->setFocusPolicy(Qt::StrongFocus);
+            button->setAutoDefault(false);
+            button->setDefault(false);
+            button->setStyleSheet(iconButtonStyle);
+        }
+        connect(takebackButton_, &QPushButton::clicked, this, [this]() {
+            (void)requestTakeback();
+            refreshSessionCommandButtons();
+        });
+        connect(resetIconButton_, &QPushButton::clicked, this, [this]() {
+            if (resetButton_ != nullptr) {
+                resetButton_->click();
+            }
+        });
+        connect(drawButton_, &QPushButton::clicked, this, [this]() {
+            (void)requestDraw();
+            refreshSessionCommandButtons();
+        });
         auto *chatActionRow = new QHBoxLayout();
         chatActionRow->setSpacing(6);
-        chatActionRow->addWidget(chatCountLabel);
+        chatActionRow->addWidget(takebackButton_);
+        chatActionRow->addWidget(resetIconButton_);
+        chatActionRow->addWidget(drawButton_);
         chatActionRow->addStretch(1);
         chatActionRow->addWidget(chatButton_);
         chatControls->addWidget(chatEdit_);
         chatControls->addLayout(chatActionRow);
         sidePanel->addLayout(chatControls);
-        boardCombo_ = new QComboBox(root);
-        boardCombo_->setAccessibleName(QStringLiteral("Chessboard"));
-        boardCombo_->setToolTip("Chessboard");
-        pieceCombo_ = new QComboBox(root);
-        pieceCombo_->setAccessibleName(QStringLiteral("Piece set"));
-        pieceCombo_->setToolTip("Piece set");
-        boardCombo_->addItem("Default board");
-        {
-            const QStringList boards = PieceRenderer::boardTextures();
-            for (const QString &b : boards) {
-                QFileInfo fi(b);
-                boardCombo_->addItem(fi.completeBaseName(), b);
-            }
-        }
-        {
-            const QStringList sets = PieceRenderer::pieceSets();
-            for (const QString &s : sets) pieceCombo_->addItem(s, s);
-        }
-
-        auto *settingsMenu = new QMenu(settingsButton);
-        settingsMenu->setStyleSheet(
-            "QMenu { background:#242432; color:#f1f3f6; border:1px solid #555568; }");
-        auto *settingsPanel = new QWidget(settingsMenu);
-        auto *settingsLayout = new QGridLayout(settingsPanel);
-        settingsLayout->setContentsMargins(8, 8, 8, 8);
-        settingsLayout->setHorizontalSpacing(8);
-        settingsLayout->setVerticalSpacing(6);
-        settingsLayout->addWidget(captionLabel("Chessboard", settingsPanel), 0, 0);
-        settingsLayout->addWidget(boardCombo_, 0, 1);
-        settingsLayout->addWidget(captionLabel("Piece Set", settingsPanel), 1, 0);
-        settingsLayout->addWidget(pieceCombo_, 1, 1);
-        settingsLayout->addWidget(captionLabel("Hints", settingsPanel), 2, 0);
-        settingsLayout->addWidget(showHintsCheck_, 2, 1);
-        settingsLayout->setColumnStretch(1, 1);
-        auto *settingsAction = new QWidgetAction(settingsMenu);
-        settingsAction->setDefaultWidget(settingsPanel);
-        settingsMenu->addAction(settingsAction);
-        settingsButton->setMenu(settingsMenu);
-        connect(boardCombo_, &QComboBox::currentIndexChanged, this, [this]() { applyBoardTexture(); });
-        connect(pieceCombo_, &QComboBox::currentIndexChanged, this, [this]() { applyPieceSet(); });
-        // Restore saved preferences
-        {
-            const QSignalBlocker boardBlocker(boardCombo_);
-            const QSignalBlocker pieceBlocker(pieceCombo_);
-            const QString savedBoard = settings.value("appearance/board", "").toString();
-            const QString savedPieces = settings.value("appearance/pieces", "").toString();
-            if (!savedBoard.isEmpty()) {
-                int idx = boardCombo_->findData(savedBoard);
-                if (idx >= 0) boardCombo_->setCurrentIndex(idx);
-            }
-            const QString initialPieces = savedPieces.isEmpty()
-                ? QStringLiteral("merida")
-                : savedPieces;
-            int idx = pieceCombo_->findData(initialPieces);
-            if (idx >= 0) pieceCombo_->setCurrentIndex(idx);
-        }
-        applyBoardTexture();
-        applyPieceSet();
-
         logTitleLabel_ = captionLabel("Moves", root);
         sidePanel->addWidget(logTitleLabel_);
 
@@ -965,27 +1524,37 @@ public:
         moveTable_->verticalHeader()->hide();
         moveTable_->verticalHeader()->setDefaultSectionSize(18);
         moveTable_->horizontalHeader()->setFixedHeight(21);
+        // Player names start where each column's moves start.
+        moveTable_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft |
+                                                            Qt::AlignVCenter);
         moveTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
         moveTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
         moveTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
         moveTable_->setStyleSheet(
-            "QTableWidget { background:#2b2b39; color:#f1f0e8;"
-            " alternate-background-color:#313142;"
-            " font:9pt \"Cascadia Mono\"; border:1px solid #555568; }"
-            "QTableWidget::item { padding:0 6px; border-bottom:1px solid #3a3a4a;"
-            " border-right:1px solid #4c4c5d; }"
-            "QHeaderView::section { background:#2b2b39; color:#f1f0e8;"
-            " font:700 8pt \"Cascadia Mono\"; border:0;"
-            " border-right:1px solid #4c4c5d; border-bottom:1px solid #5b5b70;"
-            " padding:0 6px; }");
+            QStringLiteral(
+                "QTableWidget { background:" SHZ_SURFACE "; color:#f1f0e8;"
+                " alternate-background-color:" SHZ_ROW_ALT ";"
+                " font-family:\"%1\"; font-size:9pt;"
+                " border:1px solid " SHZ_BORDER "; border-radius:" SHZ_R "; }"
+                "QTableWidget::item { padding:0 6px;"
+                " border-bottom:1px solid " SHZ_BORDER_SOFT "; border-right:0; }"
+                "QHeaderView::section { background:" SHZ_SURFACE ";"
+                " color:#f1f0e8; font-family:\"%1\"; font-weight:700;"
+                " font-size:8pt; letter-spacing:1px; border:0;"
+                " border-bottom:1px solid #5b5b70; padding:0 6px; }")
+                .arg(UiTheme::monoFamily()));
         logStack_->addWidget(moveTable_);
 
         logEdit_ = new QTextEdit(logStack_);
         logEdit_->setReadOnly(true);
         logEdit_->setLineWrapMode(QTextEdit::WidgetWidth);
         logEdit_->setStyleSheet(
-            "QTextEdit { background:#2b2b39; color:#f1f0e8;"
-            " font:9pt \"Cascadia Mono\"; border:1px solid #555568; padding:5px; }");
+            QStringLiteral(
+                "QTextEdit { background:" SHZ_SURFACE "; color:#f1f0e8;"
+                " font-family:\"%1\"; font-size:9pt;"
+                " border:1px solid " SHZ_BORDER "; border-radius:" SHZ_R ";"
+                " padding:6px; }")
+                .arg(UiTheme::monoFamily()));
         logEdit_->document()->setDocumentMargin(0);
         logEdit_->document()->setMaximumBlockCount(400);
         logStack_->addWidget(logEdit_);
@@ -1010,11 +1579,22 @@ public:
         loadGameButton_->setMinimumSize(32, 32);
         loadGameButton_->setFocusPolicy(Qt::StrongFocus);
         loadGameButton_->setEnabled(false);
+        // A toggle: the icon lights up while the statistics cover the board.
+        gameStatsButton_ = new QPushButton(root);
+        gameStatsButton_->setAccessibleName(QStringLiteral("Game stats"));
+        gameStatsButton_->setToolTip(QStringLiteral("Game stats"));
+        gameStatsButton_->setIcon(gameStatsIcon());
+        gameStatsButton_->setIconSize(QSize(16, 16));
+        gameStatsButton_->setMinimumSize(32, 32);
+        gameStatsButton_->setFocusPolicy(Qt::StrongFocus);
+        gameStatsButton_->setCheckable(true);
+        gameStatsButton_->setEnabled(false);
         logToggleButton_ = new QPushButton("Log", root);
         logToggleButton_->setMinimumSize(kActionButtonWidth, 32);
         logActionRow->addStretch(1);
         logActionRow->addWidget(saveGameButton_);
         logActionRow->addWidget(loadGameButton_);
+        logActionRow->addWidget(gameStatsButton_);
         logActionRow->addWidget(logToggleButton_);
         sidePanel->addLayout(logActionRow);
 
@@ -1024,27 +1604,30 @@ public:
         setCentralWidget(root);
         socket_ = new QTcpSocket(this);
         directServer_ = new QTcpServer(this);
-        statusStateLabel_ = new QLabel("DISCONNECTED", this);
-        statusContextLabel_ = new QLabel(QString(), this);
-        gameClockLabel_ = new QLabel("GAME --:--", this);
-        moveClockLabel_ = new QLabel("MOVE --:--", this);
+        statusBarContents_ = new QWidget(statusBar());
+        statusBarLayout_ = new QHBoxLayout(statusBarContents_);
+        statusBarLayout_->setContentsMargins(0, 0, 0, 0);
+        statusBarLayout_->setSpacing(6);
+        statusStateLabel_ = new QLabel("DISCONNECTED", statusBarContents_);
+        statusContextLabel_ = new QLabel(QString(), statusBarContents_);
+        gameClockLabel_ = new QLabel("GAME --:--", statusBarContents_);
+        moveClockLabel_ = new QLabel("MOVE --:--", statusBarContents_);
         statusStateLabel_->setMinimumWidth(120);
         statusContextLabel_->setSizePolicy(QSizePolicy::Expanding,
                                            QSizePolicy::Preferred);
         gameClockLabel_->setMinimumWidth(80);
         moveClockLabel_->setMinimumWidth(80);
-        statusStateLabel_->setStyleSheet("QLabel { color:#00d7ff; font:700 11px Segoe UI; }");
-        statusContextLabel_->setStyleSheet("QLabel { color:#00d7ff; font:700 11px Segoe UI; }");
-        gameClockLabel_->setStyleSheet("QLabel { color:#00d7ff; font:700 11px Segoe UI; }");
-        moveClockLabel_->setStyleSheet("QLabel { color:#00d7ff; font:700 11px Segoe UI; }");
+        statusContextLabel_->setStyleSheet(
+            "QLabel { color:" SHZ_ACCENT "; font-weight:600; font-size:11px; }");
         statusContextLabel_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         gameClockLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         moveClockLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         statusBar()->setSizeGripEnabled(false);
-        statusBar()->addWidget(statusStateLabel_);
-        statusBar()->addWidget(statusContextLabel_, 1);
-        statusBar()->addPermanentWidget(gameClockLabel_);
-        statusBar()->addPermanentWidget(moveClockLabel_);
+        statusBarLayout_->addWidget(statusStateLabel_);
+        statusBarLayout_->addWidget(statusContextLabel_, 1);
+        statusBarLayout_->addWidget(gameClockLabel_);
+        statusBarLayout_->addWidget(moveClockLabel_);
+        statusBar()->addWidget(statusBarContents_, 1);
 
         configureSessionFromUi();
         if (isMqttMode() && pcIsHost_) {
@@ -1065,6 +1648,16 @@ public:
         uiTickTimer_.start();
         clockTimer_->start(1000);
 
+        engineAnnounceTimer_.setSingleShot(true);
+        engineAnnounceTimer_.setInterval(kEngineAnnounceRetryMs);
+        connect(&engineAnnounceTimer_, &QTimer::timeout, this, [this]() {
+            announceEngine();
+        });
+        engineMoveTimer_.setSingleShot(true);
+        connect(&engineMoveTimer_, &QTimer::timeout, this, [this]() {
+            playEngineAnswer(engineAnswerFen_, engineAnswerMove_);
+        });
+
         directConnectRetryTimer_ = new QTimer(this);
         directConnectRetryTimer_->setSingleShot(true);
         directConnectRetryTimer_->setInterval(kDirectConnectRetryIntervalMs);
@@ -1074,6 +1667,29 @@ public:
 
         configureSessionControllerCallbacks();
 
+        connectUiSignals();
+        {
+            QSettings stored;
+            applyPreferences(ClientPreferences::load(stored));
+        }
+
+        setConnectedUi(false);
+        updateClockLabels();
+        refreshBoard();
+        animateBoardPiecesIn();
+    }
+
+    ~MainWindowImpl() override
+    {
+        delete helpWindow_;
+        for (QTcpSocket *sock : findChildren<QTcpSocket *>()) {
+            QObject::disconnect(sock, nullptr, this, nullptr);
+        }
+    }
+
+private:
+    void connectUiSignals()
+    {
         connect(connectButton_, &QPushButton::clicked, this, [this]() {
             if (isConnected()) {
                 const QMessageBox::StandardButton answer = askQuestion(
@@ -1123,12 +1739,12 @@ public:
             }
             connectToOpponent();
         });
-        connect(flipBoardButton_, &QPushButton::clicked, this, [this]() {
-            boardOrientationManual_ = true;
-            boardWhiteAtBottom_ = !boardWhiteAtBottom_;
-            coordinatesInitialized_ = false;
+        connect(boardWidget_, &BoardWidget::flipRequested, this, [this]() {
+            boardWidget_->setWhiteAtBottom(!boardWidget_->whiteAtBottom());
             refreshBoard();
         });
+        connect(boardWidget_, &BoardWidget::squareActivated,
+                this, &MainWindowImpl::squareClicked);
         connect(directRadio_, &QRadioButton::toggled, this, [this](bool checked) {
             if (checked) {
                 cancelDirectConnectRetry();
@@ -1199,15 +1815,31 @@ public:
             refreshBoard();
             setConnectedUi(isConnected());
         });
-        #if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
-        connect(showHintsCheck_, &QCheckBox::checkStateChanged, this, [this](Qt::CheckState state) {
-        #else
-        connect(showHintsCheck_, &QCheckBox::stateChanged, this, [this](int state) {
-        #endif
-            QSettings settings;
-            settings.setValue("ui/showHints", state == Qt::Checked);
-            refreshBoard();
-        });
+        engine_.onBestMove = [this](const QString &fen, const QString &move) {
+            engineRestarts_ = 0;
+            if (prefs_.engineDelay <= 0) {
+                playEngineAnswer(fen, move);
+                return;
+            }
+            // The pause leaves the opponent time to ask for a takeback. The
+            // request stays pending meanwhile, so refreshes do not ask again.
+            engineAnswerFen_ = fen;
+            engineAnswerMove_ = move;
+            engineMoveTimer_.start(prefs_.engineDelay * 1000);
+        };
+        engine_.onError = [this](const QString &error) {
+            appendLog(QStringLiteral("ERROR: engine: %1").arg(error));
+            forgetEngineRequest();
+            // Never hand the side back to a human: the peer was told STOCKFISH
+            // plays. One restart keeps that identity; if the engine dies again
+            // before it has moved, the operator can resign or disconnect.
+            if (botMode() && engineRestarts_ < kEngineRestartLimit) {
+                ++engineRestarts_;
+                QTimer::singleShot(0, this, [this]() { restartEngine(); });
+                return;
+            }
+            setStatusText(QStringLiteral("Stockfish stopped: resign or disconnect"));
+        };
         connect(hostEdit_, &QLineEdit::textChanged, this, [this]() {
             cancelDirectConnectRetry();
             setConnectedUi(isConnected());
@@ -1246,23 +1878,80 @@ public:
                     return;
                 }
                 setStatusText(NETCHESSZX_UI_CONFIRM_RESTART_GAME);
-                resetPromptOpen_ = true;
-                if (askQuestion(this, NETCHESSZX_UI_CONFIRM_PC_RESTART_TITLE,
-                                NETCHESSZX_UI_CONFIRM_RESTART_GAME,
-                                QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) {
-                    resetPromptOpen_ = false;
-                    disconnectToSetup();
+                bool declined = false;
+                if (!confirmLocalRequest(NETCHESSZX_UI_CONFIRM_PC_RESTART_TITLE,
+                                         NETCHESSZX_UI_CONFIRM_RESTART_GAME,
+                                         &declined)) {
+                    if (declined) {
+                        setStatusText(gameResult_);
+                    }
                     return;
                 }
-                resetPromptOpen_ = false;
                 if (submitSessionLocalRequest(SESSION_REQUEST_RESET)) {
-                    setStatusText(NETCHESSZX_UI_NOTICE_WAITING_RESTART_ACK);
+                    setStatusText(NETCHESSZX_UI_NOTICE_RESTART_REQUESTED);
                     setConnectedUi(true);
                 }
                 return;
             }
             sendGameStart();
         });
+        // The page reads the live sample, so it also works during a game and
+        // is rebuilt after every move while it is open.
+        showGameStatsPanel_ = [this]() {
+            {
+                BoardWidget::GameStatsView view;
+                view.result = gameOver_ ? gameResult_
+                                        : QStringLiteral("Game in progress");
+                view.names[0] = moveHeaderWhite_;
+                view.names[1] = moveHeaderBlack_;
+                view.partial = gameStats_.bytes[GAME_STATS_FLAGS] & GAME_STATS_PARTIAL;
+                const uint16_t ply = static_cast<uint16_t>(nextPly_ - 1);
+                const auto duration = [](uint16_t seconds) {
+                    return QTime(0, 0).addSecs(seconds).toString(seconds >= 3600 ? "h:mm:ss" : "m:ss");
+                };
+                // AT 255 means move 255 or later (common/chess/game_stats.h).
+                const auto moveNumber = [](uint8_t at) {
+                    return QString::number(at) + (at == GAME_STATS_AT_SATURATED ? "+" : "");
+                };
+                const uint8_t whiteShare = game_stats_white_share(&gameStats_);
+                const bool anyLimit = gameStats_.bytes[GAME_STATS_FLAGS] &
+                    (GAME_STATS_TOTAL_LIMIT_WHITE | (GAME_STATS_TOTAL_LIMIT_WHITE << 1));
+                for (uint8_t side = 0; side < 2; ++side) {
+                    const uint16_t moves = game_stats_moves(&gameStats_, ply, side);
+                    const uint16_t total = game_stats_total(&gameStats_, side);
+                    const bool limited = gameStats_.bytes[GAME_STATS_FLAGS] & (GAME_STATS_TOTAL_LIMIT_WHITE << side);
+                    const uint16_t longest = game_stats_longest(&gameStats_, side);
+                    const uint16_t fastest = game_stats_fastest(&gameStats_, side);
+                    view.metrics[side] = QStringList{
+                        duration(total) + (limited ? "+" : ""),
+                        !moves || limited ? QStringLiteral("--") : duration(total / moves),
+                        !moves ? QStringLiteral("--") : duration(longest) + (longest == 65535 && limited ? "+" : ""),
+                        !moves ? QStringLiteral("--") : moveNumber(game_stats_at(&gameStats_, side)),
+                        !moves ? QStringLiteral("--") : duration(fastest) + (fastest == 65535 && limited ? "+" : ""),
+                        !moves ? QStringLiteral("--") : moveNumber(game_stats_fastest_at(&gameStats_, side))
+                    };
+                    if (whiteShare != 255 && !anyLimit) {
+                        view.share[side] = QStringLiteral("%1%").arg(side ? 100 - whiteShare : whiteShare);
+                    }
+                    view.material[side] = QString::number(game_stats_material(&gameStats_, side));
+                    for (uint8_t type = 5; type != 0; --type) {
+                        char piece = " PNBRQ"[type];
+                        if (side == 0) piece = static_cast<char>(piece + ('a' - 'A'));
+                        view.captured[side].append(QString(game_stats_captured(&gameStats_, side, type), QChar(piece)));
+                    }
+                }
+                boardWidget_->showGameStats(view);
+            }
+        };
+        connect(gameStatsButton_, &QPushButton::clicked, this, [this]() {
+            if (boardWidget_->gameStatsVisible()) {
+                boardWidget_->hideGameStats();
+            } else {
+                showGameStatsPanel_();
+            }
+        });
+        connect(boardWidget_, &BoardWidget::gameStatsVisibilityChanged,
+                gameStatsButton_, &QPushButton::setChecked);
         connect(resetButton_, &QPushButton::clicked, this, [this]() {
             const bool connected = isConnected();
             if (connected) {
@@ -1270,16 +1959,12 @@ public:
                     setStatusText("Load in progress");
                     return;
                 }
-                resetPromptOpen_ = true;
-                if (askQuestion(this, NETCHESSZX_UI_CONFIRM_PC_RESET_TITLE,
-                                NETCHESSZX_UI_CONFIRM_PC_RESET_REQUEST,
-                                QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) {
-                    resetPromptOpen_ = false;
+                if (!confirmLocalRequest(NETCHESSZX_UI_CONFIRM_PC_RESET_TITLE,
+                                         NETCHESSZX_UI_CONFIRM_PC_RESET_REQUEST)) {
                     return;
                 }
-                resetPromptOpen_ = false;
                 if (submitSessionLocalRequest(SESSION_REQUEST_RESET)) {
-                    setStatusText(NETCHESSZX_UI_NOTICE_RESET_REQUESTED_ACK);
+                    setStatusText(NETCHESSZX_UI_NOTICE_RESET_REQUESTED);
                     setConnectedUi(true);
                 }
                 return;
@@ -1292,17 +1977,11 @@ public:
             sendChat();
         });
         connect(chatEdit_, &QLineEdit::textChanged, this,
-                [this, chatCountLabel](const QString &text) {
-            chatInputHistoryIndex_ = static_cast<int>(chatInputHistory_.size());
-            chatCountLabel->setText(
-                QStringLiteral("%1/%2").arg(text.size()).arg(kChatTextMax));
+                [this](const QString &) {
             refreshChatButton();
         });
-        connect(chatEdit_, &QLineEdit::returnPressed, this, [this]() {
-            if (chatButton_->isEnabled()) {
-                sendChat();
-            }
-        });
+        connect(chatEdit_, &CommandInputWidget::submitRequested,
+                this, &MainWindowImpl::sendChat);
         connect(saveGameButton_, &QPushButton::clicked, this, [this]() {
             saveGameWithDialog();
         });
@@ -1316,20 +1995,8 @@ public:
         connect(directServer_, &QTcpServer::newConnection, this, [this]() {
             acceptDirectClient();
         });
-
-        setConnectedUi(false);
-        updateClockLabels();
-        refreshBoard();
     }
 
-    ~MainWindowImpl() override
-    {
-        for (QTcpSocket *sock : findChildren<QTcpSocket *>()) {
-            QObject::disconnect(sock, nullptr, this, nullptr);
-        }
-    }
-
-private:
     struct MoveRecord {
         int ply = 0;
         QString move;
@@ -1337,7 +2004,6 @@ private:
     };
 
     struct TakebackSnapshot {
-        char board[8][8] = {};
         QByteArray rules;
         QString lastMove;
         int ply = 0;
@@ -1347,52 +2013,29 @@ private:
         bool gameCheck = false;
         bool localMove = false;
         bool valid = false;
+        uint8_t capturedType = 0u;
     };
+
+    void showEvent(QShowEvent *event) override
+    {
+        QMainWindow::showEvent(event);
+        applyWindowChrome(this, QColor(QStringLiteral(SHZ_INK)),
+                          QColor(QStringLiteral(SHZ_TEXT)));
+    }
 
     void closeEvent(QCloseEvent *event) override
     {
         if (isConnected()) {
-            if (isMqttMode()) {
-                directEndStatus_ = NETCHESSZX_UI_PHASE_DISCONNECTED;
-                (void)submitSessionLocalRequest(SESSION_REQUEST_BYE);
-            } else {
-                directEndStatus_ = NETCHESSZX_UI_PHASE_DISCONNECTED;
-                (void)submitSessionLocalRequest(SESSION_REQUEST_BYE);
-            }
+            directEndStatus_ = NETCHESSZX_UI_PHASE_DISCONNECTED;
+            (void)submitSessionLocalRequest(SESSION_REQUEST_BYE);
         }
         if (directServer_ != nullptr) {
             directServer_->close();
         }
-        QMainWindow::closeEvent(event);
-    }
-
-    bool eventFilter(QObject *watched, QEvent *event) override
-    {
-        if (watched == chatEdit_ && event->type() == QEvent::KeyPress) {
-            auto *keyEvent = static_cast<QKeyEvent *>(event);
-            if ((keyEvent->key() == Qt::Key_Up || keyEvent->key() == Qt::Key_Down) &&
-                !chatInputHistory_.isEmpty()) {
-                const int delta = keyEvent->key() == Qt::Key_Up ? -1 : 1;
-                const int historySize = static_cast<int>(chatInputHistory_.size());
-                const int target = qBound(0, chatInputHistoryIndex_ + delta,
-                                          historySize);
-                chatEdit_->setText(target == historySize
-                                       ? QString()
-                                       : chatInputHistory_.at(target));
-                chatInputHistoryIndex_ = target;
-                chatEdit_->selectAll();
-                return true;
-            }
-            const bool isReturn = keyEvent->key() == Qt::Key_Return ||
-                                  keyEvent->key() == Qt::Key_Enter;
-            if (isReturn && keyEvent->modifiers().testFlag(Qt::ControlModifier)) {
-                if (chatButton_->isEnabled()) {
-                    sendChat();
-                }
-                return true;
-            }
+        if (helpWindow_ != nullptr) {
+            helpWindow_->close();
         }
-        return QMainWindow::eventFilter(watched, event);
+        QMainWindow::closeEvent(event);
     }
 
     static QString buildStamp()
@@ -1412,7 +2055,8 @@ private:
         label->setAlignment(Qt::AlignCenter);
         label->setFixedHeight(363);
         label->setPixmap(image.scaled(QSize(363, 363), Qt::KeepAspectRatio, Qt::SmoothTransformation));
-        label->setStyleSheet("QLabel { background:#080706; border-bottom:1px solid #3a2a17; }");
+        label->setStyleSheet(
+            "QLabel { background:#080706; border-bottom:1px solid #3a2a17; }");
         return label;
     }
 
@@ -1426,8 +2070,9 @@ private:
             "QDialog { background:#171821; color:#f2f2f0; }"
             "QLabel { color:#f2f2f0; background:#171821; }"
             "QLabel#muted { color:#c4c7cf; }"
-            "QLabel#link { color:#00d7ff; }"
-            "QPushButton { background:#292a36; color:#f2f2f0; border:1px solid #444654;"
+            "QLabel#link { color:" SHZ_ACCENT "; }"
+            "QPushButton { background:#292a36; color:#f2f2f0;"
+            " border:1px solid #444654; border-radius:" SHZ_R ";"
             " padding:6px 18px; }"
             "QPushButton:hover { background:#343646; }");
 
@@ -1442,8 +2087,8 @@ private:
                     "(C) 2026 M. Ignacio Monge Garcia<br>"
                     "Version %1 (Build %2)<br>"
                     "<a style=\"color:#f0d58b; text-decoration:none;\" "
-                    "href=\"https://github.com/IgnacioMonge/Shatranj\">"
-                    "github.com/IgnacioMonge/Shatranj</a>"
+                    "href=\"https://github.com/IgnacioMonge/shatranj\">"
+                    "github.com/IgnacioMonge/shatranj</a>"
                     "</div><br>"
                     "<div style=\"color:#c4c7cf; font-size:9pt;\">"
                     "Shatranj: GNU GPL v2.0.<br>"
@@ -1461,7 +2106,7 @@ private:
         info->setOpenExternalLinks(true);
         info->setWordWrap(true);
         info->setStyleSheet(
-            "QLabel { color:#c4c7cf; font:9pt \"Segoe UI\";"
+            "QLabel { color:#c4c7cf; font-size:9pt;"
             " padding-left:28px; padding-right:28px; }");
         layout->addWidget(info);
 
@@ -1476,97 +2121,29 @@ private:
         dialog.exec();
     }
 
-    void resetBoard()
+    bool syncBoardFromRules()
     {
-        const char *rows[8] = {
-            "rnbqkbnr",
-            "pppppppp",
-            "........",
-            "........",
-            "........",
-            "........",
-            "PPPPPPPP",
-            "RNBQKBNR"
-        };
-
-        for (int row = 0; row < 8; ++row) {
-            for (int col = 0; col < 8; ++col) {
-                board_[row][col] = rows[row][col];
-            }
+        CompactRulesState state = {};
+        if (netchesszx_rules_save(&state, sizeof(state)) != NETCHESSZX_OK) {
+            return false;
         }
+        ChessHelpers::asciiBoardFromCompact(state.board, &board_[0][0]);
+        if (boardWidget_ != nullptr) {
+            boardWidget_->setPosition(board_);
+        }
+        return true;
     }
 
     void refreshBoard()
     {
-        refreshBoardCoordinates();
-        for (int displayRow = 0; displayRow < 8; ++displayRow) {
-            for (int displayCol = 0; displayCol < 8; ++displayCol) {
-                const int boardRow = boardRowForDisplay(displayRow);
-                const int boardCol = boardColForDisplay(displayCol);
-                const bool selected = (boardRow == selectedRow_ && boardCol == selectedCol_);
-                const bool target = (boardRow == targetRow_ && boardCol == targetCol_);
-                const bool legalTarget = isLegalTarget(boardRow, boardCol);
-                const bool feedback = isFeedbackSquare(boardRow, boardCol);
-                squares_[displayRow][displayCol]->setAccessibleName(
-                    QStringLiteral("Board square %1").arg(ChessHelpers::squareName(boardRow, boardCol).toUpper()));
-                squares_[displayRow][displayCol]->setText(QString());
-                const bool hasPiece = (board_[boardRow][boardCol] != '.');
-                const bool showHints = showHintsCheck_ ? showHintsCheck_->isChecked() : true;
-                const bool styledBackground = selected || feedback ||
-                    (target && hasPiece) ||
-                    (legalTarget && showHints && hasPiece);
-                const bool textured = !PieceRenderer::boardTexture().isEmpty() && !styledBackground;
-                squares_[displayRow][displayCol]->setIconSize(
-                    QSize(textured ? kBoardSquareSize : kPieceIconSize,
-                          textured ? kBoardSquareSize : kPieceIconSize));
-                squares_[displayRow][displayCol]->setIcon(
-                    textured ? PieceRenderer::boardSquareIcon(board_[boardRow][boardCol], boardRow,
-                                                              boardCol, kBoardSquareSize,
-                                                              kPieceIconSize, boardPiecesVisible_,
-                                                              legalTarget && showHints && !hasPiece,
-                                                              target && !hasPiece)
-                             : (boardPiecesVisible_
-                                    ? PieceRenderer::pieceIcon(board_[boardRow][boardCol])
-                                    : QIcon()));
-                setSquareStyle(displayRow, displayCol,
-                               squareStyle(boardRow, boardCol, selected, target,
-                                           legalTarget, feedback, hasPiece, showHints));
-            }
-        }
+        boardWidget_->refresh();
     }
 
-    static QLabel *coordLabel(const QString &text, QWidget *parent, const QSize &size)
+    void refreshChangedBoardSquares(const char previous[8][8])
     {
-        auto *label = new QLabel(text, parent);
-        label->setAlignment(Qt::AlignCenter);
-        label->setFixedSize(size);
-        label->setStyleSheet(
-            "QLabel { color:#e8eef6; background:transparent;"
-            " font:700 12px Segoe UI; padding:0; margin:0; }");
-        return label;
+        boardWidget_->refreshChangedSquares(previous);
     }
 
-    void addBoardCoordinates(QGridLayout *layout, QWidget *parent)
-    {
-        for (int col = 0; col < 8; ++col) {
-            fileLabelsTop_[col] = coordLabel(QString(), parent,
-                                             QSize(kBoardSquareSize, kBoardCoordSize));
-            fileLabelsBottom_[col] = coordLabel(QString(), parent,
-                                                QSize(kBoardSquareSize, kBoardCoordSize));
-            layout->addWidget(fileLabelsTop_[col], 0, col + 1, Qt::AlignCenter);
-            layout->addWidget(fileLabelsBottom_[col], 9, col + 1, Qt::AlignCenter);
-        }
-
-        for (int row = 0; row < 8; ++row) {
-            rankLabelsLeft_[row] = coordLabel(QString(), parent,
-                                              QSize(kBoardCoordSize, kBoardSquareSize));
-            rankLabelsRight_[row] = coordLabel(QString(), parent,
-                                               QSize(kBoardCoordSize, kBoardSquareSize));
-            layout->addWidget(rankLabelsLeft_[row], row + 1, 0, Qt::AlignCenter);
-            layout->addWidget(rankLabelsRight_[row], row + 1, 9, Qt::AlignCenter);
-        }
-        refreshBoardCoordinates(true);
-    }
 
     QString checkSuffixAfterMove(bool *stalemate = nullptr) const
     {
@@ -1669,35 +2246,6 @@ private:
         return notation;
     }
 
-    int boardRowForDisplay(int displayRow) const
-    {
-        return boardWhiteAtBottom_ ? displayRow : 7 - displayRow;
-    }
-
-    int boardColForDisplay(int displayCol) const
-    {
-        return boardWhiteAtBottom_ ? displayCol : 7 - displayCol;
-    }
-
-    int displayRowForBoard(int boardRow) const
-    {
-        return boardWhiteAtBottom_ ? boardRow : 7 - boardRow;
-    }
-
-    int displayColForBoard(int boardCol) const
-    {
-        return boardWhiteAtBottom_ ? boardCol : 7 - boardCol;
-    }
-
-    QString displayFileLabel(int displayCol) const
-    {
-        return QString(QChar('A' + boardColForDisplay(displayCol)));
-    }
-
-    QString displayRankLabel(int displayRow) const
-    {
-        return QString(QChar('8' - boardRowForDisplay(displayRow)));
-    }
 
     QString pcSideName() const
     {
@@ -1711,7 +2259,7 @@ private:
 
     QString pcChatName() const
     {
-        return QStringLiteral("PLAYER");
+        return botMode() ? QString::fromLatin1(kBotName) : QStringLiteral("PLAYER");
     }
 
     QString opponentChatName() const
@@ -1719,213 +2267,46 @@ private:
         return QStringLiteral("OPPONENT");
     }
 
-    void syncBoardOrientationWithPcSide()
+    bool syncBoardOrientationWithPcSide()
     {
-        boardWhiteAtBottom_ = pcPlaysWhite_;
-        boardOrientationManual_ = false;
-        coordinatesInitialized_ = false;
+        return boardWidget_->setWhiteAtBottom(pcPlaysWhite_);
     }
 
-    void refreshBoardCoordinates(bool force = false)
+    void refreshBoardOrientationFromSide()
     {
-        if (!force && coordinatesInitialized_ && lastCoordinatePcWhite_ == boardWhiteAtBottom_) {
+        if (!syncBoardOrientationWithPcSide()) {
             return;
         }
-        coordinatesInitialized_ = true;
-        lastCoordinatePcWhite_ = boardWhiteAtBottom_;
-
-        for (int col = 0; col < 8; ++col) {
-            const QString file = displayFileLabel(col);
-            if (fileLabelsTop_[col] != nullptr) {
-                fileLabelsTop_[col]->setText(file);
-            }
-            if (fileLabelsBottom_[col] != nullptr) {
-                fileLabelsBottom_[col]->setText(file);
-            }
-        }
-        for (int row = 0; row < 8; ++row) {
-            const QString rank = displayRankLabel(row);
-            if (rankLabelsLeft_[row] != nullptr) {
-                rankLabelsLeft_[row]->setText(rank);
-            }
-            if (rankLabelsRight_[row] != nullptr) {
-                rankLabelsRight_[row]->setText(rank);
-            }
-        }
-    }
-
-    bool isLegalTarget(int row, int col) const
-    {
-        const QString square = ChessHelpers::squareName(row, col);
-
-        for (const QString &target : legalTargets_) {
-            if (target == square) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    void setSquareStyle(int displayRow, int displayCol, const QString &style)
-    {
-        if (displayRow < 0 || displayRow >= 8 || displayCol < 0 || displayCol >= 8 ||
-            squares_[displayRow][displayCol] == nullptr ||
-            squareStyleCache_[displayRow][displayCol] == style) {
+        if (boardWidget_->piecesVisible() && !gameClockRunning_ && !gameOver_) {
+            boardWidget_->setPiecesVisible(false);
+            refreshBoard();
+            animateBoardPiecesIn();
             return;
         }
-
-        squareStyleCache_[displayRow][displayCol] = style;
-        squares_[displayRow][displayCol]->setStyleSheet(style);
-    }
-
-    void refreshBoardSquareStyle(int row, int col)
-    {
-        if (row < 0 || row >= 8 || col < 0 || col >= 8) {
-            return;
-        }
-
-        const int displayRow = displayRowForBoard(row);
-        const int displayCol = displayColForBoard(col);
-        const bool selected = (row == selectedRow_ && col == selectedCol_);
-        const bool target = (row == targetRow_ && col == targetCol_);
-        const bool legalTarget = isLegalTarget(row, col);
-        const bool feedback = isFeedbackSquare(row, col);
-        const bool hasPiece = (board_[row][col] != '.');
-        const bool showHints = showHintsCheck_ ? showHintsCheck_->isChecked() : true;
-        setSquareStyle(displayRow, displayCol,
-                       squareStyle(row, col, selected, target, legalTarget, feedback, hasPiece, showHints));
-    }
-
-    void refreshBoardSquareVisual(int row, int col)
-    {
-        refreshBoardSquareStyle(row, col);
-        refreshBoardSquareIcon(row, col, true);
-    }
-
-    void refreshBoardSquareIcon(int row, int col, bool visible)
-    {
-        if (row < 0 || row >= 8 || col < 0 || col >= 8) {
-            return;
-        }
-
-        const int displayRow = displayRowForBoard(row);
-        const int displayCol = displayColForBoard(col);
-        const bool selected = (row == selectedRow_ && col == selectedCol_);
-        const bool target = (row == targetRow_ && col == targetCol_);
-        const bool legalTarget = isLegalTarget(row, col);
-        const bool feedback = isFeedbackSquare(row, col);
-        const bool hasPiece = (board_[row][col] != '.');
-        const bool showHints = showHintsCheck_ ? showHintsCheck_->isChecked() : true;
-        const bool styledBackground = selected || feedback ||
-            (target && hasPiece) ||
-            (legalTarget && showHints && hasPiece);
-        const bool textured = !PieceRenderer::boardTexture().isEmpty() && !styledBackground;
-        squares_[displayRow][displayCol]->setIconSize(
-            QSize(textured ? kBoardSquareSize : kPieceIconSize,
-                  textured ? kBoardSquareSize : kPieceIconSize));
-        squares_[displayRow][displayCol]->setIcon(
-            textured ? PieceRenderer::boardSquareIcon(board_[row][col], row, col,
-                                                      kBoardSquareSize, kPieceIconSize,
-                                                      boardPiecesVisible_ && visible,
-                                                      legalTarget && showHints && !hasPiece,
-                                                      target && !hasPiece)
-                     : (boardPiecesVisible_ && visible
-                            ? PieceRenderer::pieceIcon(board_[row][col])
-                            : QIcon()));
-    }
-
-    void revealBoardSquarePair(int generation, int rowA, int colA, int rowB, int colB)
-    {
-        if (generation != pieceRevealGeneration_) {
-            return;
-        }
-        refreshBoardSquareIcon(rowA, colA, true);
-        refreshBoardSquareIcon(rowB, colB, true);
+        refreshBoard();
     }
 
     void animateBoardPiecesIn()
     {
-        const int generation = ++pieceRevealGeneration_;
-        int delay = 0;
-
-        boardPiecesVisible_ = true;
-        for (int row = 0; row < 8; ++row) {
-            for (int col = 0; col < 8; ++col) {
-                refreshBoardSquareIcon(row, col, false);
-            }
-        }
-
-        for (int i = 0; i < 8; ++i) {
-            QTimer::singleShot(delay, this, [this, generation, i]() {
-                revealBoardSquarePair(generation, 0, i, 7, 7 - i);
-            });
-            delay += kPieceRevealStepMs;
-        }
-        delay += kPieceRevealMiddlePauseMs;
-        for (int i = 0; i < 8; ++i) {
-            QTimer::singleShot(delay, this, [this, generation, i]() {
-                revealBoardSquarePair(generation, 1, 7 - i, 6, i);
-            });
-            delay += kPieceRevealStepMs;
-        }
+        boardWidget_->animatePiecesIn();
     }
 
-    void flashPieceAt(int row, int col, std::function<void()> done)
+    void animateBoardPiecesMorph()
     {
-        if (row < 0 || row >= 8 || col < 0 || col >= 8 ||
-            board_[row][col] == '.' || !boardPiecesVisible_) {
-            if (done) {
-                done();
-            }
-            return;
-        }
-
-        const int generation = ++pieceFlashGeneration_;
-        for (int step = 0; step <= 5; ++step) {
-            QTimer::singleShot(step * 90, this, [this, generation, row, col, step, done]() {
-                if (generation != pieceFlashGeneration_) {
-                    return;
-                }
-                refreshBoardSquareIcon(row, col, (step % 2) != 0);
-                if (step == 5) {
-                    refreshBoardSquareIcon(row, col, true);
-                    if (done) {
-                        done();
-                    }
-                }
-            });
-        }
+        boardWidget_->animatePiecesMorph();
     }
 
-    void refreshBoardSquareStyleByName(const QString &square)
+    void flashPieceAt(int row, int col, std::function<void(bool)> done)
     {
-        if (square.size() < 2) {
-            return;
-        }
-        refreshBoardSquareVisual('8' - square[1].unicode(),
-                                 square[0].unicode() - 'a');
+        boardWidget_->flashPieceAt(row, col, std::move(done));
     }
 
-    void refreshSelectionFootprint(int oldSelectedRow,
-                                   int oldSelectedCol,
-                                   int oldTargetRow,
-                                   int oldTargetCol,
-                                   const QStringList &oldLegalTargets)
+    void refreshSelectionFootprint(const BoardWidget::SelectionState &previous)
     {
-        for (const QString &target : oldLegalTargets) {
-            refreshBoardSquareStyleByName(target);
-        }
-        refreshBoardSquareVisual(oldSelectedRow, oldSelectedCol);
-        refreshBoardSquareVisual(oldTargetRow, oldTargetCol);
-
-        for (const QString &target : legalTargets_) {
-            refreshBoardSquareStyleByName(target);
-        }
-        refreshBoardSquareVisual(selectedRow_, selectedCol_);
-        refreshBoardSquareVisual(targetRow_, targetCol_);
+        boardWidget_->refreshSelectionFootprint(previous);
         refreshTurnLabel();
     }
+
 
     void configureSessionControllerCallbacks()
     {
@@ -1995,8 +2376,8 @@ private:
                                 QVector<DesktopSessionFollowup> &followups) {
             handleDirectGameAction(kind, deliveryId, value, payload, followups);
         };
-        callbacks.sessionChanged = [this](uint8_t status) {
-            handleDirectSessionChanged(status);
+        callbacks.sessionChanged = [this](uint8_t status, uint8_t endReason) {
+            handleDirectSessionChanged(status, endReason);
         };
         callbacks.sideChanged = [this](DesktopSessionController::Mode mode,
                                        uint8_t color, uint16_t sessionId) {
@@ -2015,6 +2396,7 @@ private:
     bool initializeDirectSession()
     {
         closeDirectDecisionPrompt();
+        lastAnswer_.at.invalidate();
         directSockets_.clear();
         transportCodec_.clear();
         directLinkUpSeen_.clear();
@@ -2024,38 +2406,209 @@ private:
         directUiBusy_ = false;
         directStartTransitionApplied_ = false;
         directLocalResignPending_ = false;
-        directResignRestartPending_ = false;
         directEndStatus_.clear();
+        resetPeerMachineState();
 
         const uint8_t role = pcIsHost_ ? SESSION_ROLE_HOST : SESSION_ROLE_GUEST;
         const uint8_t hostColor = pcIsHost_
                                       ? (hostPlaysWhite_ ? SESSION_COLOR_WHITE
                                                         : SESSION_COLOR_BLACK)
                                       : SESSION_COLOR_UNKNOWN;
-        directSessionInitialized_ =
-            sessionController_.initializeDirect(role, hostColor);
-        return directSessionInitialized_;
+        return sessionController_.initializeDirect(role, hostColor);
     }
 
     bool initializeMqttSession()
     {
         closeDirectDecisionPrompt();
+        lastAnswer_.at.invalidate();
         transportCodec_.clear();
         directSessionReady_ = false;
         directUiBusy_ = false;
         directStartTransitionApplied_ = false;
         directLocalResignPending_ = false;
-        directResignRestartPending_ = false;
         mqttSessionLinked_ = false;
         mqttSideReady_ = pcIsHost_;
+        resetPeerMachineState();
         const uint8_t role = pcIsHost_ ? SESSION_ROLE_HOST : SESSION_ROLE_GUEST;
         const uint8_t hostColor = pcIsHost_
                                       ? (hostPlaysWhite_ ? SESSION_COLOR_WHITE
                                                         : SESSION_COLOR_BLACK)
                                       : SESSION_COLOR_UNKNOWN;
-        mqttSessionInitialized_ =
-            sessionController_.initializeMqtt(role, hostColor, mqttSessionId_);
-        return mqttSessionInitialized_;
+        return sessionController_.initializeMqtt(role, hostColor,
+                                                 mqttSessionId_);
+    }
+
+    void resetPeerMachineState()
+    {
+        peerPlatform_ = NETCHESS_PLAT_UNKNOWN;
+        peerName_.clear();
+        localMachSent_ = false;
+        engineAnnounced_ = false;
+        engineAnnounceAttempts_ = 0;
+        engineAnnounceTimer_.stop();
+        refreshMoveTableHeaders();
+    }
+
+    bool botMode() const
+    {
+        return prefs_.enginePlays;
+    }
+
+    // The name announced as MNAME: the reserved bot name while Stockfish
+    // plays, otherwise the user's own (never the bot name).
+    QString localPlayerName() const
+    {
+        return botMode() ? QString::fromLatin1(kBotName) : prefs_.playerName;
+    }
+
+    // Once per session, at the first game start or restore, the peer is told
+    // in its own chat that an engine moves this side. The core refuses CHAT
+    // while a move or restore is pending, so this retries for as long as the
+    // game runs; the timer dies with the game clock or the announcement.
+    void announceEngine()
+    {
+        if (!botMode() || !gameClockRunning_ || engineAnnounced_) {
+            engineAnnounceTimer_.stop();
+            return;
+        }
+        const QString engine = engine_.name().isEmpty() ? QString::fromLatin1(kBotName)
+                                                        : engine_.name().toUpper();
+        const QString text = QStringLiteral("%1 PLAYS %2 - LEVEL %3")
+                                 .arg(engine, pcSideName())
+                                 .arg(prefs_.engineLevel)
+                                 .left(kChatTextMax);
+        if (submitSessionLocalRequest(SESSION_REQUEST_CHAT, 0u, text.toLatin1())) {
+            engineAnnounced_ = true;
+            engineAnnounceTimer_.stop();
+            return;
+        }
+        ++engineAnnounceAttempts_;
+        engineAnnounceTimer_.start();
+    }
+
+    void setPeerName(const QByteArray &name)
+    {
+        /* The reducer already validated the slice; keep the display strict. */
+        const QString peer = normalizedPlayerName(QString::fromLatin1(name));
+
+        if (peer.isEmpty() || peer == peerName_) {
+            return;
+        }
+        peerName_ = peer;
+        appendLog("PEER NAME: " + peerName_);
+        refreshMoveTableHeaders();
+    }
+
+    /* Column labels follow the colours: a player's name replaces its
+       colour once known, and the colour stays as the fallback. */
+    void refreshMoveTableHeaders()
+    {
+        QString white = QStringLiteral("WHITE");
+        QString black = QStringLiteral("BLACK");
+
+        if (directSessionReady_) {
+            const QString local = localPlayerName();
+            QString &mine = pcPlaysWhite_ ? white : black;
+            QString &theirs = pcPlaysWhite_ ? black : white;
+
+            if (!local.isEmpty()) {
+                mine = local;
+            }
+            if (!peerName_.isEmpty()) {
+                theirs = peerName_;
+            }
+        }
+        if (moveTable_ == nullptr ||
+            (white == moveHeaderWhite_ && black == moveHeaderBlack_)) {
+            return;
+        }
+        moveHeaderWhite_ = white;
+        moveHeaderBlack_ = black;
+        moveTable_->setHorizontalHeaderLabels({QString(), white, black});
+    }
+
+    void setPeerPlatform(uint8_t platform)
+    {
+        const char *code = netchess_proto_mach_code(platform);
+
+        if (code == nullptr || peerPlatform_ == platform) {
+            return;
+        }
+        peerPlatform_ = platform;
+        appendLog("PEER MACHINE: " + QString::fromLatin1(code));
+        refreshStatusBar();
+    }
+
+    void sendLocalMachAnnouncement()
+    {
+        if (localMachSent_ || !directSessionReady_) {
+            return;
+        }
+        localMachSent_ = true;
+
+        // MNAME goes first: a Spectrum repaints its status bar on MACH, so the
+        // name is already known there ("VS MAC: STOCKFISH" from macOS).
+        const QString name = localPlayerName();
+        if (!name.isEmpty() &&
+            !sendAdvisoryPayload(localNamePayload(name), "MNAME")) {
+            return;
+        }
+        const QByteArray payload = localMachPayload();
+        if (payload.isEmpty()) {
+            appendLog("NOTICE: local machine identity unavailable");
+        } else if (!sendAdvisoryPayload(payload, "MACH")) {
+            return;
+        }
+        refreshMoveTableHeaders();
+    }
+
+    /* Informational identity lines: no ACK, no retry, no session effect. */
+    bool sendAdvisoryPayload(const QByteArray &payload, const char *label)
+    {
+        const QString what = QString::fromLatin1(label);
+
+        if (payload.isEmpty()) {
+            return false;
+        }
+
+        if (isMqttMode()) {
+            const QByteArray suffix =
+                sessionController_.mqttTopicSuffixForRoute(SESSION_ROUTE_GAME);
+            if (suffix.isEmpty() ||
+                !mqttPublish(QString::fromLatin1(suffix),
+                             QString::fromLatin1(payload), false)) {
+                appendLog("NOTICE: " + what + " announcement not sent");
+                return false;
+            }
+            return true;
+        }
+
+        const QPointer<QTcpSocket> sock =
+            directSocketForLink(directPrimaryLinkId_);
+        if (sock == nullptr ||
+            sock->state() != QAbstractSocket::ConnectedState) {
+            appendLog("NOTICE: " + what + " announcement link unavailable");
+            return false;
+        }
+
+        QByteArray frame = payload;
+        frame.append('\n');
+        const qint64 written = sock->write(frame);
+        if (written == frame.size()) {
+            sock->flush();
+            appendLog("TX: " + QString::fromLatin1(payload));
+            return true;
+        }
+
+        appendLog(QString("NOTICE: %1 write %2/%3")
+                      .arg(what)
+                      .arg(written)
+                      .arg(frame.size()));
+        if (written > 0) {
+            /* A partial TCP frame corrupts later line framing. */
+            sock->abort();
+        }
+        return false;
     }
 
     bool submitSessionLocalRequest(uint8_t request,
@@ -2150,8 +2703,7 @@ private:
         }
         pcPlaysWhite_ = color == SESSION_COLOR_WHITE;
         hostPlaysWhite_ = pcIsHost_ ? pcPlaysWhite_ : !pcPlaysWhite_;
-        syncBoardOrientationWithPcSide();
-        refreshBoard();
+        refreshBoardOrientationFromSide();
         setConnectedUi(directSessionReady_);
     }
 
@@ -2197,26 +2749,26 @@ private:
             advanceMqttSubscriptionTransition();
             return;
         }
-        syncBoardOrientationWithPcSide();
-        refreshBoard();
+        refreshBoardOrientationFromSide();
         setConnectedUi(isConnected());
     }
 
-    void handleDirectSessionChanged(uint8_t status)
+    void handleDirectSessionChanged(uint8_t status, uint8_t endReason)
     {
         if (status == SESSION_CHANGED_READY) {
             cancelDirectConnectRetry();
             directSessionReady_ = true;
             directUiBusy_ = false;
             directEndStatus_.clear();
-            setStatusText(pcIsHost_ ? NETCHESSZX_UI_NOTICE_OPPONENT_READY_START
-                                    : NETCHESSZX_UI_NOTICE_OPPONENT_READY_WAIT_START);
+            setStatusText(QString());
             setConnectedUi(true);
+            sendLocalMachAnnouncement();
             return;
         }
         if (status == SESSION_CHANGED_BUSY) {
             cancelDirectConnectRetry();
             directSessionReady_ = false;
+            resetPeerMachineState();
             directEndStatus_ = QString::fromLatin1(kDirectHostBusyStatus);
             setStatusText(directEndStatus_);
             setConnectedUi(false);
@@ -2231,16 +2783,30 @@ private:
             return;
         }
         if (status == SESSION_CHANGED_ENDED) {
+            const bool hadPeer = directSessionReady_;
+
             directSessionReady_ = false;
+            resetPeerMachineState();
             directUiBusy_ = false;
             directStartTransitionApplied_ = false;
             directLocalResignPending_ = false;
-            directResignRestartPending_ = false;
             directPrimaryLinkId_ = SESSION_LINK_NONE;
             closeDirectDecisionPrompt();
-            const QString ended = directEndStatus_.isEmpty()
-                                      ? QString::fromLatin1(NETCHESSZX_UI_ERROR_OPPONENT_DISCONNECTED)
-                                      : directEndStatus_;
+            QString ended = directEndStatus_;
+
+            if (endReason == SESSION_END_REASON_LOCAL_BYE) {
+                ended = QString::fromLatin1(NETCHESSZX_UI_PHASE_DISCONNECTED);
+            } else if (endReason == SESSION_END_REASON_REMOTE_BYE) {
+                ended = QString::fromLatin1(
+                    NETCHESSZX_UI_PC_EVENT_OPPONENT_LEFT);
+            } else if (endReason == SESSION_END_REASON_TRANSPORT_LOST &&
+                       (hadPeer || ended.isEmpty())) {
+                ended = QString::fromLatin1(
+                    NETCHESSZX_UI_PC_ERROR_CONNECTION_LOST);
+            } else if (ended.isEmpty()) {
+                ended = QString::fromLatin1(
+                    NETCHESSZX_UI_PC_ERROR_CONNECTION_LOST);
+            }
             directEndStatus_.clear();
             resetGame(ended);
             clearChatLog();
@@ -2260,22 +2826,23 @@ private:
     {
         if (result == SESSION_CONTROL_CANCELLED ||
             result == SESSION_CONTROL_EXPIRED) {
-            if (control == SESSION_REQUEST_RESET &&
-                directResignRestartPending_) {
+            if (control == SESSION_REQUEST_RESTORE) {
                 directUiBusy_ = false;
-                directResignRestartPending_ = false;
                 closeDirectDecisionPrompt();
-                appendLog(NETCHESSZX_UI_ERROR_RESTART_FAILED_GAME_OVER);
-                setStatusText(NETCHESSZX_UI_ERROR_RESTART_FAILED_GAME_OVER);
+                setStatusText(QStringLiteral("Load cancelled"));
                 setConnectedUi(directSessionReady_);
                 return;
             }
-            const QString name = control == SESSION_REQUEST_RESET
-                                     ? QStringLiteral("RESET")
-                                     : QStringLiteral("DRAW");
+            // CANCELLED: this side's request got no answer in time.
+            // EXPIRED: the opponent withdrew its own request.
+            const QString name = control == SESSION_REQUEST_TAKEBACK
+                                     ? QStringLiteral("Takeback request") :
+                                 control == SESSION_REQUEST_RESET
+                                     ? QStringLiteral("Reset request")
+                                     : QStringLiteral("Draw offer");
             const QString message = result == SESSION_CONTROL_CANCELLED
-                                        ? name + QStringLiteral(" cancelled: no response")
-                                        : name + QStringLiteral(" request expired");
+                                        ? name + QStringLiteral(" expired")
+                                        : name + QStringLiteral(" withdrawn");
 
             directUiBusy_ = false;
             closeDirectDecisionPrompt();
@@ -2297,18 +2864,18 @@ private:
             if (rejected) {
                 pcTurn_ = true;
                 setStatusText(QStringLiteral("Move rejected by opponent"));
+                noteEngineMoveRejected();
             }
             break;
         case SESSION_REQUEST_RESET:
             if (rejected) {
                 directUiBusy_ = false;
-                if (directResignRestartPending_) {
-                    directResignRestartPending_ = false;
-                    appendLog(NETCHESSZX_UI_ERROR_RESTART_FAILED_GAME_OVER);
-                    setStatusText(NETCHESSZX_UI_ERROR_RESTART_FAILED_GAME_OVER);
-                } else {
-                    setStatusText(gameOver_ ? NETCHESSZX_UI_ERROR_RESTART_REJECTED
-                                            : NETCHESSZX_UI_ERROR_RESET_REJECTED);
+                setStatusText(gameOver_ ? NETCHESSZX_UI_ERROR_RESTART_REJECTED
+                                        : NETCHESSZX_UI_ERROR_RESET_REJECTED);
+                if (gameOver_) {
+                    // The opponent declined a new game: the session ends.
+                    appendLog(NETCHESSZX_UI_ERROR_RESTART_REJECTED);
+                    leaveAfterDeclinedRestart();
                 }
             } else {
                 applyDirectStartTransition();
@@ -2319,20 +2886,16 @@ private:
                 directUiBusy_ = false;
                 setStatusText(NETCHESSZX_UI_ERROR_DRAW_REJECTED);
             } else {
-                appendControlEvent(true, QStringLiteral("DRAW"));
-                endGameOver(QStringLiteral("DRAW"));
+                const QString result =
+                    QString::fromLatin1(NETCHESSZX_UI_EVENT_DRAW_AGREED);
+                appendControlEvent(true, result);
+                endGameOver(result);
             }
             break;
         case SESSION_REQUEST_RESIGN:
             directLocalResignPending_ = false;
-            if (rejected) {
-                directUiBusy_ = false;
-                directResignRestartPending_ = false;
-            } else {
-                directUiBusy_ = SESSION_REQUEST_RESET;
-                directResignRestartPending_ = true;
-                setStatusText(NETCHESSZX_UI_NOTICE_RESTARTING_GAME);
-            }
+            directUiBusy_ = false;
+            if (gameOver_) setStatusText(gameResult_);
             break;
         case SESSION_REQUEST_TAKEBACK:
             directUiBusy_ = false;
@@ -2343,7 +2906,7 @@ private:
             directUiBusy_ = false;
             closeDirectDecisionPrompt();
             if (rejected) {
-                setStatusText(QStringLiteral("Load declined"));
+                setStatusText(QStringLiteral("Load rejected by opponent"));
             }
             break;
         default:
@@ -2383,13 +2946,23 @@ private:
                                                    : opponentChatName(),
                        QString::fromLatin1(payload));
             break;
+        case SESSION_DELIVER_PLATFORM:
+            setPeerPlatform(static_cast<uint8_t>(value));
+            break;
+        case SESSION_DELIVER_PEER_NAME:
+            setPeerName(payload);
+            break;
         case SESSION_DELIVER_CONTROL:
             if (value == SESSION_REQUEST_RESET) {
-                appendControlEvent(false, QStringLiteral("RESET"));
+                if (!replayingAnswer_) {
+                    appendControlEvent(false, QStringLiteral("RESET"));
+                }
                 applyDirectStartTransition();
             } else if (value == SESSION_REQUEST_DRAW) {
-                appendControlEvent(false, QStringLiteral("DRAW"));
-                endGameOver(QStringLiteral("DRAW"));
+                const QString result =
+                    QString::fromLatin1(NETCHESSZX_UI_EVENT_DRAW_AGREED);
+                appendControlEvent(false, result);
+                endGameOver(result);
             } else if (value == SESSION_REQUEST_RESIGN) {
                 applyDirectResignTransition();
             }
@@ -2465,21 +3038,20 @@ private:
     void applyDirectResignTransition()
     {
         const bool local = directLocalResignPending_;
-        ++pieceFlashGeneration_;
-        ++pieceRevealGeneration_;
-        ++feedbackGeneration_;
+        const QString result = QString::fromLatin1(
+            local ? NETCHESSZX_UI_EVENT_RESIGNATION_LOST
+                  : NETCHESSZX_UI_EVENT_RESIGNATION_WON);
+        boardWidget_->stopAnimations();
         closeDirectDecisionPrompt();
-        directResignRestartPending_ = true;
-        directUiBusy_ = local ? SESSION_REQUEST_RESIGN : SESSION_REQUEST_RESET;
-        appendControlEvent(local, QStringLiteral("RESIGN"));
-        endGameOver(QStringLiteral("RESIGN"));
-        setStatusText(local ? NETCHESSZX_UI_NOTICE_WAITING_RESIGN_ACK
-                            : NETCHESSZX_UI_EVENT_OPPONENT_RESIGN);
+        directUiBusy_ = local ? SESSION_REQUEST_RESIGN : 0u;
+        appendControlEvent(local, result);
+        endGameOver(result);
+        setStatusText(local ? NETCHESSZX_UI_PC_NOTICE_RESIGNING : result);
     }
 
     void applyDirectStartTransition()
     {
-        if (directStartTransitionApplied_) {
+        if (directStartTransitionApplied_ || replayingAnswer_) {
             return;
         }
         directStartTransitionApplied_ = true;
@@ -2490,8 +3062,38 @@ private:
         });
     }
 
+    static QString declinedRequestText(uint8_t control)
+    {
+        switch (control) {
+        case SESSION_REQUEST_DRAW:
+            return QStringLiteral("Draw declined");
+        case SESSION_REQUEST_TAKEBACK:
+            return QStringLiteral("Takeback declined");
+        case SESSION_REQUEST_RESTORE:
+            return QStringLiteral("Load declined");
+        default:
+            return QStringLiteral("Reset declined");
+        }
+    }
+
     void showDirectDecision(uint8_t requestId, uint8_t control, uint16_t value)
     {
+        // The requester resends every 2.5 s until our reply arrives, so a
+        // retry can cross the reply we just gave. Answer it the same way
+        // instead of asking again (wire contract: duplicates are idempotent).
+        if (lastAnswer_.at.isValid() && lastAnswer_.at.elapsed() < kAnswerReplayMs &&
+            lastAnswer_.control == control && lastAnswer_.value == value &&
+            lastAnswer_.ply == nextPly_) {
+            const uint8_t decision = lastAnswer_.decision;
+            lastAnswer_.at.start();
+            QTimer::singleShot(0, this, [this, requestId, decision]() {
+                // The core delivers synchronously inside submit.
+                replayingAnswer_ = true;
+                submitSessionUserDecision(requestId, decision);
+                replayingAnswer_ = false;
+            });
+            return;
+        }
         if (resetPromptOpen_ ||
             (control == SESSION_REQUEST_TAKEBACK &&
             (!takebackSnapshot_.valid || takebackSnapshot_.localMove ||
@@ -2512,7 +3114,7 @@ private:
         if (control == SESSION_REQUEST_DRAW) {
             title = NETCHESSZX_UI_CONFIRM_PC_DRAW_TITLE;
             message = NETCHESSZX_UI_CONFIRM_PC_ACCEPT_DRAW;
-            setStatusText(NETCHESSZX_UI_EVENT_DRAW);
+            setStatusText(NETCHESSZX_UI_NOTICE_DRAW_OFFERED);
         } else if (control == SESSION_REQUEST_RESET) {
             title = gameOver_ ? NETCHESSZX_UI_CONFIRM_PC_RESTART_TITLE
                               : NETCHESSZX_UI_CONFIRM_PC_RESET_TITLE;
@@ -2526,8 +3128,8 @@ private:
             setStatusText(NETCHESSZX_UI_CONFIRM_TAKEBACK_REQUEST);
         } else if (control == SESSION_REQUEST_RESTORE) {
             title = QStringLiteral("Load Game");
-            message = QStringLiteral("Host wants to load a saved game. Accept?");
-            setStatusText(QStringLiteral("Load requested"));
+            message = QStringLiteral("Opponent wants to load a saved game. Accept?");
+            setStatusText(QStringLiteral("Opponent asks to load a game"));
         } else {
             QTimer::singleShot(0, this, [this, requestId]() {
                 submitSessionUserDecision(requestId, SESSION_DECISION_REJECT);
@@ -2540,7 +3142,7 @@ private:
                                     QMessageBox::Yes | QMessageBox::No, this);
         box->setAttribute(Qt::WA_DeleteOnClose);
         directDecisionBox_ = box;
-        connect(box, &QDialog::finished, this, [this, requestId, control](int result) {
+        connect(box, &QDialog::finished, this, [this, requestId, control, value](int result) {
             if (directDecisionRequestId_ != requestId ||
                 directDecisionControl_ != control) {
                 return;
@@ -2549,12 +3151,22 @@ private:
             directDecisionRequestId_ = 0u;
             directDecisionControl_ = 0u;
             const bool accepted = result == QMessageBox::Yes;
+            // An accepted RESET restarts at ply 1; other answers keep the ply.
+            lastAnswer_.control = control;
+            lastAnswer_.value = value;
+            lastAnswer_.decision = accepted ? SESSION_DECISION_ACCEPT
+                                            : SESSION_DECISION_REJECT;
+            lastAnswer_.ply = accepted && control == SESSION_REQUEST_RESET ? 1 : nextPly_;
+            lastAnswer_.at.start();
             submitSessionUserDecision(requestId, accepted ? SESSION_DECISION_ACCEPT
                                                           : SESSION_DECISION_REJECT);
+            if (!accepted && control == SESSION_REQUEST_RESET && gameOver_) {
+                // Declining a new game after OVER ends the session.
+                leaveAfterDeclinedRestart();
+                return;
+            }
             if (!accepted) {
-                setStatusText(control == SESSION_REQUEST_RESTORE
-                                  ? QStringLiteral("Load declined")
-                                  : QStringLiteral("Request rejected"));
+                setStatusText(declinedRequestText(control));
                 setConnectedUi(directSessionReady_);
             }
         });
@@ -2664,7 +3276,7 @@ private:
                       .arg(directConnectRetryCount_)
                       .arg(hostEdit_->text().trimmed())
                       .arg(portSpin_->value()));
-        setStatusText(NETCHESSZX_UI_NOTICE_CONNECTING_PC);
+        setStatusText(QString());
         socket_->connectToHost(hostEdit_->text().trimmed(),
                                static_cast<quint16>(portSpin_->value()));
         setConnectedUi(false);
@@ -2688,9 +3300,13 @@ private:
                 return;
             }
             lastSocketError_ = socketError;
-            const QString status = socketError.contains("refused", Qt::CaseInsensitive) ?
-                                       "Connection refused - opponent not ready" :
-                                       "Connection failed - " + socketError;
+            const QString status = directSessionReady_
+                                       ? QString::fromLatin1(
+                                             NETCHESSZX_UI_PC_ERROR_CONNECTION_LOST)
+                                       : socketError.contains(
+                                             "refused", Qt::CaseInsensitive)
+                                             ? "Connection refused - opponent not ready"
+                                             : "Connection failed - " + socketError;
             directEndStatus_ = status;
             setStatusText(status);
             if (!directLinkUpSeen_.value(directLink, false) && sock == socket_) {
@@ -2718,7 +3334,7 @@ private:
             directLinkUpSeen_[directLink] = true;
             if (directLink == directPrimaryLinkId_) {
                 pcTurn_ = false;
-                clearSelection();
+                boardWidget_->clearSelection();
                 chatLogEdit_->clear();
                 setStatusText(NETCHESSZX_UI_NOTICE_WAITING_OPPONENT_APP);
                 setConnectedUi(false);
@@ -2733,7 +3349,7 @@ private:
         }
         linkWatch_.restart();
         pcTurn_ = false;
-        clearSelection();
+        boardWidget_->clearSelection();
         chatLogEdit_->clear();
         setConnectedUi(true);
         mqttHandshake();
@@ -2750,9 +3366,13 @@ private:
             const bool primary = directLink == directPrimaryLinkId_ ||
                                  sock == socket_;
             if (primary && directEndStatus_.isEmpty()) {
-                directEndStatus_ = lastSocketError_.isEmpty()
-                                       ? QString::fromLatin1(NETCHESSZX_UI_ERROR_OPPONENT_DISCONNECTED)
-                                       : lastSocketError_;
+                directEndStatus_ = wasLinked
+                                       ? QString::fromLatin1(
+                                             NETCHESSZX_UI_PC_ERROR_CONNECTION_LOST)
+                                       : lastSocketError_.isEmpty()
+                                             ? QString::fromLatin1(
+                                                   NETCHESSZX_UI_PC_ERROR_CONNECTION_LOST)
+                                             : lastSocketError_;
             }
             if (wasLinked) {
                 (void)sessionController_.linkDown(directLink);
@@ -2777,9 +3397,9 @@ private:
             status = NETCHESSZX_UI_PHASE_DISCONNECTED;
             localDisconnectPending_ = false;
         } else if (!lastSocketError_.isEmpty()) {
-            status = lastSocketError_;
+            status = NETCHESSZX_UI_PC_ERROR_CONNECTION_LOST;
         } else {
-            status = NETCHESSZX_UI_ERROR_OPPONENT_DISCONNECTED;
+            status = NETCHESSZX_UI_PC_ERROR_CONNECTION_LOST;
         }
         clearMqttSubscriptionState();
         bool handled = false;
@@ -2799,6 +3419,17 @@ private:
         setStatusText(status);
         lastSocketError_.clear();
         appendLog("DISCONNECTED");
+    }
+
+    // A declined restart after OVER ends the session on both clients. Leave
+    // once the session core has handed off the NACK it is sending.
+    void leaveAfterDeclinedRestart()
+    {
+        QTimer::singleShot(0, this, [this]() {
+            if (gameOver_ && isConnected()) {
+                disconnectToSetup();
+            }
+        });
     }
 
     void disconnectToSetup()
@@ -2833,8 +3464,10 @@ private:
         setStatusText(NETCHESSZX_UI_PHASE_DISCONNECTED);
     }
 
-    void failMqttConnection(const QString &status)
+    // The MQTT detail goes to the log; the user only sees the failure.
+    void failMqttConnection(const QString &detail)
     {
+        const QString status = QString::fromLatin1(NETCHESSZX_UI_PHASE_CONNECTION_FAILED);
         const bool linked = mqttSessionLinked_;
         clearMqttSubscriptionState();
         mqttSessionLinked_ = false;
@@ -2843,7 +3476,7 @@ private:
             (void)sessionController_.linkDown(kMqttLinkId);
         }
         ignoreNextDisconnect_ = true;
-        appendLog("ERROR: " + status);
+        appendLog("ERROR: " + detail);
         if (socket_ != nullptr) {
             socket_->abort();
         }
@@ -2888,79 +3521,10 @@ private:
         handleSocketConnected(accepted);
     }
 
-    bool isFeedbackSquare(int row, int col) const
-    {
-        return feedbackOn_ && row == feedbackRow_ && col == feedbackCol_;
-    }
-
-    static QString squareStyle(int row, int col, bool selected, bool target,
-                               bool legalTarget, bool feedback, bool hasPiece = false,
-                               bool showHints = true)
-    {
-        const bool light = ((row + col) % 2) == 0;
-        const bool texturedBoard = !PieceRenderer::boardTexture().isEmpty();
-        QString bg;
-        QString border;
-
-        if (feedback) {
-            bg = "#f2dc54";
-            border = "4px solid #1f7a8c";
-        } else if (selected) {
-            bg = "#c9b56b";
-            border = "3px solid #5d4b1d";
-        } else if (target) {
-            if (legalTarget && showHints && !hasPiece && !texturedBoard) {
-                const QString dotColor = "rgba(0, 0, 0, 0.28)";
-                bg = QString("qradialgradient(cx:0.5, cy:0.5, radius:0.12, fx:0.5, fy:0.5, stop:0 %1, stop:0.85 %1, stop:0.9 #9fb8d9, stop:1.0 #9fb8d9)").arg(dotColor);
-            } else {
-                bg = "#9fb8d9";
-            }
-            border = "3px solid #2f5f9f";
-        } else if (legalTarget && showHints) {
-            if (hasPiece) {
-                bg = light ? "#d5ebd5" : "#486648";
-                border = "2px solid #6fa86f";
-            } else {
-                const QString baseBg = light ? "#f0f0ec" : "#5f6870";
-                const QString dotColor = "rgba(0, 0, 0, 0.25)";
-                bg = QString("qradialgradient(cx:0.5, cy:0.5, radius:0.12, fx:0.5, fy:0.5, stop:0 %1, stop:0.85 %1, stop:0.9 %2, stop:1.0 %2)").arg(dotColor, baseBg);
-                border = "1px solid #2c3034";
-            }
-        } else {
-            bg = light ? "#f0f0ec" : "#5f6870";
-            border = "1px solid #2c3034";
-        }
-
-        const QString fg = light || selected || target || feedback ? "#1e1e1e" : "#ffffff";
-        return PieceRenderer::boardSquareStyle(row, col, kBoardSquareSize, bg, fg, border);
-    }
-
     void showDestinationFeedback(int row, int col)
     {
-        ++feedbackGeneration_;
-        feedbackRow_ = row;
-        feedbackCol_ = col;
-        feedbackOn_ = true;
-        refreshBoardSquareVisual(row, col);
-
-        const int generation = feedbackGeneration_;
-        for (int step = 1; step <= 5; ++step) {
-            QTimer::singleShot(step * 90, this, [this, generation, row, col, step]() {
-                if (generation != feedbackGeneration_) {
-                    return;
-                }
-                feedbackOn_ = (step % 2) == 0;
-                refreshBoardSquareVisual(row, col);
-                if (step == 5) {
-                    feedbackRow_ = -1;
-                    feedbackCol_ = -1;
-                    feedbackOn_ = false;
-                    refreshBoardSquareVisual(row, col);
-                }
-            });
-        }
+        boardWidget_->showDestinationFeedback(row, col);
     }
-
     QStringList legalTargetsFrom(const QString &from)
     {
         char targets[96];
@@ -2980,28 +3544,25 @@ private:
 #endif
     }
 
-    void clearSelection()
+    void clearSelectionVisuals()
     {
-        selectedRow_ = -1;
-        selectedCol_ = -1;
-        targetRow_ = -1;
-        targetCol_ = -1;
-        legalTargets_.clear();
+        const BoardWidget::SelectionState previous = boardWidget_->selection();
+        boardWidget_->clearSelection();
+        refreshSelectionFootprint(previous);
     }
 
-    void squareClicked(int displayRow, int displayCol)
+    void squareClicked(int row, int col)
     {
-        const int row = boardRowForDisplay(displayRow);
-        const int col = boardColForDisplay(displayCol);
         const QString clicked = ChessHelpers::squareName(row, col);
-        const int oldSelectedRow = selectedRow_;
-        const int oldSelectedCol = selectedCol_;
-        const int oldTargetRow = targetRow_;
-        const int oldTargetCol = targetCol_;
-        const QStringList oldLegalTargets = legalTargets_;
+        const BoardWidget::SelectionState previous = boardWidget_->selection();
+
+        if (botMode()) {
+            setStatusBarText(QStringLiteral("Stockfish plays this side"));
+            return;
+        }
 
         if (!canPcMove()) {
-            clearSelection();
+            boardWidget_->clearSelection();
             selectedLabel_->setText("Selected: none");
             if (socket_->state() != QAbstractSocket::ConnectedState) {
                 setStatusText(NETCHESSZX_UI_ERROR_NOT_CONNECTED);
@@ -3013,13 +3574,11 @@ private:
                 setStatusBarText("Not your turn");
                 appendLog(QString("CLICK: %1 ignored, opponent turn").arg(clicked));
             }
-            refreshSelectionFootprint(oldSelectedRow, oldSelectedCol,
-                                      oldTargetRow, oldTargetCol,
-                                      oldLegalTargets);
+            refreshSelectionFootprint(previous);
             return;
         }
 
-        if (selectedRow_ < 0) {
+        if (previous.selectedRow < 0) {
             if (board_[row][col] == '.') {
                 selectedLabel_->setText(QString("Selected: none (%1 empty)").arg(clicked));
                 setStatusText(QString("%1 is empty").arg(clicked));
@@ -3034,121 +3593,111 @@ private:
                 return;
             }
 
-            legalTargets_ = legalTargetsFrom(clicked);
-            if (legalTargets_.isEmpty()) {
-                clearSelection();
+            const QStringList legalTargets = legalTargetsFrom(clicked);
+            if (legalTargets.isEmpty()) {
+                boardWidget_->clearSelection();
                 selectedLabel_->setText(QString("Selected: none (%1 has no legal moves)").arg(clicked));
                 setStatusText(QString("%1 has no legal moves").arg(clicked));
                 appendLog(QString("CLICK: %1 no legal targets").arg(clicked));
-                refreshSelectionFootprint(oldSelectedRow, oldSelectedCol,
-                                          oldTargetRow, oldTargetCol,
-                                          oldLegalTargets);
+                refreshSelectionFootprint(previous);
                 return;
             }
 
-            selectedRow_ = row;
-            selectedCol_ = col;
-            targetRow_ = -1;
-            targetCol_ = -1;
+            boardWidget_->setSelection(row, col, legalTargets);
             selectedLabel_->setText(QString("Selected: %1").arg(clicked));
             chatEdit_->clear();
             refreshChatButton();
             setStatusText(QString("Selected %1 (%2 legal)")
-                                      .arg(clicked).arg(legalTargets_.size()));
+                                      .arg(clicked).arg(legalTargets.size()));
             appendLog(QString("CLICK: selected %1 targets %2")
-                          .arg(clicked, legalTargets_.join(',')));
-            refreshSelectionFootprint(oldSelectedRow, oldSelectedCol,
-                                      oldTargetRow, oldTargetCol,
-                                      oldLegalTargets);
+                          .arg(clicked, legalTargets.join(',')));
+            refreshSelectionFootprint(previous);
             return;
         }
 
-        if (selectedRow_ == row && selectedCol_ == col) {
-            clearSelection();
+        if (previous.selectedRow == row && previous.selectedCol == col) {
+            boardWidget_->clearSelection();
             selectedLabel_->setText("Selected: none");
             setStatusText(NETCHESSZX_UI_NOTICE_SELECTION_CLEARED);
             appendLog(QString("CLICK: cleared %1").arg(clicked));
-            refreshSelectionFootprint(oldSelectedRow, oldSelectedCol,
-                                      oldTargetRow, oldTargetCol,
-                                      oldLegalTargets);
+            refreshSelectionFootprint(previous);
             return;
         }
 
         if (isPcPiece(board_[row][col])) {
-            legalTargets_ = legalTargetsFrom(clicked);
-            if (legalTargets_.isEmpty()) {
-                clearSelection();
+            const QStringList legalTargets = legalTargetsFrom(clicked);
+            if (legalTargets.isEmpty()) {
+                boardWidget_->clearSelection();
                 selectedLabel_->setText(QString("Selected: none (%1 has no legal moves)").arg(clicked));
                 setStatusText(QString("%1 has no legal moves").arg(clicked));
                 appendLog(QString("CLICK: %1 no legal targets").arg(clicked));
-                refreshSelectionFootprint(oldSelectedRow, oldSelectedCol,
-                                          oldTargetRow, oldTargetCol,
-                                          oldLegalTargets);
+                refreshSelectionFootprint(previous);
                 return;
             }
 
-            selectedRow_ = row;
-            selectedCol_ = col;
-            targetRow_ = -1;
-            targetCol_ = -1;
+            boardWidget_->setSelection(row, col, legalTargets);
             selectedLabel_->setText(QString("Selected: %1").arg(clicked));
             chatEdit_->clear();
             refreshChatButton();
             setStatusText(QString("Selected %1 (%2 legal)")
-                                      .arg(clicked).arg(legalTargets_.size()));
+                                      .arg(clicked).arg(legalTargets.size()));
             appendLog(QString("CLICK: selected %1 targets %2")
-                          .arg(clicked, legalTargets_.join(',')));
-            refreshSelectionFootprint(oldSelectedRow, oldSelectedCol,
-                                      oldTargetRow, oldTargetCol,
-                                      oldLegalTargets);
+                          .arg(clicked, legalTargets.join(',')));
+            refreshSelectionFootprint(previous);
             return;
         }
 
-        if (!isLegalTarget(row, col)) {
+        if (!boardWidget_->isLegalTarget(row, col)) {
             setStatusText(QString("Illegal target: %1").arg(clicked));
             appendLog(QString("CLICK: illegal target %1 for %2")
-                          .arg(clicked, ChessHelpers::squareName(selectedRow_, selectedCol_)));
+                          .arg(clicked, ChessHelpers::squareName(
+                                            previous.selectedRow,
+                                            previous.selectedCol)));
             return;
         }
 
-        const char movingPiece = board_[selectedRow_][selectedCol_];
+        const char movingPiece = board_[previous.selectedRow][previous.selectedCol];
         QString promotionSuffix;
         if ((movingPiece == 'P' && row == 0) ||
             (movingPiece == 'p' && row == 7)) {
             const int promoGeneration = gameGeneration_;
-            const int promoSelectedRow = selectedRow_;
-            const int promoSelectedCol = selectedCol_;
+            const int promoSelectedRow = previous.selectedRow;
+            const int promoSelectedCol = previous.selectedCol;
             promotionSuffix = askPromotionPiece();
             if (promotionSuffix.isEmpty()) {
                 return;
             }
             // exec() ran a nested event loop: session signals may have reset or
             // restored the game while the dialog was open.
+            const BoardWidget::SelectionState current = boardWidget_->selection();
             if (gameGeneration_ != promoGeneration ||
                 !canPcMove() ||
-                selectedRow_ != promoSelectedRow ||
-                selectedCol_ != promoSelectedCol ||
-                board_[selectedRow_][selectedCol_] != movingPiece ||
-                !isLegalTarget(row, col)) {
+                current.selectedRow != promoSelectedRow ||
+                current.selectedCol != promoSelectedCol ||
+                board_[current.selectedRow][current.selectedCol] != movingPiece ||
+                !boardWidget_->isLegalTarget(row, col)) {
                 appendLog("CLICK: promotion aborted, game state changed");
                 return;
             }
         }
 
-        const QString move = ChessHelpers::squareName(selectedRow_, selectedCol_) + ChessHelpers::squareName(row, col) + promotionSuffix;
-        moveEdit_->setText(move);
-        targetRow_ = row;
-        targetCol_ = col;
+        const BoardWidget::SelectionState current = boardWidget_->selection();
+        const QString move = ChessHelpers::squareName(
+                                 current.selectedRow, current.selectedCol) +
+                             ChessHelpers::squareName(row, col) + promotionSuffix;
+        chatEdit_->setText(move);
+        boardWidget_->setTarget(row, col);
         selectedLabel_->setText(QString("Selected: %1 -> %2")
-                                    .arg(ChessHelpers::squareName(selectedRow_, selectedCol_), clicked));
-        setStatusText(QString("Move ready: %1 - press SEND").arg(move));
+                                    .arg(ChessHelpers::squareName(
+                                             current.selectedRow,
+                                             current.selectedCol),
+                                         clicked));
+        setStatusBarText(NETCHESSZX_UI_NOTICE_MOVE_READY);
+        refreshChatButton();
         appendLog(QString("CLICK: move %1").arg(move));
-        refreshSelectionFootprint(oldSelectedRow, oldSelectedCol,
-                                  oldTargetRow, oldTargetCol,
-                                  oldLegalTargets);
+        refreshSelectionFootprint(previous);
         refreshTurnLabel();
     }
-
     QString askPromotionPiece()
     {
         QDialog dialog(this);
@@ -3158,8 +3707,9 @@ private:
         dialog.setMinimumSize(240, 80);
         dialog.setStyleSheet(
             "QDialog { background:#1e1f2c; }"
-            "QPushButton { background:#292a36; color:#f2f2f0; border:1px solid #444654;"
-            " font:700 18px Segoe UI; padding:8px 12px; min-width:44px; }"
+            "QPushButton { background:#292a36; color:#f2f2f0;"
+            " border:1px solid #444654; border-radius:" SHZ_R ";"
+            " font-weight:700; font-size:18px; padding:8px 12px; min-width:44px; }"
             "QPushButton:hover { background:#343646; }");
 
         auto *layout = new QHBoxLayout(&dialog);
@@ -3210,7 +3760,7 @@ private:
             return;
         }
         if (isMqttMode() && !ChessHelpers::isMqttRoomSyntaxOk(room)) {
-            appendLog("ERROR: MQTT room must be A-Z or 0-9, max 8 chars");
+            appendLog("ERROR: MQTT room must be NC plus four hexadecimal characters");
             setStatusText(NETCHESSZX_UI_ERROR_INVALID_MQTT_ROOM);
             return;
         }
@@ -3268,7 +3818,6 @@ private:
                 setConnectedUi(false);
                 return;
             }
-            setStatusText(NETCHESSZX_UI_NOTICE_LISTENING_OPPONENT);
             setConnectedUi(false);
             return;
         }
@@ -3280,7 +3829,7 @@ private:
                                 .arg(hostSideLetter(), pcSideLetter())
                           : QString("SESSION GUEST host=auto pc=auto"));
         }
-        setStatusText(NETCHESSZX_UI_NOTICE_CONNECTING_PC);
+        setStatusText(QString());
         if (!isMqttMode()) {
             const uint8_t linkId = registerDirectSocket(socket_);
             if (linkId == SESSION_LINK_NONE) {
@@ -3299,9 +3848,10 @@ private:
     void resetGame(const QString &status)
     {
         ++gameGeneration_;
-        ++pieceFlashGeneration_;
-        ++pieceRevealGeneration_;
-        ++feedbackGeneration_;
+        boardWidget_->hideGameStats();
+        game_stats_reset(&gameStats_, 0u, 0u);
+        gameResult_.clear();
+        boardWidget_->stopAnimations();
         stopGameClock();
         clearTakebackState();
         closeControlPrompt();
@@ -3316,15 +3866,16 @@ private:
         pcTurn_ = false;
         lastMove_.clear();
         clearMoveHistory();
-        boardPiecesVisible_ = false;
-        clearSelection();
-        resetBoard();
+        boardWidget_->setPiecesVisible(false);
+        boardWidget_->clearSelection();
         netchesszx_rules_reset();
+        (void)syncBoardFromRules();
         nextPly_ = 1;
-        moveEdit_->clear();
+        chatEdit_->clear();
         selectedLabel_->setText("Selected: none");
         setStatusText(status);
         refreshBoard();
+        animateBoardPiecesIn();
         refreshTurnLabel();
     }
 
@@ -3353,17 +3904,13 @@ private:
             return false;
         }
         std::memset(state, 0, sizeof(*state));
-        for (int row = 0; row < 8; ++row) {
-            for (int col = 0; col < 8; ++col) {
-                state->cells[row * 8 + col] = board_[row][col];
-            }
-        }
-        state->ply = static_cast<uint16_t>(nextPly_ > 0 ? nextPly_ - 1 : 0);
-        state->side = static_cast<uint8_t>(state->ply & 1u);
         CompactRulesState rulesState = {};
         if (netchesszx_rules_save(&rulesState, sizeof(rulesState)) != NETCHESSZX_OK) {
             return false;
         }
+        ChessHelpers::asciiBoardFromCompact(rulesState.board, state->cells);
+        state->ply = static_cast<uint16_t>(nextPly_ > 0 ? nextPly_ - 1 : 0);
+        state->side = static_cast<uint8_t>(state->ply & 1u);
         state->castle = rulesState.castle;
         state->ep = rulesState.ep < 0 ? NETCHESSZX_SAVE_EP_NONE
                                     : static_cast<uint8_t>(rulesState.ep);
@@ -3383,7 +3930,7 @@ private:
                       &state->game_hour, &state->game_minute, &state->game_second);
         splitElapsed(gameClockRunning_ ? moveTimerOffsetMs_ + moveTimer_.elapsed() : 0,
                       &state->move_hour, &state->move_minute, &state->move_second);
-        const bool viewWhite = forPeer ? !pcPlaysWhite_ : boardWhiteAtBottom_;
+        const bool viewWhite = forPeer ? !pcPlaysWhite_ : boardWidget_->whiteAtBottom();
         state->view_flags = viewWhite ? 0u : NETCHESSZX_SAVE_VIEW_FLIPPED;
         return netchesszx_save_state_validate(state) == NETCHESSZX_SAVE_OK;
     }
@@ -3435,12 +3982,12 @@ private:
 
     bool canSaveGameFile() const
     {
-        return restorePeerReady() && boardPiecesVisible_ && !restoreBusy();
+        return restorePeerReady() && boardWidget_->piecesVisible() && !restoreBusy();
     }
 
     bool canLoadGameFile() const
     {
-        return pcIsHost_ && restorePeerReady() && !restoreBusy();
+        return restorePeerReady() && !restoreBusy();
     }
 
     uint8_t currentSaveHostColor() const
@@ -3484,7 +4031,7 @@ private:
     bool loadSaveFilePath(const QString &path)
     {
         if (!canLoadGameFile()) {
-            setStatusText(pcIsHost_ ? "Load failed" : "Host can load only");
+            setStatusText("Load failed");
             return false;
         }
         netchesszx_save_state_t state;
@@ -3507,7 +4054,7 @@ private:
             setStatusText(QStringLiteral("Load failed"));
             return false;
         }
-        setStatusText(QStringLiteral("Waiting opponent approval"));
+        setStatusText(QStringLiteral("Waiting for opponent approval"));
         refreshSaveLoadButtons();
         return true;
     }
@@ -3578,10 +4125,14 @@ private:
         table->setEditTriggers(QAbstractItemView::NoEditTriggers);
         table->setShowGrid(false);
         table->setStyleSheet(QStringLiteral(
-            "QTableWidget { background: #101018; color: #e0e0e0;"
-            " selection-background-color: #2a6b8a; }"
-            "QHeaderView::section { background: #202030; color: #f0f0f0;"
-            " border: 0; padding: 4px; }"));
+            "QTableWidget { background:#101018; color:#e0e0e0;"
+            " border:1px solid " SHZ_BORDER "; border-radius:" SHZ_R ";"
+            " selection-background-color:#2a6b8a;"
+            " selection-color:" SHZ_TEXT "; }"
+            "QTableWidget::item { padding:2px 6px; }"
+            "QHeaderView::section { background:#202030; color:#f0f0f0;"
+            " font-weight:700; letter-spacing:1px; border:0;"
+            " border-bottom:1px solid " SHZ_BORDER "; padding:4px; }"));
         layout->addWidget(table);
 
         auto *buttons = new QHBoxLayout();
@@ -3647,7 +4198,7 @@ private:
 
             if (row >= 0 && saveSlots[row].used &&
                 loadSaveFilePath(SaveGameStore::slotFilePath(
-                    savesDirectory, saveSlots[row].baseName))) {
+                    savesDirectory, saveSlots[row].fileName))) {
                 refreshSaveLoadButtons();
                 dialog.accept();
             }
@@ -3667,7 +4218,7 @@ private:
                     return;
                 }
                 if (!SaveGameStore::remove(SaveGameStore::slotFilePath(
-                        savesDirectory, saveSlots[row].baseName))) {
+                        savesDirectory, saveSlots[row].fileName))) {
                     QMessageBox::warning(&dialog,
                                          QStringLiteral("Erase saved game"),
                                          QStringLiteral("Could not erase %1.").arg(slotName));
@@ -3699,14 +4250,15 @@ private:
         text.replace('\n', ' ');
         const QString cmd = text.toLower();
         if (ChessHelpers::isMoveSyntaxOk(cmd)) {
-            sendMove(true);
+            sendMove();
             return;
         }
-        chatInputHistory_.append(text);
-        while (chatInputHistory_.size() > 5) {
-            chatInputHistory_.removeFirst();
+        chatEdit_->rememberSubmission(text);
+        if (botMode() && isSessionControlCommand(cmd)) {
+            chatEdit_->clear();
+            setStatusText(QString::fromLatin1(kBotControlsRefused));
+            return;
         }
-        chatInputHistoryIndex_ = static_cast<int>(chatInputHistory_.size());
         if (cmd == "/save" || cmd.startsWith(QStringLiteral("/save "))) {
             if (writeSaveFile(text.mid(5).trimmed())) {
                 chatEdit_->clear();
@@ -3723,19 +4275,19 @@ private:
         }
         if (isSessionControlCommand(cmd) &&
             directLocalResignPending_) {
-            setStatusText(NETCHESSZX_UI_NOTICE_WAITING_RESIGN_ACK);
+            setStatusText(NETCHESSZX_UI_PC_NOTICE_RESIGNING);
             return;
         }
         if (isSessionControlCommand(cmd) &&
-            directResignRestartPending_) {
-            setStatusText(NETCHESSZX_UI_NOTICE_RESIGN_ALREADY_APPLIED);
+            gameOver_) {
+            setStatusText(gameResult_);
             return;
         }
         if (isSessionControlCommand(cmd) &&
             directUiBusy_ != 0u &&
             !(cmd == QStringLiteral("/resign") &&
               resignCanPreemptBusy())) {
-            setStatusText(NETCHESSZX_UI_NOTICE_WAITING_ACK);
+            setStatusText(NETCHESSZX_UI_PHASE_WAITING_OPPONENT);
             return;
         }
         if (cmd == "/resign") {
@@ -3747,21 +4299,13 @@ private:
                 setStatusText("Load in progress");
                 return;
             }
-            resetPromptOpen_ = true;
-            const QMessageBox::StandardButton answer =
-                askQuestion(this, NETCHESSZX_UI_CONFIRM_PC_RESIGN_TITLE,
-                            NETCHESSZX_UI_CONFIRM_RESIGN,
-                            QMessageBox::Yes | QMessageBox::No);
-            if (!resetPromptOpen_) {
-                return;
-            }
-            resetPromptOpen_ = false;
-            if (answer != QMessageBox::Yes) {
+            if (!confirmLocalRequest(NETCHESSZX_UI_CONFIRM_PC_RESIGN_TITLE,
+                                     NETCHESSZX_UI_CONFIRM_RESIGN)) {
                 return;
             }
             directLocalResignPending_ = true;
             if (submitSessionLocalRequest(SESSION_REQUEST_RESIGN)) {
-                setStatusText(NETCHESSZX_UI_NOTICE_WAITING_RESIGN_ACK);
+                setStatusText(NETCHESSZX_UI_PC_NOTICE_RESIGNING);
                 chatEdit_->clear();
             } else {
                 directLocalResignPending_ = false;
@@ -3769,53 +4313,16 @@ private:
             return;
         }
         if (cmd == "/draw") {
-            if (!gameClockRunning_ || restoreBusy()) {
-                setStatusText(NETCHESSZX_UI_ERROR_CANNOT_OFFER_DRAW);
-                return;
-            }
-            resetPromptOpen_ = true;
-            const QMessageBox::StandardButton answer =
-                askQuestion(this, NETCHESSZX_UI_CONFIRM_PC_DRAW_TITLE,
-                            NETCHESSZX_UI_CONFIRM_DRAW,
-                            QMessageBox::Yes | QMessageBox::No);
-            if (!resetPromptOpen_) {
-                return;
-            }
-            resetPromptOpen_ = false;
-            if (answer != QMessageBox::Yes) {
-                return;
-            }
-            if (submitSessionLocalRequest(SESSION_REQUEST_DRAW)) {
-                setStatusText(NETCHESSZX_UI_NOTICE_WAITING_DRAW_ACK);
+            if (requestDraw()) {
                 chatEdit_->clear();
             }
             return;
         }
         if (cmd == "/takeback") {
-            if (!canRequestTakeback()) {
-                appendLog("ERROR: No move to take back");
-                setStatusText("No move to take back");
-                chatEdit_->clear();
-                refreshChatButton();
-                return;
-            }
-            resetPromptOpen_ = true;
-            const QMessageBox::StandardButton answer =
-                askQuestion(this, NETCHESSZX_UI_CONFIRM_PC_TAKEBACK_TITLE,
-                            NETCHESSZX_UI_CONFIRM_PC_TAKEBACK_REQUEST,
-                            QMessageBox::Yes | QMessageBox::No);
-            if (!resetPromptOpen_) {
-                return;
-            }
-            resetPromptOpen_ = false;
-            if (answer != QMessageBox::Yes) {
-                return;
-            }
-            if (submitSessionLocalRequest(SESSION_REQUEST_TAKEBACK,
-                                          takebackSnapshot_.ply)) {
-                setStatusText(QStringLiteral("Takeback requested"));
+            if (requestTakeback()) {
                 chatEdit_->clear();
             }
+            refreshChatButton();
             return;
         }
         if (!submitSessionLocalRequest(SESSION_REQUEST_CHAT, 0u,
@@ -3824,6 +4331,89 @@ private:
         }
         chatEdit_->clear();
         refreshChatButton();
+    }
+
+    // Yes/No prompt for a local request: true when confirmed and no session
+    // event closed the prompt meanwhile; `declined` reports a plain No. The
+    // engine is re-armed on close: an answer that arrived while the prompt
+    // was open was dropped, so it must be asked for again.
+    bool confirmLocalRequest(const QString &title, const QString &message,
+                             bool *declined = nullptr)
+    {
+        resetPromptOpen_ = true;
+        const QMessageBox::StandardButton answer =
+            askQuestion(this, title, message, QMessageBox::Yes | QMessageBox::No);
+        const bool interrupted = !resetPromptOpen_;
+        resetPromptOpen_ = false;
+        if (declined != nullptr) {
+            *declined = answer != QMessageBox::Yes;
+        }
+        maybeEngineMove();
+        return !interrupted && answer == QMessageBox::Yes;
+    }
+
+    bool requestDraw()
+    {
+        if (directLocalResignPending_) {
+            setStatusText(NETCHESSZX_UI_PC_NOTICE_RESIGNING);
+            return false;
+        }
+        if (gameOver_) {
+            setStatusText(gameResult_);
+            return false;
+        }
+        if (directUiBusy_ != 0u) {
+            setStatusText(NETCHESSZX_UI_PHASE_WAITING_OPPONENT);
+            return false;
+        }
+        if (!gameClockRunning_ || restoreBusy()) {
+            setStatusText(NETCHESSZX_UI_ERROR_CANNOT_OFFER_DRAW);
+            return false;
+        }
+        if (!confirmLocalRequest(NETCHESSZX_UI_CONFIRM_PC_DRAW_TITLE,
+                                 NETCHESSZX_UI_CONFIRM_DRAW)) {
+            return false;
+        }
+        if (submitSessionLocalRequest(SESSION_REQUEST_DRAW)) {
+            setStatusText(NETCHESSZX_UI_NOTICE_DRAW_PENDING);
+            return true;
+        }
+        return false;
+    }
+
+    bool requestTakeback()
+    {
+        if (directLocalResignPending_) {
+            setStatusText(NETCHESSZX_UI_PC_NOTICE_RESIGNING);
+            return false;
+        }
+        if (gameOver_) {
+            setStatusText(gameResult_);
+            return false;
+        }
+        if (directUiBusy_ != 0u) {
+            setStatusText(NETCHESSZX_UI_PHASE_WAITING_OPPONENT);
+            return false;
+        }
+        if (!canRequestTakeback()) {
+            appendLog("ERROR: No move to take back");
+            setStatusText("No move to take back");
+            return false;
+        }
+        if (!confirmLocalRequest(NETCHESSZX_UI_CONFIRM_PC_TAKEBACK_TITLE,
+                                 NETCHESSZX_UI_CONFIRM_PC_TAKEBACK_REQUEST)) {
+            return false;
+        }
+        if (!canRequestTakeback()) {
+            setStatusText(QStringLiteral("No move to take back"));
+            return false;
+        }
+        if (submitSessionLocalRequest(SESSION_REQUEST_TAKEBACK,
+                                      takebackSnapshot_.ply)) {
+            setStatusText(QStringLiteral("Takeback requested"));
+            return true;
+        }
+        return false;
     }
 
     void sendGameStart()
@@ -3841,13 +4431,12 @@ private:
             return;
         }
         if (!pcIsHost_) {
-            setStatusText(isMqttMode() ? NETCHESSZX_UI_PHASE_WAITING_HOST_START :
-                                         NETCHESSZX_UI_PHASE_WAITING_OPPONENT_START);
+            setStatusText(NETCHESSZX_UI_PHASE_WAITING_HOST_START);
             appendLog("START ignored: only host starts");
             return;
         }
         if (!directSessionReady_) {
-            setStatusText(NETCHESSZX_UI_PHASE_WAITING_OPPONENT_SHORT);
+            setStatusText(NETCHESSZX_UI_PHASE_WAITING_OPPONENT);
             appendLog("START ignored: peer not ready");
             return;
         }
@@ -3859,13 +4448,19 @@ private:
         setConnectedUi(true);
     }
 
-    void sendMove(bool confirmed)
+    void sendMove()
     {
-        const QString move = moveEdit_->text().trimmed().toLower();
-        if (!confirmed) {
-            setStatusText(NETCHESSZX_UI_NOTICE_MOVE_READY);
+        if (botMode()) {
+            setStatusBarText(QStringLiteral("Stockfish plays this side"));
             return;
         }
+        if (submitLocalMove(chatEdit_->text().trimmed().toLower())) {
+            chatEdit_->clear();
+        }
+    }
+
+    bool submitLocalMove(const QString &move)
+    {
         if (!canPcMove()) {
             if (socket_->state() != QAbstractSocket::ConnectedState) {
                 appendLog("ERROR: not connected");
@@ -3877,11 +4472,11 @@ private:
                 appendLog("ERROR: opponent moves first; local side waits");
                 setStatusBarText("Not your turn");
             }
-            return;
+            return false;
         }
         if (!ChessHelpers::isMoveSyntaxOk(move)) {
             appendLog("ERROR: move syntax must be e2e4 or e7e8q/r/b/n");
-            return;
+            return false;
         }
         const int fromCol = move[0].unicode() - 'a';
         const int fromRow = '8' - move[1].unicode();
@@ -3891,7 +4486,7 @@ private:
             appendLog(QString("ERROR: you can only move %1 pieces: %2")
                           .arg(pcSideName(), move.left(2)));
             setStatusText(QString("You play %1").arg(pcSideName()));
-            return;
+            return false;
         }
 
         QElapsedTimer sendPrepTimer;
@@ -3903,25 +4498,250 @@ private:
                 appendLog(QString("ERROR: %1: %2")
                               .arg(QString::fromLatin1(netchesszx_error_string(legalRc)), move));
                 setStatusText(QString("Illegal move: %1").arg(move));
-                return;
+                return false;
             }
         }
 
         if (!submitSessionLocalRequest(SESSION_REQUEST_MOVE, 0u,
                                        moveBytes)) {
-            return;
+            return false;
         }
         const qint64 prepMs = sendPrepTimer.elapsed();
         if (prepMs > kMoveSendWarnMs) {
             appendLog(QString("WARN: move send prep took %1 ms").arg(prepMs));
         }
 
-        clearSelection();
-        moveEdit_->clear();
-        refreshBoard();
+        clearSelectionVisuals();
         showDestinationFeedback(toRow, toCol);
         setStatusText(NETCHESSZX_UI_PHASE_WAITING_OPPONENT);
         setConnectedUi(true);
+        return true;
+    }
+
+    QString currentFen() const
+    {
+        CompactRulesState state = {};
+        if (netchesszx_rules_save(&state, sizeof(state)) != NETCHESSZX_OK) {
+            return QString();
+        }
+        return ChessHelpers::fenFromCompact(state, (nextPly_ - 1) / 2 + 1);
+    }
+
+    bool sessionLocked() const
+    {
+        return isConnected() || isConnecting() || isDirectListening();
+    }
+
+    // Main-window shortcut for Preferences > Engine > "Stockfish plays my side".
+    void setEnginePlays(bool on)
+    {
+        if (sessionLocked()) {
+            refreshEngineToggle();
+            return;
+        }
+        if (on && !QFileInfo::exists(prefs_.enginePath)) {
+            refreshEngineToggle();
+            openPreferences(PreferencesDialog::EngineTab);
+            return;
+        }
+        ClientPreferences next = prefs_;
+        next.enginePlays = on;
+        QSettings settings;
+        next.save(settings);
+        applyPreferences(ClientPreferences::load(settings));
+    }
+
+    void refreshEngineToggle()
+    {
+        const QSignalBlocker blocker(engineButton_);
+        engineButton_->setChecked(botMode());
+        engineButton_->setVisible(prefs_.engineShown);
+        engineButton_->setEnabled(!sessionLocked());
+        // The tooltip always states who plays, then what a click would do.
+        const QString state =
+            botMode() ? QStringLiteral("Stockfish plays your side (level %1)")
+                            .arg(prefs_.engineLevel)
+                      : QStringLiteral("You play your side");
+        engineButton_->setToolTip(
+            sessionLocked() ? state + QStringLiteral(": locked during a session.")
+            : botMode()     ? state + QStringLiteral(" - click to play yourself.")
+                            : state + QStringLiteral(" - click to let Stockfish play"
+                                                     " (level %1).").arg(prefs_.engineLevel));
+        refreshStatusBar();
+    }
+
+    void openPreferences(PreferencesDialog::Tab tab = PreferencesDialog::BoardTab)
+    {
+        const bool locked = sessionLocked();
+        // Outside a session the engine may be updated or removed: release it.
+        if (!locked) {
+            engine_.stop();
+        }
+        PreferencesDialog dialog(prefs_, locked, this);
+        dialog.setWindowModality(Qt::WindowModal);
+        dialog.onHelp = [this](ManualSection section) { openHelp(section); };
+        dialog.showTab(tab);
+        if (dialog.exec() == QDialog::Accepted) {
+            ClientPreferences next = dialog.preferences();
+            if (locked) {
+                // Identity and engine are fixed for the session.
+                next.playerName = prefs_.playerName;
+                next.enginePlays = prefs_.enginePlays;
+                next.engineShown = prefs_.engineShown;
+                next.engineLevel = prefs_.engineLevel;
+                next.engineDelay = prefs_.engineDelay;
+                next.enginePath = prefs_.enginePath;
+            }
+            QSettings settings;
+            next.save(settings);
+            applyPreferences(ClientPreferences::load(settings));
+        } else if (!locked) {
+            applyPreferences(prefs_);
+        }
+    }
+
+    void openHelp()
+    {
+        if (helpWindow_ == nullptr) {
+            // Top level without a parent, so a modal Preferences never blocks it.
+            helpWindow_ = new HelpWindow(nullptr);
+            helpWindow_->setStyleSheet(appStyleSheet() + helpWindow_->styleSheet());
+        }
+        helpWindow_->show();
+        helpWindow_->raise();
+        helpWindow_->activateWindow();
+    }
+
+    void openHelp(ManualSection section)
+    {
+        openHelp();
+        helpWindow_->showSection(section);
+    }
+
+    // Applies stored preferences; startEngine false only for tests.
+    void applyPreferences(const ClientPreferences &next, bool startEngine = true)
+    {
+        const bool first = !prefsApplied_;
+        const ClientPreferences previous = prefs_;
+        prefsApplied_ = true;
+        prefs_ = next;
+
+        if (first || next.boardTexture != previous.boardTexture) {
+            PieceRenderer::setBoardTexture(next.boardTexture);
+            boardWidget_->refreshFrameStyle();
+        }
+        if (first || next.pieceSet != previous.pieceSet) {
+            PieceRenderer::setPieceSet(next.pieceSet);
+            if (!first && boardWidget_->piecesVisible()) {
+                animateBoardPiecesMorph();
+            }
+        }
+        boardWidget_->setShowHints(next.showHints);
+
+        if (!prefs_.enginePlays) {
+            engine_.stop();
+        } else if (startEngine && !engine_.running()) {
+            engineRestarts_ = 0;
+            if (!QFileInfo::exists(prefs_.enginePath) ||
+                !engine_.start(prefs_.enginePath, prefs_.engineLevel)) {
+                appendLog(QStringLiteral("ERROR: Stockfish not available: %1")
+                              .arg(prefs_.enginePath));
+                prefs_.enginePlays = false;
+                QSettings settings;
+                prefs_.save(settings);
+                setStatusText(QStringLiteral("Stockfish not found: you play this side"));
+            }
+        } else {
+            engine_.setSkill(prefs_.engineLevel);
+        }
+
+        refreshEngineToggle();
+        boardWidget_->setBotMode(botMode());
+        forgetEngineRequest();
+        refreshMoveTableHeaders();
+        refreshBoard();
+        if (!first) {
+            setConnectedUi(isConnected());
+        }
+    }
+
+    // Called from every UI refresh; asks once per position while it is our turn.
+    void maybeEngineMove()
+    {
+        if (!botMode() || !engine_.running() || gameOver_ || !canPcMove() ||
+            engineHalted()) {
+            forgetEngineRequest();
+            return;
+        }
+        const QString fen = currentFen();
+        if (fen.isEmpty() || fen == engineRequestedFen_) {
+            return;
+        }
+        forgetEngineRequest();
+        engineRequestedFen_ = fen;
+        engine_.request(fen, kEngineMoveTimeMs);
+    }
+
+    // The search is answered, now or after the pause. If the answer cannot be
+    // played (a local prompt, a takeback, a restore or a manual move overtook
+    // it), the next refresh asks again instead of waiting forever.
+    void playEngineAnswer(const QString &fen, const QString &move)
+    {
+        engineRequestedFen_.clear();
+        if (botMode() && canPcMove() && fen == currentFen()) {
+            (void)submitLocalMove(move);
+        }
+    }
+
+    // Drops the search in flight and an answer still waiting out its pause.
+    void forgetEngineRequest()
+    {
+        engineRequestedFen_.clear();
+        engineMoveTimer_.stop();
+    }
+
+    // One attempt to bring a dead engine back with the same path and level,
+    // so the STOCKFISH identity announced to the peer stays true.
+    void restartEngine()
+    {
+        if (!botMode() || engine_.running()) {
+            return;
+        }
+        if (QFileInfo::exists(prefs_.enginePath) &&
+            engine_.start(prefs_.enginePath, prefs_.engineLevel)) {
+            appendLog(QStringLiteral("Stockfish restarted"));
+            setConnectedUi(isConnected());
+            return;
+        }
+        setStatusText(QStringLiteral("Stockfish stopped: resign or disconnect"));
+    }
+
+    // The peer refused the engine's move for the current position often
+    // enough: the boards disagree, and repeating the move would only loop.
+    bool engineHalted() const
+    {
+        return engineMoveRejections_ >= kEngineRejectLimit &&
+               engineRejectedFen_ == currentFen();
+    }
+
+    // A fresh position starts a new count, so a takeback, reset or restore
+    // lets the engine try again.
+    void noteEngineMoveRejected()
+    {
+        if (!botMode()) {
+            return;
+        }
+        const QString fen = currentFen();
+        if (fen != engineRejectedFen_) {
+            engineRejectedFen_ = fen;
+            engineMoveRejections_ = 0;
+        }
+        ++engineMoveRejections_;
+        if (engineHalted()) {
+            appendLog(QStringLiteral("Stockfish stopped: the opponent rejected its move %1 times")
+                          .arg(engineMoveRejections_));
+            setStatusText(QStringLiteral("Stockfish stopped: opponent rejected its move"));
+        }
     }
 
     void consumeReadyRead(QTcpSocket *sock)
@@ -3949,7 +4769,7 @@ private:
         if (result.overflow) {
             appendLog("ERROR: direct RX line too long");
             if (directLink == directPrimaryLinkId_) {
-                directEndStatus_ = NETCHESSZX_UI_ERROR_OPPONENT_DISCONNECTED;
+                directEndStatus_ = NETCHESSZX_UI_PC_ERROR_CONNECTION_LOST;
             }
             if (sock != nullptr) {
                 sock->abort();
@@ -3978,7 +4798,9 @@ private:
         if (!isMqttMode()) {
             mqttSideReady_ = true;
         }
-        syncBoardOrientationWithPcSide();
+        if (isConnected() || isConnecting() || pcIsHost_) {
+            syncBoardOrientationWithPcSide();
+        }
     }
 
     void updateSessionControlsEnabled()
@@ -3987,6 +4809,9 @@ private:
         const bool colorVisible = pcIsHost_;
         const bool colorEnabled = enabled && pcIsHost_;
 
+        if (engineButton_) {
+            refreshEngineToggle();
+        }
         if (roleHostRadio_) {
             roleHostRadio_->setEnabled(enabled);
         }
@@ -4104,7 +4929,7 @@ private:
         const QByteArray packet = DesktopTransportCodec::encodeMqttConnect(
             clientId, 20, willTopic, willPayload, useWill);
         appendLog("CONNECTED TCP MQTT");
-        setStatusText(NETCHESSZX_UI_NOTICE_MQTT_CONNECTING);
+        setStatusText(NETCHESSZX_UI_NOTICE_MQTT_JOINING);
         (void)writeMqttPacket(packet, "CONNECT");
     }
 
@@ -4167,9 +4992,7 @@ private:
     {
         if (!mqttSubackPending_.isEmpty() ||
             !mqttUnsubackPending_.isEmpty()) {
-            const int pending = mqttSubackPending_.size() +
-                                mqttUnsubackPending_.size();
-            setStatusText(QString("MQTT subscribing... %1").arg(pending));
+            setStatusText(NETCHESSZX_UI_NOTICE_MQTT_JOINING);
             return;
         }
 
@@ -4184,8 +5007,7 @@ private:
                 }
             }
             if (!mqttUnsubackPending_.isEmpty()) {
-                setStatusText(QString("MQTT switching side... %1")
-                                  .arg(mqttUnsubackPending_.size()));
+                setStatusText(NETCHESSZX_UI_NOTICE_MQTT_JOINING);
                 return;
             }
         }
@@ -4199,8 +5021,7 @@ private:
         if (mqttSideTransitionPending_) {
             mqttSideTransitionPending_ = false;
             mqttSideReady_ = true;
-            syncBoardOrientationWithPcSide();
-            refreshBoard();
+            refreshBoardOrientationFromSide();
             appendLog("MQTT SIDE READY");
             setConnectedUi(isConnected());
             sessionController_.pump();
@@ -4210,8 +5031,7 @@ private:
 
         mqttSideReady_ = pcIsHost_;
         setConnectedUi(true);
-        setStatusText(pcIsHost_ ? "MQTT link established - waiting opponent"
-                                : "MQTT link established - waiting host");
+        setStatusText(QString());
         appendLog("MQTT READY");
         if (!mqttSessionLinked_) {
             mqttSessionLinked_ = true;
@@ -4275,7 +5095,7 @@ private:
                 failMqttConnection("MQTT subscribe send failed");
                 return;
             }
-            setStatusText(NETCHESSZX_UI_NOTICE_MQTT_SUBSCRIBING);
+            setStatusText(NETCHESSZX_UI_NOTICE_MQTT_JOINING);
             return;
         }
 
@@ -4345,8 +5165,11 @@ private:
         const bool subscriptionPending =
             !mqttSubackPending_.isEmpty() ||
             !mqttUnsubackPending_.isEmpty();
+        const bool sessionReady =
+            sessionController_.initialized() &&
+            sessionController_.mode() == DesktopSessionController::Mode::Mqtt;
 
-        if (exactTopic && mqttSessionInitialized_ && subscriptionPending &&
+        if (exactTopic && sessionReady && subscriptionPending &&
             mqttTargetSubscriptions_.contains(suffix)) {
             if (mqttBufferedPublishes_.size() >= kMqttBufferedPublishMax) {
                 failMqttConnection("MQTT subscription publish buffer full");
@@ -4359,12 +5182,13 @@ private:
         }
 
         if (!exactTopic || (!metaReady && !sideReady) ||
-            !mqttSessionInitialized_ ||
+            !sessionReady ||
             !sessionController_.receiveMqtt(kMqttLinkId, topic,
                                             retained, payload)) {
             appendLog("IGNORE MQTT topic " + QString::fromLatin1(topic));
             return;
         }
+
     }
 
     void endGameOver(const QString &message)
@@ -4372,6 +5196,7 @@ private:
         closeControlPrompt();
         clearTakebackState();
         gameOver_ = true;
+        gameResult_ = message;
         pcTurn_ = false;
         stopGameClock();
         appendLog(message);
@@ -4404,14 +5229,12 @@ private:
         if (netchesszx_rules_restore(&rulesState, sizeof(rulesState)) != NETCHESSZX_OK) {
             return false;
         }
-        ++gameGeneration_;
-        ++pieceFlashGeneration_;
-        ++feedbackGeneration_;
-        for (int row = 0; row < 8; ++row) {
-            for (int col = 0; col < 8; ++col) {
-                board_[row][col] = st.cells[row * 8 + col];
-            }
+        if (!syncBoardFromRules()) {
+            return false;
         }
+        ++gameGeneration_;
+        boardWidget_->invalidatePieceFlash();
+        boardWidget_->invalidateDestinationFeedback();
         hostPlaysWhite_ = (st.host_color == NETCHESSZX_SAVE_HOST_WHITE);
         pcPlaysWhite_ = pcIsHost_ ? hostPlaysWhite_ : !hostPlaysWhite_;
         clearTakebackState();
@@ -4419,8 +5242,11 @@ private:
         closeDirectDecisionPrompt();
         directUiBusy_ = false;
         nextPly_ = static_cast<int>(st.ply) + 1;
+        boardWidget_->hideGameStats();
+        game_stats_reset(&gameStats_, st.ply, 1u);
         const bool restoredActive = (st.flags & NETCHESSZX_SAVE_FLAG_ACTIVE) != 0u;
         gameOver_ = (st.flags & NETCHESSZX_SAVE_FLAG_GAME_OVER) != 0u;
+        gameResult_ = gameOver_ ? QStringLiteral("Game over (loaded)") : QString();
         gameCheck_ = (st.flags & NETCHESSZX_SAVE_FLAG_CHECK) != 0u;
         pcTurn_ = restoredActive && !gameOver_ &&
             ((st.side == NETCHESSZX_SAVE_SIDE_WHITE) == pcPlaysWhite_);
@@ -4429,12 +5255,11 @@ private:
         appendMoveRecord(static_cast<int>(st.ply),
                          QStringLiteral(NETCHESSZX_UI_EVENT_RESTORED),
                          QString());
-        boardPiecesVisible_ = true;
-        clearSelection();
-        moveEdit_->clear();
+        boardWidget_->setPiecesVisible(true);
+        boardWidget_->clearSelection();
+        chatEdit_->clear();
         selectedLabel_->setText("Selected: none");
         syncBoardOrientationWithPcSide();
-        coordinatesInitialized_ = false;
         refreshBoard();
         if (restoredActive && !gameOver_) {
             startGameClock(elapsedFromSave(st.game_hour, st.game_minute, st.game_second),
@@ -4444,6 +5269,7 @@ private:
         }
         refreshTurnLabel();
         setConnectedUi(true);
+        QTimer::singleShot(0, this, [this]() { announceEngine(); });
         return true;
     }
 
@@ -4484,7 +5310,6 @@ private:
     {
         TakebackSnapshot snapshot;
 
-        std::memcpy(snapshot.board, board_, sizeof(board_));
         snapshot.rules.resize(static_cast<int>(netchesszx_rules_state_size()));
         if (snapshot.rules.isEmpty() ||
             netchesszx_rules_save(snapshot.rules.data(),
@@ -4509,21 +5334,27 @@ private:
         if (!takebackSnapshot_.valid) {
             return;
         }
-        std::memcpy(board_, takebackSnapshot_.board, sizeof(board_));
+        char previous[8][8];
+        std::memcpy(previous, board_, sizeof(board_));
         (void)netchesszx_rules_restore(takebackSnapshot_.rules.constData(),
                                        static_cast<size_t>(takebackSnapshot_.rules.size()));
+        (void)syncBoardFromRules();
         while (moveHistoryRecords_.size() > takebackSnapshot_.historyCount) {
             moveHistoryRecords_.removeLast();
         }
         lastMove_ = takebackSnapshot_.lastMove;
         nextPly_ = takebackSnapshot_.nextPly;
+        game_stats_takeback(&gameStats_, static_cast<uint16_t>(nextPly_ - 1),
+                            takebackSnapshot_.capturedType);
         pcTurn_ = takebackSnapshot_.pcTurn;
         gameCheck_ = takebackSnapshot_.gameCheck;
         gameOver_ = false;
-        clearSelection();
+        gameResult_.clear();
+        boardWidget_->hideGameStats();
         selectedLabel_->setText("Selected: none");
         clearTakebackState();
-        refreshBoard();
+        clearSelectionVisuals();
+        refreshChangedBoardSquares(previous);
         renderLogView();
         restartMoveClock();
         setConnectedUi(true);
@@ -4548,48 +5379,19 @@ private:
                takebackSnapshot_.ply == nextPly_ - 1;
     }
 
-    bool applyMoveToBoardCells(const QString &move)
-    {
-        const int fromCol = move[0].unicode() - 'a';
-        const int fromRow = '8' - move[1].unicode();
-        const int toCol = move[2].unicode() - 'a';
-        const int toRow = '8' - move[3].unicode();
-
-        char piece = board_[fromRow][fromCol];
-        if (piece == '.') {
-            return false;
-        }
-        const bool castle = ChessHelpers::lowerPiece(piece) == 'k' &&
-                            fromCol == 4 && (toCol == 6 || toCol == 2);
-        const bool enPassant = ChessHelpers::lowerPiece(piece) == 'p' &&
-                               fromCol != toCol &&
-                               board_[toRow][toCol] == '.';
-        if (move.size() == 5) {
-            const char promo = move[4].toLatin1();
-            piece = (piece >= 'A' && piece <= 'Z') ?
-                static_cast<char>(promo - 'a' + 'A') : promo;
-        }
-
-        board_[toRow][toCol] = piece;
-        board_[fromRow][fromCol] = '.';
-        if (enPassant) {
-            board_[fromRow][toCol] = '.';
-        }
-        if (castle) {
-            if (toCol == 6) {
-                board_[fromRow][5] = board_[fromRow][7];
-                board_[fromRow][7] = '.';
-            } else {
-                board_[fromRow][3] = board_[fromRow][0];
-                board_[fromRow][0] = '.';
-            }
-        }
-        return true;
-    }
-
     bool applyMoveToBoard(const QString &move, QString *checkSuffix = nullptr,
                           bool *stalemate = nullptr)
     {
+        if (!ChessHelpers::isMoveSyntaxOk(move)) return false;
+        const int fromRow = '8' - move[1].toLatin1();
+        const int fromCol = move[0].toLatin1() - 'a';
+        const int toRow = '8' - move[3].toLatin1();
+        const int toCol = move[2].toLatin1() - 'a';
+        char captured = board_[toRow][toCol];
+        if (captured == '.' && fromCol != toCol &&
+            (board_[fromRow][fromCol] == 'P' || board_[fromRow][fromCol] == 'p')) {
+            captured = board_[fromRow][toCol];
+        }
         const QByteArray moveBytes = move.toLatin1();
         const int legalRc = netchesszx_rules_play(moveBytes.constData());
         if (legalRc != NETCHESSZX_OK) {
@@ -4599,32 +5401,42 @@ private:
             return false;
         }
 
-        if (!applyMoveToBoardCells(move)) {
+        char previous[8][8];
+        std::memcpy(previous, board_, sizeof(board_));
+        if (!syncBoardFromRules()) {
             setStatusText(NETCHESSZX_UI_ERROR_BOARD_REJECTED_MOVE);
             return false;
         }
+        takebackSnapshot_.capturedType = game_stats_capture_type(captured);
         if (checkSuffix != nullptr) {
             *checkSuffix = checkSuffixAfterMove(stalemate);
         } else if (stalemate != nullptr) {
             (void)checkSuffixAfterMove(stalemate);
         }
-        clearSelection();
         selectedLabel_->setText("Selected: none");
-        refreshBoard();
+        clearSelectionVisuals();
+        refreshChangedBoardSquares(previous);
         return true;
     }
 
     void finishAppliedMove(int ply, const QString &move, const QString &notation,
-                           bool nextPcTurn, const QString &normalStatus,
-                           bool stalemate = false)
+                           bool nextPcTurn, bool stalemate = false)
     {
         lastMove_ = move;
         appendMoveRecord(ply, move, notation);
         nextPly_ = ply + 1;
+        game_stats_record(&gameStats_, static_cast<uint16_t>(ply),
+                          gameClockRunning_ ? static_cast<uint32_t>(
+                              (moveTimerOffsetMs_ + moveTimer_.elapsed()) / 1000) : 0u,
+                          takebackSnapshot_.capturedType);
+        if (boardWidget_->gameStatsVisible()) {
+            showGameStatsPanel_();
+        }
         if (notation.contains('#')) {
             const QString message = nextPcTurn ? QString::fromLatin1(NETCHESSZX_UI_EVENT_CHECKMATE_LOST)
                                                : QString::fromLatin1(NETCHESSZX_UI_EVENT_CHECKMATE_WON);
             gameOver_ = true;
+            gameResult_ = message;
             gameCheck_ = false;
             pcTurn_ = false;
             stopGameClock();
@@ -4635,6 +5447,7 @@ private:
         }
         if (stalemate) {
             gameOver_ = true;
+            gameResult_ = QString::fromLatin1(NETCHESSZX_UI_EVENT_STALEMATE);
             gameCheck_ = false;
             pcTurn_ = false;
             stopGameClock();
@@ -4647,7 +5460,8 @@ private:
         gameCheck_ = notation.contains('+');
         pcTurn_ = nextPcTurn;
         restartMoveClock();
-        setStatusText(normalStatus);
+        // Turn label, move table and last-move highlight report the move.
+        setStatusText(QString());
         setConnectedUi(true);
     }
 
@@ -4667,10 +5481,7 @@ private:
             return;
         }
         const QString notation = notationBase + checkSuffix;
-        finishAppliedMove(ply, move, notation, false,
-                          QString("Move %1 confirmed - opponent to move")
-                              .arg(notation),
-                          stalemate);
+        finishAppliedMove(ply, move, notation, false, stalemate);
     }
 
     bool applyDirectRemoteMoveAnimated(uint8_t deliveryId,
@@ -4685,7 +5496,7 @@ private:
             }
             return false;
         };
-        if (!gameClockRunning_ || !boardPiecesVisible_) {
+        if (!gameClockRunning_ || !boardWidget_->piecesVisible()) {
             return reject("START");
         }
         if (!ChessHelpers::isMoveSyntaxOk(move)) {
@@ -4711,11 +5522,16 @@ private:
             return reject("ILLEGAL");
         }
         const QString notationBase = moveNotationBase(move);
+        const int moveGeneration = gameGeneration_;
 
-        ++pieceFlashGeneration_;
         flashPieceAt(fromRow, fromCol,
                      [this, deliveryId, plyValue, ply, move, toRow, toCol,
-                      notationBase]() {
+                      notationBase, moveGeneration](bool cancelled) {
+            if (cancelled || gameGeneration_ != moveGeneration) {
+                submitSessionGameResult(deliveryId, plyValue,
+                                        SESSION_GAME_REJECTED);
+                return;
+            }
             QString checkSuffix;
             bool stalemate = false;
             (void)saveTakebackSnapshot(ply, false);
@@ -4727,26 +5543,51 @@ private:
             }
 
             const QString notation = notationBase + checkSuffix;
-            finishAppliedMove(ply, move, notation, true,
-                              QString("Opponent move %1 - your move")
-                                  .arg(notation),
-                              stalemate);
+            finishAppliedMove(ply, move, notation, true, stalemate);
             submitSessionGameResult(deliveryId, plyValue,
                                     SESSION_GAME_ACCEPTED,
                                     notation.toLatin1());
-            flashPieceAt(toRow, toCol, []() {});
+            flashPieceAt(toRow, toCol, [](bool) {});
         });
+        return true;
+    }
+
+    bool isStartingBoard() const
+    {
+        static const char *const rows[8] = {
+            "rnbqkbnr",
+            "pppppppp",
+            "........",
+            "........",
+            "........",
+            "........",
+            "PPPPPPPP",
+            "RNBQKBNR"
+        };
+
+        for (int row = 0; row < 8; ++row) {
+            for (int col = 0; col < 8; ++col) {
+                if (board_[row][col] != rows[row][col]) {
+                    return false;
+                }
+            }
+        }
         return true;
     }
 
     void startGameFromAck()
     {
-        ++pieceFlashGeneration_;
-        ++feedbackGeneration_;
+        boardWidget_->hideGameStats();
+        game_stats_reset(&gameStats_, 0u, 0u);
+        gameResult_.clear();
+        const bool keepSetupPreview = boardWidget_->piecesVisible() && !gameOver_ &&
+            !gameClockRunning_ && isStartingBoard();
+
+        boardWidget_->invalidatePieceFlash();
+        boardWidget_->invalidateDestinationFeedback();
         directLocalResignPending_ = false;
-        directResignRestartPending_ = false;
-        resetBoard();
         netchesszx_rules_reset();
+        (void)syncBoardFromRules();
         clearTakebackState();
         nextPly_ = 1;
         gameOver_ = false;
@@ -4754,15 +5595,19 @@ private:
         pcTurn_ = pcPlaysWhite_;
         lastMove_.clear();
         clearMoveHistory();
-        boardPiecesVisible_ = false;
-        clearSelection();
-        moveEdit_->clear();
+        boardWidget_->clearSelection();
+        chatEdit_->clear();
         selectedLabel_->setText("Selected: none");
-        refreshBoard();
+        const bool orientationChanged = syncBoardOrientationWithPcSide();
+        if (!keepSetupPreview || orientationChanged) {
+            boardWidget_->setPiecesVisible(false);
+            refreshBoard();
+            animateBoardPiecesIn();
+        }
         startGameClock();
-        animateBoardPiecesIn();
-        setStatusText(NETCHESSZX_UI_NOTICE_GAME_STARTED_WHITE);
+        setStatusText(NETCHESSZX_UI_EVENT_GAME_STARTED);
         setConnectedUi(true);
+        QTimer::singleShot(0, this, [this]() { announceEngine(); });
     }
 
     static QString generateMqttRoomCode()
@@ -4868,6 +5713,15 @@ private:
         linkWatch_.restart();
     }
 
+    static QString turnLabelStyle(const char *background, const char *foreground)
+    {
+        return QStringLiteral("QLabel { background:%1; color:%2;"
+                              " border:1px solid " SHZ_BORDER_SOFT ";"
+                              " border-radius:" SHZ_R "; font-weight:700;"
+                              " font-size:13px; letter-spacing:1px; padding:7px; }")
+            .arg(QLatin1String(background), QLatin1String(foreground));
+    }
+
     void refreshTurnLabel()
     {
         if (!turnLabel_) {
@@ -4880,52 +5734,53 @@ private:
         QString style;
         if (!connected && statusMessage_ == kDirectHostBusyStatus) {
             text = "HOST BUSY";
-            style = "QLabel { background:#743838; color:#fff0f0;"
-                    " font:700 14px Segoe UI; padding:6px; }";
+            style = turnLabelStyle(SHZ_ALERT, SHZ_ALERT_TEXT);
         } else if (!connected && isConnectionErrorStatus()) {
             text = "CONNECT FAILED";
-            style = "QLabel { background:#743838; color:#fff0f0;"
-                    " font:700 14px Segoe UI; padding:6px; }";
+            style = turnLabelStyle(SHZ_ALERT, SHZ_ALERT_TEXT);
         } else if (!connected) {
-            text = isConnecting() ? "CONNECTING" : "OFFLINE";
-            style = isConnecting() ?
-                    "QLabel { background:#252532; color:#00d7ff;"
-                    " font:700 14px Segoe UI; padding:6px; }" :
-                    "QLabel { background:#303040; color:#c7c7d8;"
-                    " font:700 14px Segoe UI; padding:6px; }";
+            text = isDirectListening() ? "LISTENING"
+                                       : (isConnecting() ? "CONNECTING" : "OFFLINE");
+            style = isConnecting() ? turnLabelStyle(SHZ_QUIET, SHZ_ACCENT)
+                                   : turnLabelStyle(SHZ_DISABLED, SHZ_TEXT_DIM);
+        } else if (directDecisionControl_ != 0u) {
+            text = "YOUR ANSWER";
+            style = turnLabelStyle(SHZ_WAIT, SHZ_WAIT_TEXT);
         } else if (gameOver_) {
-            text = statusMessage_;
-            style = "QLabel { background:#743838; color:#fff0f0;"
-                    " font:700 14px Segoe UI; padding:6px; }";
+            // The result stays put; later notices go to the status bar.
+            text = (gameResult_.isEmpty() ? statusMessage_ : gameResult_).toUpper();
+            style = turnLabelStyle(SHZ_ALERT, SHZ_ALERT_TEXT);
         } else if (directUiBusy_) {
-            text = "WAITING OPPONENT ACK";
-            style = "QLabel { background:#5f5534; color:#ffe99a;"
-                    " font:700 14px Segoe UI; padding:6px; }";
+            text = "WAITING FOR OPPONENT";
+            style = turnLabelStyle(SHZ_WAIT, SHZ_WAIT_TEXT);
         } else if (!gameClockRunning_) {
             if (pcIsHost_ && !directSessionReady_) {
-                text = "WAITING OPPONENT";
+                text = "WAITING FOR OPPONENT";
             } else if (!pcIsHost_ && !directSessionReady_) {
-                text = "WAITING HOST";
+                text = "WAITING FOR HOST";
             } else {
-                text = pcIsHost_ ? "PRESS START GAME" : "WAITING OPPONENT START";
+                text = pcIsHost_ ? "PRESS START GAME" : "WAITING FOR HOST TO START";
             }
-            style = "QLabel { background:#252532; color:#00d7ff;"
-                    " font:700 14px Segoe UI; padding:6px; }";
+            style = turnLabelStyle(SHZ_QUIET, SHZ_ACCENT);
+        } else if (botMode() && pcTurn_ && (!engine_.running() || engineHalted())) {
+            // The engine is gone or its move keeps being refused: the
+            // operator resigns or disconnects.
+            text = QString("STOCKFISH STOPPED - %1").arg(pcSideName());
+            style = turnLabelStyle(SHZ_ALERT, SHZ_ALERT_TEXT);
+        } else if (botMode() && pcTurn_) {
+            text = gameCheck_ ? QStringLiteral("STOCKFISH IN CHECK")
+                              : QString("STOCKFISH THINKING - %1").arg(pcSideName());
+            style = turnLabelStyle(SHZ_BOT_FILL, "#ffffff");
         } else if (gameCheck_) {
             text = pcTurn_ ? "YOUR KING IN CHECK" : "OPPONENT IN CHECK";
-            style = pcTurn_
-                    ? "QLabel { background:#252532; color:#ffe15a;"
-                      " font:700 14px Segoe UI; padding:6px; }"
-                    : "QLabel { background:#ffe15a; color:#101010;"
-                      " font:700 14px Segoe UI; padding:6px; }";
+            style = pcTurn_ ? turnLabelStyle(SHZ_QUIET, SHZ_CHECK)
+                            : turnLabelStyle(SHZ_CHECK, "#101010");
         } else if (pcTurn_) {
             text = QString("YOUR TURN - %1").arg(pcSideName());
-            style = "QLabel { background:#36556b; color:#ffffff;"
-                    " font:700 14px Segoe UI; padding:6px; }";
+            style = turnLabelStyle(SHZ_ACCENT_FILL, "#ffffff");
         } else {
             text = QString("%1 TO MOVE").arg(pcPlaysWhite_ ? "BLACK" : "WHITE");
-            style = "QLabel { background:#252532; color:#00d7ff;"
-                    " font:700 14px Segoe UI; padding:6px; }";
+            style = turnLabelStyle(SHZ_QUIET, SHZ_ACCENT);
         }
         setLabelText(turnLabel_, text);
         setWidgetStyle(turnLabel_, style);
@@ -4933,40 +5788,57 @@ private:
         refreshChatButton();
     }
 
+    // Emphasis buttons: filled when actionable, flat and muted when not.
+    static QString actionButtonStyle(const char *background, const char *hover,
+                                     const char *foreground, const char *edge)
+    {
+        return QStringLiteral(
+                   "QPushButton { background:%1; color:%3;"
+                   " border:1px solid %4; border-radius:" SHZ_R ";"
+                   " font-weight:700; font-size:9pt; padding:4px 12px;"
+                   " min-height:20px; }"
+                   "QPushButton:hover { background:%2; }")
+            .arg(QLatin1String(background), QLatin1String(hover),
+                 QLatin1String(foreground), QLatin1String(edge));
+    }
+
+    static QString idleButtonStyle()
+    {
+        return actionButtonStyle(SHZ_DISABLED, SHZ_DISABLED, SHZ_TEXT_MUTED,
+                                 SHZ_DISABLED);
+    }
+
     static QString moveButtonStyle(bool ready, bool destinationReady)
     {
         if (destinationReady) {
-            return "QPushButton { background:#1f9d47; color:#f4fff8;"
-                   " font:700 9pt Segoe UI; border:0; padding:3px 10px; }"
-                   " QPushButton:hover { background:#28b956; }";
+            return actionButtonStyle(SHZ_GO, SHZ_GO_HOVER, SHZ_GO_TEXT, SHZ_GO);
         }
         if (ready) {
-            return "QPushButton { background:#36556b; color:#ffffff;"
-                   " font:700 9pt Segoe UI; border:0; padding:3px 10px; }"
-                   " QPushButton:hover { background:#42657e; }";
+            return actionButtonStyle(SHZ_ACCENT_FILL, SHZ_ACCENT_FILL_HOVER,
+                                     "#ffffff", SHZ_ACCENT_FILL);
         }
-        return "QPushButton { background:#303040; color:#8a8aa0;"
-               " font:700 9pt Segoe UI; border:0; padding:3px 10px; }";
+        return idleButtonStyle();
     }
 
     static QString chatButtonStyle(bool ready)
     {
-        return ready
-            ? "QPushButton { background:#5aa7d8; color:#08131b;"
-              " font:700 9pt Segoe UI; border:0; padding:3px 10px; }"
-              " QPushButton:hover { background:#6db8e7; }"
-            : "QPushButton { background:#303040; color:#8a8aa0;"
-              " font:700 9pt Segoe UI; border:0; padding:3px 10px; }";
+        return ready ? actionButtonStyle(SHZ_SEND, SHZ_SEND_HOVER,
+                                         SHZ_SEND_TEXT, SHZ_SEND)
+                     : idleButtonStyle();
     }
 
     static QString startButtonStyle(bool ready)
     {
-        return ready
-            ? "QPushButton { background:#36556b; color:#ffffff;"
-              " font:700 9pt Segoe UI; border:0; padding:3px 10px; }"
-              " QPushButton:hover { background:#42657e; }"
-            : "QPushButton { background:#303040; color:#8a8aa0;"
-              " font:700 9pt Segoe UI; border:0; padding:3px 10px; }";
+        return ready ? actionButtonStyle(SHZ_ACCENT_FILL, SHZ_ACCENT_FILL_HOVER,
+                                         "#ffffff", SHZ_ACCENT_FILL)
+                     : idleButtonStyle();
+    }
+
+    static QString quietButtonStyle(bool ready)
+    {
+        return ready ? actionButtonStyle(SHZ_QUIET, SHZ_SURFACE_ALT, SHZ_TEXT_DIM,
+                                         SHZ_BORDER)
+                     : idleButtonStyle();
     }
 
     void setConnectedUi(bool connected)
@@ -4977,46 +5849,54 @@ private:
         connectButton_->setEnabled(canConnect);
         connectButton_->setText(connected ? "Disconnect" :
                                 connecting ? "Cancel" : "Connect");
-        startGameButton_->setText(
-            directResignRestartPending_ ? "Restarting..." :
-            gameOver_ ? "Restart Game" : "Start Game");
+        startGameButton_->setText(gameOver_ ? "Restart Game" : "Start Game");
         const bool startBaseReady = connected && !gameClockRunning_ &&
                                      !restoreBusy() && directSessionReady_;
+        // Only the host starts a game, also a new one after OVER; the guest
+        // waits for that request and answers it.
         const bool startReady = startBaseReady && pcIsHost_;
         startGameButton_->setEnabled(startReady);
         setWidgetStyle(startGameButton_, startButtonStyle(startReady));
+        // Statistics stay available after OVER, except while this side's
+        // restart request awaits its answer.
+        const bool statsReady = gameOver_ ? directUiBusy_ != SESSION_REQUEST_RESET
+                                          : gameClockRunning_;
+        gameStatsButton_->setEnabled(statsReady);
         const bool resetReady = connected && gameClockRunning_ && !restoreBusy();
         resetButton_->setEnabled(resetReady);
-        setWidgetStyle(resetButton_, startButtonStyle(resetReady));
+        setWidgetStyle(resetButton_, quietButtonStyle(resetReady));
         if (restoreButton_ != nullptr) {
             restoreButton_->setEnabled(false);
             setWidgetStyle(restoreButton_, startButtonStyle(false));
         }
         refreshSaveLoadButtons();
         refreshChatButton();
+        refreshSessionCommandButtons();
         hostEdit_->setEnabled(!connected && !connecting);
         portSpin_->setEnabled(!connected && !connecting);
         roomEdit_->setEnabled(!connected && !connecting);
         directRadio_->setEnabled(!connected && !connecting);
         mqttRadio_->setEnabled(!connected && !connecting);
         updateSessionControlsEnabled();
-        if (isDirectListening()) {
-            setStatusText(NETCHESSZX_UI_NOTICE_LISTENING_OPPONENT);
+        if (isDirectListening() ||
+            (connected && statusMessage_ == NETCHESSZX_UI_PHASE_DISCONNECTED)) {
+            setStatusText(QString());
         } else if (!connected && !connecting && statusMessage_.isEmpty()) {
             setStatusText(NETCHESSZX_UI_PHASE_DISCONNECTED);
-        } else if (connected && !directUiBusy_ &&
-                   statusMessage_ == NETCHESSZX_UI_PHASE_DISCONNECTED) {
-            setStatusText(pcTurn_ ? "Connected - your move" :
-                                    "Connected - opponent to move");
         }
         refreshStatusBar();
         refreshTurnLabel();
+        maybeEngineMove();
     }
 
     bool canStartConnection() const
     {
         const QString host = hostEdit_ ? hostEdit_->text().trimmed() : QString();
 
+        // Never announce STOCKFISH before the engine can actually move.
+        if (botMode() && !engine_.running()) {
+            return false;
+        }
         if (isMqttMode()) {
             const QString room = roomEdit_ ? roomEdit_->text().trimmed().toUpper() :
                                              QString();
@@ -5037,11 +5917,12 @@ private:
 
     bool hasSelectedMoveTarget() const
     {
-        return selectedRow_ >= 0 &&
-               selectedCol_ >= 0 &&
-               targetRow_ >= 0 &&
-               targetCol_ >= 0 &&
-               isLegalTarget(targetRow_, targetCol_);
+        const BoardWidget::SelectionState selection = boardWidget_->selection();
+        return selection.selectedRow >= 0 &&
+               selection.selectedCol >= 0 &&
+               selection.targetRow >= 0 &&
+               selection.targetCol >= 0 &&
+               boardWidget_->isLegalTarget(selection.targetRow, selection.targetCol);
     }
 
     bool pendingMoveCameFromSelection(const QString &move) const
@@ -5050,8 +5931,10 @@ private:
             return false;
         }
 
-        const QString selectedMove = ChessHelpers::squareName(selectedRow_, selectedCol_) +
-                                     ChessHelpers::squareName(targetRow_, targetCol_);
+        const BoardWidget::SelectionState selection = boardWidget_->selection();
+        const QString selectedMove =
+            ChessHelpers::squareName(selection.selectedRow, selection.selectedCol) +
+            ChessHelpers::squareName(selection.targetRow, selection.targetCol);
         return move == selectedMove || move == selectedMove + "q";
     }
 
@@ -5083,8 +5966,7 @@ private:
         }
 
         return directSessionReady_ &&
-               (!isMqttMode() || (mqttSubscribed_ && mqttSideReady_)) &&
-               statusMessage_ != NETCHESSZX_UI_ERROR_CONNECTION_LOST;
+               (!isMqttMode() || (mqttSubscribed_ && mqttSideReady_));
     }
 
     void refreshChatButton()
@@ -5095,10 +5977,32 @@ private:
         const QString text = chatEdit_->text().trimmed().toLower();
         const bool moveText = ChessHelpers::isMoveSyntaxOk(text);
         const bool ready = canSendChat();
+        chatButton_->setText(QStringLiteral("SEND"));
         chatButton_->setEnabled(ready);
+        chatEdit_->setSubmissionEnabled(ready);
         setWidgetStyle(chatButton_, moveText
                                     ? moveButtonStyle(ready, ready && hasSelectedMoveTarget())
                                     : chatButtonStyle(ready));
+    }
+
+    void refreshSessionCommandButtons()
+    {
+        const bool inGame = isConnected() && gameClockRunning_ && !gameOver_;
+        const bool canControl = inGame && !restoreBusy() &&
+                                (directUiBusy_ == 0u || resignCanPreemptBusy());
+        // While the engine plays, takeback and draw offers are not the
+        // operator's to make: the buttons leave the window.
+        if (drawButton_ != nullptr) {
+            drawButton_->setVisible(!botMode());
+            drawButton_->setEnabled(canControl);
+        }
+        if (takebackButton_ != nullptr) {
+            takebackButton_->setVisible(!botMode());
+            takebackButton_->setEnabled(canControl && canRequestTakeback());
+        }
+        if (resetIconButton_ != nullptr) {
+            resetIconButton_->setEnabled(inGame && !restoreBusy());
+        }
     }
 
     void resizeToContent()
@@ -5109,6 +6013,32 @@ private:
             const QSize chromeSize(0, statusBar()->sizeHint().height());
             const QSize windowSize = contentSize + chromeSize;
             setFixedSize(windowSize);
+            QTimer::singleShot(0, this, [this]() {
+                alignStatusBarToControls();
+            });
+        }
+    }
+
+    void alignStatusBarToControls()
+    {
+        if (statusBarContents_ == nullptr || statusBarLayout_ == nullptr ||
+            boardWidget_ == nullptr || logToggleButton_ == nullptr) {
+            return;
+        }
+
+        const int leftMargin = statusBarContents_->mapFromGlobal(
+            boardWidget_->flipButtonGlobalPosition()).x();
+        const int logRight = statusBarContents_->mapFromGlobal(
+            logToggleButton_->mapToGlobal(
+                QPoint(logToggleButton_->width(), 0))).x();
+        const int rightMargin = statusBarContents_->width() - logRight;
+        if (leftMargin < 0 || rightMargin < 0) {
+            return;
+        }
+
+        const QMargins alignedMargins(leftMargin, 0, rightMargin, 0);
+        if (statusBarLayout_->contentsMargins() != alignedMargins) {
+            statusBarLayout_->setContentsMargins(alignedMargins);
         }
     }
 
@@ -5118,7 +6048,9 @@ private:
         const bool directHost = !mqtt && pcIsHost_;
 
         if (hostCaptionLabel_ != nullptr) {
-            hostCaptionLabel_->setText(directHost ? "LOCAL IP" : "HOST");
+            hostCaptionLabel_->setText(mqtt ? QStringLiteral("HOST")
+                                            : (directHost ? QStringLiteral("LOCAL IP")
+                                                          : QStringLiteral("HOST IP")));
         }
         if (roomCaptionLabel_ != nullptr) {
             roomCaptionLabel_->setVisible(mqtt);
@@ -5159,11 +6091,19 @@ private:
             }
         }
         if (directIpHistoryAction_ != nullptr) {
-            directIpHistoryAction_->setVisible(!mqtt && !pcIsHost_);
-            directIpHistoryAction_->setEnabled(!directIpHistory_.isEmpty());
+            if (mqtt) {
+                directIpHistoryAction_->setVisible(false);
+            } else {
+                QPixmap spacer(16, 16);
+                spacer.fill(Qt::transparent);
+                const bool showHistory = !pcIsHost_;
+                directIpHistoryAction_->setVisible(true);
+                directIpHistoryAction_->setIcon(
+                    showHistory ? directIpHistoryIcon() : QIcon(spacer));
+                directIpHistoryAction_->setEnabled(
+                    showHistory && !directIpHistory_.isEmpty());
+            }
         }
-
-        resizeToContent();
     }
 
     static bool looksLikeMqttHost(const QString &host)
@@ -5224,23 +6164,6 @@ private:
         }
     }
 
-    QString endpointText() const
-    {
-        QString host = hostEdit_ ? hostEdit_->text().trimmed() : QString();
-        if (host.isEmpty()) {
-            host = "-";
-        }
-        const int port = portSpin_ ? portSpin_->value() : 0;
-        if (isMqttMode()) {
-            const QString room = roomEdit_ ? roomEdit_->text().trimmed().toUpper() : QString("-");
-            return QString("MQTT %1:%2 | room %3").arg(host).arg(port).arg(room);
-        }
-        if (pcIsHost_) {
-            return QString("IP LISTEN:%1").arg(port);
-        }
-        return QString("IP %1:%2").arg(host).arg(port);
-    }
-
     bool isConnected() const
     {
         if (socket_ == nullptr ||
@@ -5277,9 +6200,11 @@ private:
     {
         if (text == NETCHESSZX_UI_PHASE_DISCONNECTED ||
             text == NETCHESSZX_UI_PHASE_CONNECTION_FAILED ||
-            text == NETCHESSZX_UI_ERROR_OPPONENT_DISCONNECTED ||
-            text.startsWith("CHECK MATE") ||
-            text.startsWith("STALE MATE") ||
+            text == NETCHESSZX_UI_PC_ERROR_CONNECTION_LOST ||
+            text == NETCHESSZX_UI_PC_EVENT_OPPONENT_LEFT ||
+            text.startsWith("CHECKMATE") ||
+            text.startsWith("STALEMATE") ||
+            text.startsWith("RESIGNATION") ||
             text.startsWith("RESTART rejected") ||
             text.startsWith("Connection refused") ||
             text.startsWith(NETCHESSZX_UI_PHASE_CONNECTION_FAILED) ||
@@ -5314,17 +6239,20 @@ private:
 
     static QString statusBarLabelStyle(StatusSeverity severity)
     {
+#define SHZ_STATUS_SHAPE " font-weight:700; font-size:11px;" \
+                         " letter-spacing:0.5px; }"
         switch (severity) {
         case StatusSeverity::Error:
-            return "QLabel { color:#ff5a5a; font:700 11px Segoe UI; }";
+            return "QLabel { color:" SHZ_ALERT_BRIGHT ";" SHZ_STATUS_SHAPE;
         case StatusSeverity::Waiting:
-            return "QLabel { color:#ffd166; font:700 11px Segoe UI; }";
+            return "QLabel { color:" SHZ_WAIT_BRIGHT ";" SHZ_STATUS_SHAPE;
         case StatusSeverity::Success:
-            return "QLabel { color:#7dff8a; font:700 11px Segoe UI; }";
+            return "QLabel { color:" SHZ_ACCENT ";" SHZ_STATUS_SHAPE;
         case StatusSeverity::Info:
         default:
-            return "QLabel { color:#00d7ff; font:700 11px Segoe UI; }";
+            return "QLabel { color:" SHZ_ACCENT ";" SHZ_STATUS_SHAPE;
         }
+#undef SHZ_STATUS_SHAPE
     }
 
     bool isConnecting() const
@@ -5355,141 +6283,108 @@ private:
         if (isConnecting()) {
             return NETCHESSZX_UI_PHASE_CONNECTING;
         }
+        if (statusMessage_ == NETCHESSZX_UI_PC_EVENT_OPPONENT_LEFT ||
+            statusMessage_ == NETCHESSZX_UI_PC_ERROR_CONNECTION_LOST) {
+            return statusMessage_;
+        }
         if (!isConnected() && isConnectionErrorStatus()) {
             return NETCHESSZX_UI_PHASE_CONNECTION_FAILED;
         }
         if (!isConnected()) {
             return NETCHESSZX_UI_PHASE_DISCONNECTED;
         }
-        if (statusMessage_ == NETCHESSZX_UI_ERROR_CONNECTION_LOST) {
-            return NETCHESSZX_UI_ERROR_OPPONENT_DISCONNECTED;
-        }
-        if (gameOver_) {
+        if (directDecisionControl_ != 0u) {
+            // The opponent's request awaits this side's answer.
             return statusMessage_;
         }
+        if (gameOver_) {
+            return gameResult_.isEmpty() ? statusMessage_ : gameResult_;
+        }
         if (!gameClockRunning_) {
             if (!directSessionReady_) {
-                return pcIsHost_ ? NETCHESSZX_UI_PHASE_WAITING_OPPONENT_SHORT
-                                 : NETCHESSZX_UI_PHASE_WAITING_HOST;
+                return pcIsHost_ ? NETCHESSZX_UI_PHASE_WAITING_OPPONENT
+                                 : NETCHESSZX_UI_PC_PHASE_WAITING_HOST;
             }
-            return statusMessage_.isEmpty() ? NETCHESSZX_UI_PHASE_OPPONENT_LINKED :
-                                             statusMessage_;
+            return NETCHESSZX_UI_PHASE_OPPONENT_READY;
         }
         if (directUiBusy_) {
-            return NETCHESSZX_UI_NOTICE_WAITING_ACK;
+            return NETCHESSZX_UI_PHASE_WAITING_OPPONENT;
         }
-        if (pcTurn_) {
-            return NETCHESSZX_UI_PHASE_YOUR_TURN;
-        }
-        return NETCHESSZX_UI_PHASE_OPPONENT_TURN;
+        return QStringLiteral("LIVE");
     }
 
-    QString statusContextText() const
+    // The pending notice, unless the state label already says it.
+    QString statusNoticeText() const
     {
-        if (statusMessage_.compare(NETCHESSZX_UI_ERROR_CONNECTION_LOST, Qt::CaseInsensitive) == 0) {
+        const QString state = statusStateText();
+        if (statusMessage_.isEmpty() ||
+            statusMessage_.compare(state, Qt::CaseInsensitive) == 0 ||
+            statusMessage_ == NETCHESSZX_UI_PHASE_DISCONNECTED ||
+            statusMessage_ == NETCHESSZX_UI_PHASE_WAITING_OPPONENT) {
             return QString();
         }
+        const QString prefix = state + QStringLiteral(" - ");
+        return statusMessage_.startsWith(prefix) ? statusMessage_.mid(prefix.size())
+                                                 : statusMessage_;
+    }
 
-        if (!isConnected()) {
-            const bool connectionStarting = isConnecting() || isDirectListening();
-            if (!connectionStarting) {
-                if (statusMessage_.isEmpty() ||
-                    statusMessage_ == NETCHESSZX_UI_PHASE_DISCONNECTED ||
-                    statusMessage_ == statusStateText()) {
-                    return QString();
-                }
-                return statusMessage_;
-            }
-            if (statusMessage_.isEmpty() || statusMessage_ == statusStateText()) {
-                if (!isMqttMode() && !pcIsHost_ &&
-                    !ChessHelpers::isDirectIpSyntaxOk(hostEdit_ ? hostEdit_->text().trimmed() :
-                                                    QString())) {
-                    return endpointText() + " | Invalid IP";
-                }
-                return endpointText();
-            }
-            return endpointText() + " | " + statusMessage_;
-        }
-
-        if (!gameClockRunning_) {
-            if (gameOver_) {
-                if (directResignRestartPending_) {
-                    return QString("Side %1 | %2 | %3")
-                        .arg(pcSideName(),
-                             QString(NETCHESSZX_UI_NOTICE_RESTARTING_GAME),
-                             endpointText());
-                }
-                return QString("Side %1 | %2 | %3")
-                    .arg(pcSideName(), QString(NETCHESSZX_UI_CONTEXT_PRESS_RESTART), endpointText());
-            }
-            QString action = pcIsHost_ ? QString(NETCHESSZX_UI_CONTEXT_PRESS_START) :
-                                         QString(NETCHESSZX_UI_PHASE_WAITING_OPPONENT_START);
-            if (!directSessionReady_) {
-                action = pcIsHost_ ? QString(NETCHESSZX_UI_PHASE_WAITING_OPPONENT_SHORT)
-                                   : QString(NETCHESSZX_UI_PHASE_WAITING_HOST);
-            }
-
-            QString text = QString("Side %1 | %2 | %3")
-                               .arg(pcSideName(), action, endpointText());
-            if (!statusMessage_.isEmpty() && statusMessage_ != statusStateText()) {
-                text += " | " + statusMessage_;
-            }
-            return text;
-        }
-
+    // Only what the state label, the turn label and the top controls do not
+    // already show: the pending notice, the game-over action and the peer.
+    QString statusContextText() const
+    {
         QStringList parts;
-        parts << QString("Side %1").arg(pcSideName());
-        parts << QString("Ply %1").arg(nextPly_);
-        if (!lastMove_.isEmpty()) {
-            parts << QString("Last %1").arg(lastMove_.toUpper());
+        // Permanent while the engine plays this side.
+        if (botMode()) {
+            parts << QStringLiteral("STOCKFISH L%1").arg(prefs_.engineLevel);
         }
-        if (!statusMessage_.isEmpty() && statusMessage_ != statusStateText() &&
-            statusMessage_ != NETCHESSZX_UI_PHASE_WAITING_OPPONENT) {
-            parts << statusMessage_;
+        const QString notice = statusNoticeText();
+        if (!notice.isEmpty()) {
+            parts << notice;
+        }
+        if (gameOver_ && isConnected() && directUiBusy_ == 0u &&
+            directDecisionControl_ == 0u) {
+            parts << QString(pcIsHost_ ? NETCHESSZX_UI_CONTEXT_PRESS_RESTART
+                                       : NETCHESSZX_UI_PC_PHASE_WAITING_HOST);
+        }
+        const QString peer = peerMachineStatusText();
+        if (!peer.isEmpty()) {
+            parts << peer;
         }
         return parts.join(" | ");
     }
 
-    void refreshStatusBar()
+    QString peerMachineStatusText() const
     {
-        const QString stateText = statusStateText();
-
-        setWidgetStyle(statusStateLabel_,
-                       statusBarLabelStyle(statusBarTextSeverity(stateText)));
-        setLabelText(statusStateLabel_, stateText.toUpper());
-        if (statusContextLabel_ != nullptr) {
-            const QString contextText = statusContextText();
-            setWidgetStyle(statusContextLabel_,
-                           statusBarLabelStyle(statusBarTextSeverity(contextText)));
-            setLabelText(statusContextLabel_, contextText.toUpper());
+        if (!directSessionReady_) {
+            return QString();
         }
+        const char *code = netchess_proto_mach_code(peerPlatform_);
+        return QString("VS %1").arg(code == nullptr ? "?" : code);
     }
 
-    static QString sideStatusText(const QString &text)
+    void refreshStatusBar()
     {
-        if (text.isEmpty() || text == NETCHESSZX_UI_PHASE_DISCONNECTED ||
-            text.startsWith(NETCHESSZX_UI_PHASE_DISCONNECTED)) {
-            return NETCHESSZX_UI_SIDE_CONNECT_READY;
-        }
-        if (text == NETCHESSZX_UI_PHASE_OPPONENT_LINKED) {
-            return NETCHESSZX_UI_SIDE_LINK_OK;
-        }
+        refreshMoveTableHeaders();
+        const QString stateText = statusStateText();
 
-        QString compact = text.toUpper();
-        compact.replace(" - ", " | ");
-        constexpr int kMaxSideStatusChars = 72;
-        if (compact.size() > kMaxSideStatusChars) {
-            compact = compact.left(kMaxSideStatusChars - 3) + "...";
+        // A request awaiting this side's answer uses the turn label's wait colour.
+        setWidgetStyle(statusStateLabel_,
+                       statusBarLabelStyle(directDecisionControl_ != 0u
+                                               ? StatusSeverity::Waiting
+                                               : statusBarTextSeverity(stateText)));
+        setLabelText(statusStateLabel_, stateText.toUpper());
+        if (statusContextLabel_ != nullptr) {
+            // Colour by the notice alone: the action hint and peer are neutral.
+            const QString contextText = statusContextText();
+            setWidgetStyle(statusContextLabel_,
+                           statusBarLabelStyle(statusBarTextSeverity(statusNoticeText())));
+            setLabelText(statusContextLabel_, contextText.toUpper());
         }
-        return compact;
     }
 
     void setStatusText(const QString &text)
     {
         statusMessage_ = text;
-        if (statusLabel_) {
-            setLabelText(statusLabel_, sideStatusText(text));
-        }
         refreshStatusBar();
         refreshTurnLabel();
     }
@@ -5502,8 +6397,11 @@ private:
 
     void appendLog(const QString &text)
     {
-        const QString now = QLocale::system().toString(QTime::currentTime(), QLocale::LongFormat);
-        const QString line = QString("[%1] %2").arg(now, text);
+        static const QLocale locale = QLocale::system();
+        const QString line = QLatin1Char('[')
+            + locale.toString(QTime::currentTime(), QLocale::LongFormat)
+            + QStringLiteral("] ")
+            + text;
         logLines_.append(line);
         trimLines(logLines_);
         if (!showingMoveHistory_ && logEdit_ != nullptr) {
@@ -5522,20 +6420,22 @@ private:
         }
     }
 
-    static void trimMoveRecords(QVector<MoveRecord> &records)
-    {
-        constexpr int kMaxRecords = 400;
-        while (records.size() > kMaxRecords) {
-            records.removeFirst();
-        }
-    }
-
     void appendMoveRecord(int ply, const QString &move, const QString &notation)
     {
-        moveHistoryRecords_.append(MoveRecord{ply, move, notation});
-        trimMoveRecords(moveHistoryRecords_);
+        constexpr int kMaxRecords = 400;
+        const MoveRecord record{ply, move, notation};
+        MoveRecord trimmedRecord;
+        bool trimmed = false;
+
+        moveHistoryRecords_.append(record);
+        if (moveHistoryRecords_.size() > kMaxRecords) {
+            trimmedRecord = moveHistoryRecords_.first();
+            moveHistoryRecords_.removeFirst();
+            trimmed = true;
+        }
         if (showingMoveHistory_ && logEdit_ != nullptr) {
-            renderLogView();
+            updateMoveHistoryTable(record,
+                                   trimmed ? &trimmedRecord : nullptr);
         }
     }
 
@@ -5593,6 +6493,128 @@ private:
         return QStringLiteral("%1 (%2)").arg(uci, record.notation);
     }
 
+    static int moveNumberForPly(int ply)
+    {
+        return (ply + 1) / 2;
+    }
+
+    void setMoveTableItem(int row, int column, const QString &text,
+                          Qt::Alignment alignment)
+    {
+        QTableWidgetItem *item = moveTable_->item(row, column);
+        if (item == nullptr) {
+            item = new QTableWidgetItem();
+            item->setFlags(Qt::ItemIsEnabled);
+            item->setTextAlignment(alignment);
+            moveTable_->setItem(row, column, item);
+        }
+        item->setText(text);
+    }
+
+    void initializeMoveHistoryRow(int row, int moveNumber)
+    {
+        const QString number = moveNumber == 0
+            ? QString() : QStringLiteral("%1.").arg(moveNumber);
+
+        setMoveTableItem(row, 0, number,
+                         Qt::AlignRight | Qt::AlignVCenter);
+        setMoveTableItem(row, 1, QString(),
+                         Qt::AlignLeft | Qt::AlignVCenter);
+        setMoveTableItem(row, 2, QString(),
+                         Qt::AlignLeft | Qt::AlignVCenter);
+        moveTable_->setRowHeight(row, 18);
+    }
+
+    void syncMoveHistoryRow(int moveNumber)
+    {
+        const int row = moveNumber - moveTableFirstMoveNumber_;
+        if (row < 0 || row >= moveTable_->rowCount()) {
+            return;
+        }
+        const MoveRecord *whiteMove = nullptr;
+        const MoveRecord *blackMove = nullptr;
+        for (const MoveRecord &record : moveHistoryRecords_) {
+            if (moveNumberForPly(record.ply) != moveNumber) {
+                continue;
+            }
+            if ((record.ply % 2) == 1) {
+                whiteMove = &record;
+            } else {
+                blackMove = &record;
+            }
+        }
+        setMoveTableItem(row, 1,
+                         whiteMove == nullptr
+                             ? QString() : moveCellText(*whiteMove),
+                         Qt::AlignLeft | Qt::AlignVCenter);
+        setMoveTableItem(row, 2,
+                         blackMove == nullptr
+                             ? QString() : moveCellText(*blackMove),
+                         Qt::AlignLeft | Qt::AlignVCenter);
+    }
+
+    void setMoveHistoryRecord(const MoveRecord &record)
+    {
+        const int moveNumber = moveNumberForPly(record.ply);
+        const int row = moveNumber - moveTableFirstMoveNumber_;
+        if (row < 0 || row >= moveTable_->rowCount()) {
+            return;
+        }
+        setMoveTableItem(row, (record.ply % 2) == 1 ? 1 : 2,
+                         moveCellText(record),
+                         Qt::AlignLeft | Qt::AlignVCenter);
+    }
+
+    void scrollMoveHistoryToEnd()
+    {
+        if (QScrollBar *bar = moveTable_->verticalScrollBar()) {
+            bar->setValue(bar->maximum());
+        }
+    }
+
+    void updateMoveHistoryTable(const MoveRecord &record,
+                                const MoveRecord *trimmedRecord)
+    {
+        if (moveTable_ == nullptr || moveHistoryRecords_.isEmpty()) {
+            return;
+        }
+        const int firstMoveNumber =
+            moveNumberForPly(moveHistoryRecords_.first().ply);
+        const int appendedMoveNumber = moveNumberForPly(record.ply);
+
+        if (moveTable_->rowCount() == 0) {
+            moveTableFirstMoveNumber_ = firstMoveNumber;
+        } else if (moveTableFirstMoveNumber_ > firstMoveNumber ||
+                   appendedMoveNumber < moveTableFirstMoveNumber_) {
+            renderMoveHistoryTable();
+            return;
+        }
+
+        while (moveTable_->rowCount() != 0 &&
+               moveTableFirstMoveNumber_ < firstMoveNumber) {
+            moveTable_->removeRow(0);
+            ++moveTableFirstMoveNumber_;
+        }
+        if (moveTable_->rowCount() == 0) {
+            moveTableFirstMoveNumber_ = firstMoveNumber;
+        }
+
+        const int requiredRows =
+            appendedMoveNumber - moveTableFirstMoveNumber_ + 1;
+        while (moveTable_->rowCount() < requiredRows) {
+            const int row = moveTable_->rowCount();
+
+            moveTable_->insertRow(row);
+            initializeMoveHistoryRow(row,
+                                     moveTableFirstMoveNumber_ + row);
+        }
+        if (trimmedRecord != nullptr) {
+            syncMoveHistoryRow(moveNumberForPly(trimmedRecord->ply));
+        }
+        setMoveHistoryRecord(record);
+        scrollMoveHistoryToEnd();
+    }
+
     void renderMoveHistoryTable()
     {
         if (moveTable_ == nullptr) {
@@ -5600,53 +6622,33 @@ private:
         }
         if (moveHistoryRecords_.isEmpty()) {
             moveTable_->setRowCount(0);
+            moveTableFirstMoveNumber_ = 0;
             return;
         }
 
-        QHash<int, MoveRecord> whiteMoves;
-        QHash<int, MoveRecord> blackMoves;
-        int firstMoveNumber = (moveHistoryRecords_.first().ply + 1) / 2;
+        int firstMoveNumber = moveNumberForPly(moveHistoryRecords_.first().ply);
         int lastMoveNumber = firstMoveNumber;
 
         for (const MoveRecord &record : moveHistoryRecords_) {
-            const int moveNumber = (record.ply + 1) / 2;
+            const int moveNumber = moveNumberForPly(record.ply);
             if (moveNumber < firstMoveNumber) {
                 firstMoveNumber = moveNumber;
             }
             if (moveNumber > lastMoveNumber) {
                 lastMoveNumber = moveNumber;
             }
-            if ((record.ply % 2) == 1) {
-                whiteMoves.insert(moveNumber, record);
-            } else {
-                blackMoves.insert(moveNumber, record);
-            }
         }
 
+        moveTableFirstMoveNumber_ = firstMoveNumber;
         moveTable_->setRowCount(lastMoveNumber - firstMoveNumber + 1);
-        const auto setItem = [this](int row, int col, const QString &text, Qt::Alignment align) {
-            auto *item = new QTableWidgetItem(text);
-            item->setFlags(Qt::ItemIsEnabled);
-            item->setTextAlignment(align);
-            moveTable_->setItem(row, col, item);
-        };
 
-        for (int moveNumber = firstMoveNumber;
-             moveNumber <= lastMoveNumber;
-             ++moveNumber) {
-            const MoveRecord whiteMove = whiteMoves.value(moveNumber);
-            const MoveRecord blackMove = blackMoves.value(moveNumber);
-            const int row = moveNumber - firstMoveNumber;
-            const QString number = moveNumber == 0
-                ? QString() : QStringLiteral("%1.").arg(moveNumber);
-            setItem(row, 0, number, Qt::AlignRight | Qt::AlignVCenter);
-            setItem(row, 1, moveCellText(whiteMove), Qt::AlignLeft | Qt::AlignVCenter);
-            setItem(row, 2, moveCellText(blackMove), Qt::AlignLeft | Qt::AlignVCenter);
-            moveTable_->setRowHeight(row, 18);
+        for (int row = 0; row < moveTable_->rowCount(); ++row) {
+            initializeMoveHistoryRow(row, firstMoveNumber + row);
         }
-        if (QScrollBar *bar = moveTable_->verticalScrollBar()) {
-            bar->setValue(bar->maximum());
+        for (const MoveRecord &record : moveHistoryRecords_) {
+            setMoveHistoryRecord(record);
         }
+        scrollMoveHistoryToEnd();
     }
 
     void appendChat(const QString &sender, const QString &text,
@@ -5665,8 +6667,12 @@ private:
 
     void appendControlEvent(bool local, const QString &event)
     {
+        const bool terminal =
+            event == QString::fromLatin1(NETCHESSZX_UI_EVENT_DRAW_AGREED) ||
+            event == QString::fromLatin1(NETCHESSZX_UI_EVENT_RESIGNATION_WON) ||
+            event == QString::fromLatin1(NETCHESSZX_UI_EVENT_RESIGNATION_LOST);
         appendChat(local ? pcChatName() : opponentChatName(), event,
-                   event == QStringLiteral("DRAW") ||
+                   terminal || event == QStringLiteral("DRAW") ||
                        event == QStringLiteral("RESIGN"));
     }
 
@@ -5697,29 +6703,46 @@ private:
     QRadioButton *hostBlackRadio_ = nullptr;
     QLabel *hostCaptionLabel_ = nullptr;
     QLabel *roomCaptionLabel_ = nullptr;
+    QPushButton *drawButton_ = nullptr;
+    QPushButton *takebackButton_ = nullptr;
+    QPushButton *resetIconButton_ = nullptr;
     QLineEdit *hostEdit_ = nullptr;
     QAction *directIpHistoryAction_ = nullptr;
     QMenu *directIpHistoryMenu_ = nullptr;
     QStringList directIpHistory_;
     QLineEdit *roomEdit_ = nullptr;
-    QCheckBox *showHintsCheck_ = nullptr;
+    ClientPreferences prefs_;
+    bool prefsApplied_ = false;
+    QToolButton *engineButton_ = nullptr;
+    HelpWindow *helpWindow_ = nullptr;
+    EnginePlayer engine_;
+    QString engineRequestedFen_;
+    // The answer waiting out Preferences > Engine > Pause before each move.
+    QTimer engineMoveTimer_;
+    QString engineAnswerFen_;
+    QString engineAnswerMove_;
+    int engineRestarts_ = 0;
+    // Position the peer keeps rejecting and how many times it did.
+    QString engineRejectedFen_;
+    int engineMoveRejections_ = 0;
     QSpinBox *portSpin_ = nullptr;
     QPushButton *connectButton_ = nullptr;
     QPushButton *startGameButton_ = nullptr;
+    QPushButton *gameStatsButton_ = nullptr;
+    std::function<void()> showGameStatsPanel_;
     QPushButton *resetButton_ = nullptr;
     QPushButton *restoreButton_ = nullptr;
-    QLineEdit *moveEdit_ = nullptr;
-    QPushButton *flipBoardButton_ = nullptr;
-    QLineEdit *chatEdit_ = nullptr;
+    CommandInputWidget *chatEdit_ = nullptr;
     QPushButton *chatButton_ = nullptr;
     QPlainTextEdit *chatLogEdit_ = nullptr;
     QLabel *turnLabel_ = nullptr;
-    QLabel *statusLabel_ = nullptr;
     QLabel *selectedLabel_ = nullptr;
     QLabel *statusStateLabel_ = nullptr;
     QLabel *statusContextLabel_ = nullptr;
     QLabel *gameClockLabel_ = nullptr;
     QLabel *moveClockLabel_ = nullptr;
+    QWidget *statusBarContents_ = nullptr;
+    QHBoxLayout *statusBarLayout_ = nullptr;
     QLabel *logTitleLabel_ = nullptr;
     QStackedWidget *logStack_ = nullptr;
     QTableWidget *moveTable_ = nullptr;
@@ -5729,22 +6752,16 @@ private:
     QTextEdit *logEdit_ = nullptr;
     QTimer *clockTimer_ = nullptr;
     QTimer *directConnectRetryTimer_ = nullptr;
-    QLabel *fileLabelsTop_[8] = {};
-    QLabel *fileLabelsBottom_[8] = {};
-    QLabel *rankLabelsLeft_[8] = {};
-    QLabel *rankLabelsRight_[8] = {};
-    QPushButton *squares_[8][8] = {};
-    QString squareStyleCache_[8][8];
     char board_[8][8] = {};
     QString mqttRoom_;
     QString statusMessage_;
+    QString gameResult_;
+    game_stats_t gameStats_ = {};
     QString lastSocketError_;
     QString lastMove_;
-    QStringList chatInputHistory_;
     QStringList logLines_;
     QVector<MoveRecord> moveHistoryRecords_;
     TakebackSnapshot takebackSnapshot_;
-    QStringList legalTargets_;
     QElapsedTimer gameTimer_;
     QElapsedTimer moveTimer_;
     QElapsedTimer linkWatch_;
@@ -5752,36 +6769,46 @@ private:
     qint64 gameTimerOffsetMs_ = 0;
     qint64 moveTimerOffsetMs_ = 0;
     int nextPly_ = 1;
-    int selectedRow_ = -1;
-    int selectedCol_ = -1;
-    int chatInputHistoryIndex_ = 0;
-    int targetRow_ = -1;
-    int targetCol_ = -1;
-    int feedbackRow_ = -1;
-    int feedbackCol_ = -1;
-    int feedbackGeneration_ = 0;
-    int pieceFlashGeneration_ = 0;
-    int pieceRevealGeneration_ = 0;
+    int moveTableFirstMoveNumber_ = 0;
     int gameGeneration_ = 0;
     int directConnectRetryCount_ = 0;
     uint8_t directNextLinkId_ = 0u;
     uint8_t directPrimaryLinkId_ = SESSION_LINK_NONE;
     uint8_t directDecisionRequestId_ = 0u;
     uint8_t directDecisionControl_ = 0u;
+    uint8_t peerPlatform_ = NETCHESS_PLAT_UNKNOWN;
+    QString peerName_;
+    QString moveHeaderWhite_ = QStringLiteral("WHITE");
+    QString moveHeaderBlack_ = QStringLiteral("BLACK");
     quint16 mqttSessionId_ = 0;
     quint64 mqttClientNonce_ = QRandomGenerator::global()->generate64();
-    bool feedbackOn_ = false;
     bool mqttSubscribed_ = false;
     bool mqttSideReady_ = false;
-    bool directSessionInitialized_ = false;
-    bool mqttSessionInitialized_ = false;
     bool mqttSessionLinked_ = false;
     bool directSessionReady_ = false;
+    bool localMachSent_ = false;
+    bool engineAnnounced_ = false;
+    QTimer engineAnnounceTimer_;
+    int engineAnnounceAttempts_ = 0;
     uint8_t directUiBusy_ = 0u;
     bool directStartTransitionApplied_ = false;
     bool directLocalResignPending_ = false;
-    bool directResignRestartPending_ = false;
     bool resetPromptOpen_ = false;
+    // Last peer request answered here, replayed to its crossing retries for
+    // longer than one 2.5 s retry period while the position is unchanged.
+    struct AnsweredRequest {
+        uint8_t control = 0u;
+        uint16_t value = 0u;
+        uint8_t decision = 0u;
+        int ply = 0;
+        QElapsedTimer at;
+    };
+    static constexpr qint64 kAnswerReplayMs = 3000;
+    AnsweredRequest lastAnswer_;
+    // Set while a replayed answer is submitted: a replayed accepted RESET
+    // re-ACKs a retry of the RESET that already started this game (still at
+    // ply 1), so the game is not restarted again.
+    bool replayingAnswer_ = false;
     bool pcTurn_ = false;
     bool pcIsHost_ = false;
     bool ignoreNextDisconnect_ = false;
@@ -5789,34 +6816,7 @@ private:
     bool directConnectRetryActive_ = false;
     bool hostPlaysWhite_ = true;
     bool pcPlaysWhite_ = false;
-    bool coordinatesInitialized_ = false;
-    bool lastCoordinatePcWhite_ = false;
-    void applyBoardTexture() {
-        const QString tex = boardCombo_ ? boardCombo_->currentData().toString() : QString();
-        PieceRenderer::setBoardTexture(tex);
-        QSettings s;
-        s.setValue("appearance/board", tex);
-        if (boardFrame_) {
-            boardFrame_->setStyleSheet(
-                "QWidget#boardFrame { background:#101010; border:1px solid #e6e6e2; }");
-        }
-        refreshBoard();
-    }
-
-    void applyPieceSet() {
-        const QString set = pieceCombo_ ? pieceCombo_->currentData().toString() : QString();
-        PieceRenderer::setPieceSet(set);
-        QSettings s;
-        s.setValue("appearance/pieces", set);
-        refreshBoard();
-    }
-
-    QWidget *boardFrame_ = nullptr;
-    QComboBox *boardCombo_ = nullptr;
-    QComboBox *pieceCombo_ = nullptr;
-    bool boardWhiteAtBottom_ = false;
-    bool boardOrientationManual_ = false;
-    bool boardPiecesVisible_ = false;
+    BoardWidget *boardWidget_ = nullptr;
     bool showingMoveHistory_ = true;
     bool gameOver_ = false;
     bool gameCheck_ = false;
@@ -5854,9 +6854,6 @@ void MainWindow::setWindowIcon(const QIcon &icon)
 void MainWindow::showNormal()
 {
     impl_->showNormal();
-#ifdef Q_OS_MACOS
-    applyMacWindowChrome(impl_.get(), QColor(QStringLiteral("#1b1b25")));
-#endif
 }
 
 #ifdef NETCHESSZX_PC_MQTT_TX_FAILURE_TEST
@@ -5882,11 +6879,40 @@ void MainWindow::testFeedMqtt(const QByteArray &suffix,
 {
     impl_->testFeedMqtt(suffix, payload, retained);
 }
+bool MainWindow::testBeginMqttRestore()
+{
+    return impl_->testBeginMqttRestore();
+}
+bool MainWindow::testRestoreUiIdle() const
+{
+    return impl_->testRestoreUiIdle();
+}
 void MainWindow::testSetMqttWriteFailure(bool enabled)
 {
     impl_->testSetMqttWriteFailure(enabled);
 }
 bool MainWindow::testSessionReady() const { return impl_->testSessionReady(); }
+QString MainWindow::testChatLogText() const { return impl_->testChatLogText(); }
+QString MainWindow::testChatDraft() const { return impl_->testChatDraft(); }
+void MainWindow::testSetChatDraft(const QString &text) { impl_->testSetChatDraft(text); }
+QString MainWindow::testStatusContextText() const
+{
+    return impl_->testStatusContextText();
+}
+bool MainWindow::testStatusBarProjection() { return impl_->testStatusBarProjection(); }
+bool MainWindow::testBotIdentity() { return impl_->testBotIdentity(); }
+void MainWindow::testSetPlayerName(const QString &name)
+{
+    impl_->testSetPlayerName(name);
+}
+QStringList MainWindow::testMoveHeaderLabels() const
+{
+    return impl_->testMoveHeaderLabels();
+}
+bool MainWindow::testStatusBarAligned()
+{
+    return impl_->testStatusBarAligned();
+}
 bool MainWindow::testDisconnectButtonAvailable() const
 {
     return impl_->testDisconnectButtonAvailable();
@@ -5943,8 +6969,33 @@ bool MainWindow::testResignRestartUiProjection()
 {
     return impl_->testResignRestartUiProjection();
 }
+
+bool MainWindow::testGameStatsProjection()
+{
+    return impl_->testGameStatsProjection();
+}
 bool MainWindow::testRestoredMoveProjection()
 {
     return impl_->testRestoredMoveProjection();
+}
+bool MainWindow::testSessionEndPresentation()
+{
+    return impl_->testSessionEndPresentation();
+}
+bool MainWindow::testCancelPendingPieceFlash()
+{
+    return impl_->testCancelPendingPieceFlash();
+}
+bool MainWindow::testClickDrawButton()
+{
+    return impl_->testClickDrawButton();
+}
+QString MainWindow::testTurnLabelText() const
+{
+    return impl_->testTurnLabelText();
+}
+bool MainWindow::testEngineAnnounceKeepsRetrying()
+{
+    return impl_->testEngineAnnounceKeepsRetrying();
 }
 #endif

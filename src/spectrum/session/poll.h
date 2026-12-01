@@ -9,7 +9,6 @@
 #define NETCHESSZX_SESSION_POLL_NONE 0u
 #define NETCHESSZX_SESSION_POLL_EVENT 1u
 #define NETCHESSZX_SESSION_POLL_DISCONNECTED 2u
-#define NETCHESSZX_SESSION_POLL_PEER_LOST 3u
 
 typedef struct netchesszx_session_poll_result {
     netchesszx_session_event_t event;

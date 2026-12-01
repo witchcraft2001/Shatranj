@@ -3,9 +3,6 @@
 #include "spectrum/overlay/overlay_api.h"
 #include "spectrum/overlay/overlay.h"
 #include "spectrum/ui/render.h"
-#ifdef NETCHESSZX_SPRINTER
-#include "sprinter/ui_sprinter.h"
-#endif
 
 /* Grid geometry mirrors fileui_ovl.c. Navigation runs fully resident so a
    cursor move never reloads the FILEUI overlay from SD (network polling
@@ -32,8 +29,8 @@ static uint8_t fileui_exec(uint8_t entry, uint8_t mode)
 
     ctx[SPECTRUM_OVL_CTX_FILEUI_KEY] = mode;
     ctx[SPECTRUM_OVL_CTX_FILEUI_SEL] = fileui_sel;
-    ctx[SPECTRUM_OVL_CTX_FILEUI_NAME_LO] = (uint8_t)name_ptr;
-    ctx[SPECTRUM_OVL_CTX_FILEUI_NAME_HI] = (uint8_t)(name_ptr >> 8);
+    SPECTRUM_OVL_CTX_SET16(SPECTRUM_OVL_CTX_FILEUI_NAME_LO,
+                           SPECTRUM_OVL_CTX_FILEUI_NAME_HI, name_ptr);
     if (!spectrum_overlay_exec_cached(SPECTRUM_OVL_FILEUI, entry)) {
         return SPECTRUM_FILEUI_ACT_FAIL;
     }
@@ -66,17 +63,6 @@ uint8_t spectrum_fileui_send_key(uint8_t key)
     } else if ((key == FILEUI_KEY_DOWN || key == 'a') &&
                sel != (uint8_t)(FILEUI_SLOTS - 1u)) {
         ++sel;
-#ifdef NETCHESSZX_SPRINTER
-    } else if (key == 0x83u || key == 0x84u || key == 's' || key == 'S' ||
-               key == 'e' || key == 'E') {
-        if (fileui_exec(SPECTRUM_OVL_FILEUI_PICK, 0u) == 1u) {
-            if (key == 0x84u || key == 's' || key == 'S') return SPECTRUM_FILEUI_ACT_OVERWRITE;
-            return SPECTRUM_FILEUI_ACT_ERASE;
-        }
-        return SPECTRUM_FILEUI_ACT_NONE;
-    } else if (key == 13u || key == ' ') {
-        return fileui_exec(SPECTRUM_OVL_FILEUI_PICK, 0u);
-#else
     } else if (key == 13u || key == ' ' || key == 'e' || key == 'E') {
         saved = (uint8_t)(sel < spectrum_fileui_count);
         if ((key == 'e' || key == 'E') && !saved) {
@@ -84,49 +70,23 @@ uint8_t spectrum_fileui_send_key(uint8_t key)
         }
         picked = fileui_exec(SPECTRUM_OVL_FILEUI_PICK, 0u);
         if (picked == 1u) {
-#if defined(NETCHESSZX_SPRINTER)
-            /* Sprinter only, and preprocessor-split rather than rewritten in
-             * place precisely so ZX/Next keep byte-identical artifacts (the
-             * S8 plan's own rule for touching a shared file). sccz80 -- the
-             * z88dk classic compiler this port uses, unlike ZX/Next's SDCC --
-             * miscompiles a conditional expression whose CONDITION contains
-             * && or ||: it computes the result into HL and then tests the
-             * carry flag, which the computation left clear, so the false
-             * branch always wins. Here that turned every ERASE pick into a
-             * LOAD. Hoisting the || into a variable leaves a plain value as
-             * the ternary's condition, which compiles correctly.
-             * tools/check_sccz80_codegen.py is the gate for the whole class;
-             * see its header for the emitted-code signature. */
-            {
-                uint8_t erase = (uint8_t)(key == 'e' || key == 'E');
-
-                return erase ? SPECTRUM_FILEUI_ACT_ERASE
-                             : SPECTRUM_FILEUI_ACT_LOAD;
-            }
-#else
             return (key == 'e' || key == 'E') ? SPECTRUM_FILEUI_ACT_ERASE
                                               : SPECTRUM_FILEUI_ACT_LOAD;
-#endif
         }
         if (picked == 2u) {
             return SPECTRUM_FILEUI_ACT_SAVE;
         }
         return SPECTRUM_FILEUI_ACT_NONE;
-#endif
     } else {
         return SPECTRUM_FILEUI_ACT_NONE;
     }
 
     if (sel != prev) {
         fileui_sel = sel;
-#ifdef NETCHESSZX_SPRINTER
-        (void)fileui_exec(SPRINTER_FILEUI_FOCUS, prev);
-#else
         /* Attr-only repaint (taboption-style inversion), fully
            resident: no overlay reload, no flicker. */
         spectrum_render_fileui_select(prev);
         spectrum_render_fileui_select((uint16_t)(1u << 8) | sel);
-#endif
     }
     return SPECTRUM_FILEUI_ACT_NONE;
 }

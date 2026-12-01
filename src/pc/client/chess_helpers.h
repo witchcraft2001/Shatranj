@@ -14,6 +14,8 @@ struct CompactRulesState {
 namespace ChessHelpers {
 
 int8_t compactPieceFromAscii(char piece);
+char asciiPieceFromCompact(int8_t piece);
+void asciiBoardFromCompact(const int8_t compact[64], char ascii[64]);
 
 QString squareName(int row, int col);
 
@@ -26,6 +28,10 @@ QString sanPieceLetter(char piece);
 bool isMoveSyntaxOk(const QString &move);
 bool isMqttRoomSyntaxOk(const QString &room);
 bool isDirectIpSyntaxOk(const QString &host);
+
+// UCI bridge: FEN for the engine and its "bestmove" reply.
+QString fenFromCompact(const CompactRulesState &state, int fullmove);
+QString uciBestMove(const QByteArray &line);
 
 } // namespace ChessHelpers
 

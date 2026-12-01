@@ -9,7 +9,6 @@
 #define SPECTRUM_FILEUI_ACT_LOAD 1u
 #define SPECTRUM_FILEUI_ACT_SAVE 2u
 #define SPECTRUM_FILEUI_ACT_ERASE 3u
-#define SPECTRUM_FILEUI_ACT_OVERWRITE 4u
 #define SPECTRUM_FILEUI_ACT_FAIL 0xffu
 
 uint8_t spectrum_fileui_open_render(void);

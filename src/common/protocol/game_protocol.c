@@ -1,8 +1,6 @@
 #include "common/protocol/game_protocol.h"
 #include "common/protocol/game_protocol_internal.h"
 
-#include <string.h>
-
 #ifdef NETCHESSZX_SDCC_IY
 #define NETCHESSZX_FASTCALL __z88dk_fastcall
 #else
@@ -16,6 +14,7 @@ const char NETCHESS_PROTO_CHAT_PREFIX[] = "CHAT ";
 const char NETCHESS_PROTO_DRAW[] = "DRAW";
 const char NETCHESS_PROTO_CANCEL_DRAW[] = "CANCEL DRAW";
 const char NETCHESS_PROTO_CANCEL_RESET[] = "CANCEL RESET";
+const char NETCHESS_PROTO_CANCEL_TAKEBACK_PREFIX[] = "CANCEL TAKEBACK ";
 const char NETCHESS_PROTO_ACK_RESIGN[] = "ACK RESIGN";
 const char NETCHESS_PROTO_GAME_START[] = "GAME START";
 const char NETCHESS_PROTO_NACK_RESET[] = "NACK RESET";
@@ -41,6 +40,13 @@ const char *netchess_after_prefix(const char *text, const char *prefix)
         }
     }
     return text;
+}
+
+unsigned char netchess_text_is(const char *text, const char *token)
+{
+    const char *tail = netchess_after_prefix(text, token);
+
+    return (unsigned char)(tail != 0 && *tail == '\0');
 }
 #endif
 
@@ -150,15 +156,23 @@ uint8_t netchess_proto_parse_move(const char *rx,
 
     if (notation_cap != 0u) {
         notation[0] = '\0';
-        if (*p == ' ') {
-            ++p;
+    }
+    if (*p == ' ') {
+        ++p;
+        if (*p == '\0') {
+            return 0u;
+        }
+        if (notation_cap != 0u) {
             proto_copy_token(&p, notation, notation_cap);
             if (notation[0] >= '0' && notation[0] <= '9') {
                 notation[0] = '\0';
             }
         }
+        while (*p != '\0' && *p != ' ') {
+            ++p;
+        }
     }
-    return 1u;
+    return (uint8_t)(*p == '\0');
 }
 
 uint8_t netchess_proto_parse_chat(const char *rx,
