@@ -146,20 +146,19 @@ static uint8_t send_restore(const char *wire)
 {
     char request[] = NETCHESS_PROTO_RESTORE_RQ;
 
-    if (!spectrum_link_send_text(request)) {
-        if (net_send_busy) {
-            file_notice("Link busy - try again", 1u);
-        } else {
-            char reason[] = "Link down";
+    uint8_t sent = spectrum_link_send_text(request);
 
-            net_drop(reason);
-        }
+    if (!sent && !net_send_busy) {
+        char reason[] = "Link down";
+
+        net_drop(reason);
         return 0u;
     }
     memcpy(saveload_b64_pending, wire, NETCHESSZX_SAVE_WIRE_B64_SIZE);
     sprinter_stj_pending = 1u;
     restore_rx_mask = RESTORE_TX_PENDING;
-    control_retry_count = 0u;
+    control_retry_count = sent ? 0u : SPRINTER_REQUEST_UNSENT;
+    sprinter_decision_frame = frame_ticks;
     pending_retry_timer = SPRINTER_RETRY_TICKS;
     file_notice("Sending saved game", 0u);
     return 1u;
@@ -268,12 +267,15 @@ void sprinter_net_restore_event(uint8_t event, const char *payload)
             (void)spectrum_link_send_text(NETCHESS_PROTO_RESTORE_RN);
             return;
         }
+        sprinter_decision_frame = frame_ticks;
         restore_prompt_pending = 1u;
         file_notice("Load from opponent? Y/N", 1u);
     } else if (event == NETCHESSZX_SESSION_EVENT_RESTORE_RY) {
         /* Our own pending RQ was accepted -- start sending chunks. A
            stray RY with nothing of ours pending is ignored. */
-        if ((restore_rx_mask & RESTORE_TX_PENDING) != 0u) {
+        if (restore_rx_mask == RESTORE_TX_PENDING &&
+            control_retry_count != SPRINTER_REQUEST_UNSENT &&
+            (uint16_t)(frame_ticks - sprinter_decision_frame) < SPRINTER_DECISION_FRAMES) {
             restore_rx_mask = RESTORE_TX_AWAIT_ACK;
             arm_retry();
             if (!restore_send_chunks()) {
@@ -324,8 +326,13 @@ void sprinter_net_restore_event(uint8_t event, const char *payload)
                ignored. */
             return;
         }
-        memcpy(saveload_b64_pending + (chunk == 0u ? 0u : 30u), payload + 5,
-               30);
+        if ((restore_chunk_have & (1u << chunk)) != 0u &&
+            memcmp(saveload_b64_pending + (chunk == 0u ? 0u : 30u), payload + 5, 30)) {
+            (void)spectrum_link_send_text(NETCHESS_PROTO_RESTORE_RN);
+            restore_net_clear();
+            return;
+        }
+        memcpy(saveload_b64_pending + (chunk == 0u ? 0u : 30u), payload + 5, 30);
         restore_chunk_have = (unsigned char)(restore_chunk_have |
                                              (1u << chunk));
         if (restore_chunk_have != 3u) {

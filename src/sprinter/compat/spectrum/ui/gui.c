@@ -906,6 +906,7 @@ void spectrum_gui_redraw_board_squares(void)
     }
 }
 
+#if !defined(NETCHESSZX_SPRINTER)
 static void spectrum_gui_redraw_board_flip_squares(void)
 {
     uint8_t pass;
@@ -922,6 +923,7 @@ static void spectrum_gui_redraw_board_flip_squares(void)
         }
     }
 }
+#endif
 
 #if !defined(NETCHESSZX_SPRINTER)
 /* S9 budget valve: gui.c's OWN cursor/selection model, unreachable on this
@@ -1142,6 +1144,7 @@ void spectrum_gui_draw_board(void)
 }
 #endif /* !NETCHESSZX_SPRINTER */
 
+#if !defined(NETCHESSZX_SPRINTER)
 void spectrum_gui_redraw_board_view(void)
 {
     spectrum_render_board_coords();
@@ -1149,6 +1152,7 @@ void spectrum_gui_redraw_board_view(void)
     board_coords_dirty = 0u;
     spectrum_gui_redraw_board_flip_squares();
 }
+#endif
 
 void spectrum_gui_restore_board_area(void)
 {

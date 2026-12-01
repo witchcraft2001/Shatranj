@@ -162,6 +162,8 @@ uint8_t netchesszx_session_poll(netchesszx_session_ping_t *ping,
     out->retained = retained;
     if (is_mqtt && (out->event == NETCHESSZX_SESSION_EVENT_MOVE
 #ifdef NETCHESSZX_SPRINTER
+        || (out->event >= NETCHESSZX_SESSION_EVENT_CANCEL_RESET &&
+            out->event <= NETCHESSZX_SESSION_EVENT_CANCEL_TAKEBACK)
         || (out->event >= NETCHESSZX_SESSION_EVENT_RESTORE_RQ &&
             out->event <= NETCHESSZX_SESSION_EVENT_RESTORE_RA)
 #endif

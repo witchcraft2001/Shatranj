@@ -1,5 +1,5 @@
 // Real Qt Direct adapter over TCP, for the Sprinter/MAME acceptance run.
-#include "pc/client/direct_session_adapter.h"
+#include "pc/client/desktop_session_adapter.h"
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QThread>
@@ -26,15 +26,15 @@ int main(int argc, char **argv) {
         socket.abort(); QThread::msleep(200);
     }
     if (socket.state()!=QAbstractSocket::ConnectedState) return 2;
-    DirectSessionAdapter adapter;
-    if (!adapter.init(asHost ? SESSION_ROLE_HOST : SESSION_ROLE_GUEST,SESSION_COLOR_WHITE)) return 3;
+    DesktopSessionAdapter adapter;
+    if (!adapter.initDirect(asHost ? SESSION_ROLE_HOST : SESSION_ROLE_GUEST,SESSION_COLOR_WHITE)) return 3;
     adapter.enqueueLinkUp(1);
     std::array<qint64,SESSION_TIMER_COUNT> timers{};
     bool started=false, moveAck=false, duplicateSent=false;
     qint64 moveAt = 0;
     qint64 end=clock.elapsed()+25000;
     while(clock.elapsed()<end) {
-        DirectActionBatch batch;
+        DesktopActionBatch batch;
         while(adapter.takeNextBatch(&batch)) {
             for(uint8_t i=0;i<batch.count;++i) {
                 const auto &owned=batch.actions[i]; const auto &a=owned.action;
@@ -73,7 +73,7 @@ int main(int argc, char **argv) {
                 // A repeat HELLO after a move must neither reset nor re-handshake.
                 socket.write("HELLO DIRECT GUEST\n");socket.flush();duplicateSent=true;
             } else if(duplicateSent && line.startsWith("HELLO ")) return 7;
-            adapter.enqueueRx(1,line);
+            adapter.enqueueDirectRx(1,line);
         }
         for(uint8_t i=0;i<SESSION_TIMER_COUNT;++i)if(timers[i] && clock.elapsed()>=timers[i]) {
             timers[i]=0;adapter.enqueueTimeout(i);

@@ -163,7 +163,6 @@ COLD_THUNK_SYMBOLS = [
     "spectrum_gui_set_turn_label",
     "spectrum_gui_set_board_view",
     "spectrum_gui_is_board_flipped",
-    "spectrum_gui_redraw_board_view",
     "spectrum_gui_restore_board_area",
     "spectrum_gui_show_fileui",
     "spectrum_gui_fileui_visible",
@@ -265,6 +264,25 @@ STJ_PAGE_ENTRIES = {
     "sprinter_net_restore_event": 0xC00F, "sprinter_capture_save": 0xC012,
     "sprinter_resume_snapshot": 0xC015,
     "spectrum_render_fileui_frame": 0xC018, "spectrum_render_ikkle_at": 0xC01B,
+    "video_clear_both_buffers": 0xC01E,
+    "render_banner": 0xC021,
+    "render_coord_labels": 0xC024,
+    "render_status_clock": 0xC027,
+    "render_status_text": 0xC02A,
+    "spectrum_render_clock": 0xC02D,
+    "spectrum_render_game_timer_clear": 0xC030,
+    "spectrum_render_game_timer_char": 0xC033,
+    "spectrum_render_menu_timer_char": 0xC036,
+    "spectrum_render_turn_label": 0xC039,
+    "spectrum_render_status": 0xC03C,
+    "spectrum_render_status_error": 0xC03F,
+    "spectrum_render_connection": 0xC042,
+    "spectrum_render_moves": 0xC045,
+    "spectrum_render_move_at": 0xC048,
+    "spectrum_render_moves_scroll": 0xC04B,
+    "spectrum_render_chat": 0xC04E,
+    "spectrum_render_chat_at": 0xC051,
+    "spectrum_render_chat_scroll": 0xC054,
 }
 RECOVERY_PAGE_ENTRIES = {
     "sprinter_recovery_io": 0xC000, "sprinter_resume_tick": 0xC003,
@@ -668,9 +686,10 @@ def self_test() -> None:
         raise SystemExit("[ERR] cold-thunks self-test: wrong entry-table count")
     if "PUBLIC _render_board_full" not in thunks:
         raise SystemExit("[ERR] cold-thunks self-test: underscored name missing")
-    # The two halves must agree on where entry 0 is.
-    if f"ld hl,${COLD_ENTRY_BASE:04X}" not in thunks:
-        raise SystemExit("[ERR] cold-thunks self-test: first stub misaddressed")
+    # Entry 0 now dispatches to FILE. Its reserved cold-table slot
+    # still holds the same address for all following entries.
+    if "ld hl,$001E   ; cold entry 0" not in thunks:
+        raise SystemExit("[ERR] cold-thunks self-test: first FILE stub misaddressed")
     if f"; ${COLD_ENTRY_BASE:04X}" not in table:
         raise SystemExit("[ERR] cold-thunks self-test: first entry misaddressed")
 
@@ -712,7 +731,7 @@ def self_test() -> None:
             )
 
         outside = dict(symbols)
-        outside[COLD_THUNK_SYMBOLS[0]] = 0x7000
+        outside["net_poll_once"] = 0x7000
         try:
             verify(outside, COLD_THUNK_SYMBOLS)
         except ColdThunksError as exc:

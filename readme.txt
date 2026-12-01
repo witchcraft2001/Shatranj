@@ -121,12 +121,13 @@ local checkpoint is available. Press Y or the select button to return
 directly to the saved board. Press N or the back button to open Network
 Setup. Press Esc there to start a new local game.
 
-For Direct or MQTT, reconnect as Host with the same color. Once the
-guest is ready, the host can choose Y to offer the saved position.
-The guest confirms at Load from opponent?. Both players then continue
-from the saved position and clocks. The host has the saved move history.
-The host can cancel with N while waiting for the guest's decision.
-If either player declines, the usual start path is available.
+For Direct or MQTT, reconnect with the same roles, host color and
+connection settings. In Direct, use the host's address and port. In MQTT,
+use the same broker and room. Once the guest is ready, the host presses
+Y to offer the saved position. The guest presses Y at Load from opponent?.
+Both resume from the saved position and clocks. The host also restores
+the saved move history. A refusal or expiry allows a new game and keeps
+the checkpoint available for another recovery attempt.
 
 During a game
 -------------
@@ -144,6 +145,10 @@ Enter again. The same line also accepts these commands.
   /takeback   ask your opponent to take back the last move
   /resign     resign the game
 
+In network play, you have 60 seconds to answer a draw, takeback, reset
+or load request. Press N to withdraw your own request while waiting
+for an answer. After a load is accepted, wait for the transfer to finish.
+
 After the game
 --------------
 Press S after checkmate, stalemate, an agreed draw or resignation to
@@ -152,7 +157,9 @@ key to return to the final position. A loaded or recovered game's
 statistics start at the loaded position and are marked Partial sample.
 
 For a new network game, the host presses Y or selects RESET, and the
-guest accepts with Y. In a local game press Y or select RESET.
+guest accepts with Y. If the restart offer expires, the final position
+and Game Stats are still available. The host can offer another game.
+In a local game press Y or select RESET.
 
 Shatranj by M. Ignacio Monge Garcia
 Sprinter port by Dmitry Mikhalchenkov

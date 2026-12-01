@@ -17,6 +17,7 @@ static char offered_snapshot[NETCHESSZX_SAVE_WIRE_B64_SIZE];
 extern uint8_t gui_tick_last_frame, frame_counter;
 extern void handle_menu_action(uint8_t action);
 extern void restore_net_clear(void);
+extern uint8_t net_send_busy;
 extern void net_drop(const char *reason);
 
 static uint8_t deferred_host(void)
@@ -85,8 +86,13 @@ void sprinter_resume_tick(void)
     if (sprinter_resume_state == SPRINTER_RESUME_CANCEL_REQUEST) {
         if (restore_rx_mask & RESTORE_TX_PENDING) {
             char request[] = NETCHESS_PROTO_RESTORE_RN;
-            uint8_t sent = spectrum_link_send_text(request);
+            uint8_t sent = control_retry_count == SPRINTER_REQUEST_UNSENT ||
+                           spectrum_link_send_text(request);
 
+            if (!sent && net_send_busy) {
+                restore_rx_mask |= RESTORE_TX_WITHDRAW;
+                return;
+            }
             restore_net_clear();
             end_offer(sent);
             if (!sent) {

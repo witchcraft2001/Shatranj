@@ -4,10 +4,19 @@
 #include "spectrum/restore/restore.h"
 
 #define SPRINTER_RETRY_TICKS 120u
+#define SPRINTER_DECISION_FRAMES 3000u
+#define SPRINTER_REQUEST_UNSENT 255u
+
+extern volatile uint16_t frame_ticks;
+extern uint16_t sprinter_decision_frame;
 #define RESTORE_TX_PENDING 0x01u
 #define RESTORE_TX_AWAIT_ACK 0x02u
 #define RESTORE_RX_RECEIVE 0x04u
 #define RESTORE_RX_APPLIED 0x08u
+/* RN is queued while the transport is busy. Keep ownership of the exchange
+   and reject a crossed RY until RN has been handed off. */
+#define RESTORE_TX_WITHDRAW 0x10u
+#define RESTORE_PROMPT_DECLINING 2u
 #define RESTORE_IN_FLIGHT (RESTORE_TX_PENDING | RESTORE_TX_AWAIT_ACK | RESTORE_RX_RECEIVE)
 #define SPRINTER_RESTORE_BUSY() ((restore_rx_mask & RESTORE_IN_FLIGHT) || restore_prompt_pending)
 

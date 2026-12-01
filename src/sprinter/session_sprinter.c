@@ -258,6 +258,7 @@ void net_drop(const char *why);
    because net_give_up_pending, textually well above its definition, wants
    the same answer -- a prototype matters here beyond style: without one
    sccz80 assumes int and the notice line gets a truncated pointer. */
+extern uint8_t net_send_busy;
 void net_send_failed(void);
 static const char *net_link_down_why(void);
 
@@ -267,11 +268,16 @@ static const char *net_link_down_why(void);
 #define CONTROL_PENDING_RESET 1u
 #define CONTROL_PENDING_DRAW_SENT 2u
 #define CONTROL_PENDING_DRAW_INCOMING 3u
-#define CONTROL_PENDING_RESTART_INCOMING 4u
+#define CONTROL_PENDING_RESET_INCOMING 4u
+#define CONTROL_TAKEBACK 5u
+#define CONTROL_RESTORE 6u
+#define DRAW_ACCEPTED 1u
+#define DRAW_DECLINED 2u
 #define CONTROL_REPLY_RETRIES 5u
-/* The same 120-frame retry cadence, with a player's 60-second decision. */
-#define RESTART_REPLY_RETRIES 24u
-static unsigned char control_pending;
+static uint8_t control_pending, reset_accepted;
+static uint8_t withdrawal, withdrawal_attempts;
+static uint16_t withdrawal_ply, withdrawal_frame;
+static void menu_network(void);
 extern unsigned char control_retry_count;
 
 /* RESIGN can preempt a local MOVE and waits for its own acknowledgement. */
@@ -293,6 +299,7 @@ static uint8_t draw_agreed;
 
 static void resign_clear(void) {
     draw_agreed = 0u;
+    reset_accepted = 0u;
     resign_pending = 0u;
     game_over = 0u;
     resign_confirm = 0u;
@@ -319,6 +326,7 @@ static uint16_t takeback_pending_ply;
 static uint16_t last_accepted_takeback_ply;
 
 void takeback_clear(void) {
+    withdrawal = 0u;
     takeback_snapshot_ply = 0u;
     takeback_snapshot_local = 0u;
     takeback_pending_ply = 0u;
@@ -326,6 +334,9 @@ void takeback_clear(void) {
 }
 
 void takeback_snapshot_save(uint16_t ply, unsigned char local_move) {
+    withdrawal = 0u;
+    draw_agreed = 0u;
+    reset_accepted = 0u;
     takeback_snapshot_ply = ply;
     takeback_snapshot_local = local_move;
     last_accepted_takeback_ply = 0u;
@@ -350,11 +361,15 @@ void restore_net_clear(void) {
    (below) deliberately does NOT call this -- it has its own narrower guard,
    since a local RESIGN is the one action allowed to fire with a MOVE
    already in flight (docs/session-core-contract.md:264-270). */
-unsigned char net_op_busy(void) {
+static uint8_t net_play_busy(void) {
     return (unsigned char)((net_active && !net_peer_known) ||
         pending_local_ply != 0u ||
         control_pending != CONTROL_PENDING_NONE ||
         takeback_pending_ply != 0u || SPRINTER_RESTORE_BUSY() || resign_pending);
+}
+
+uint8_t net_op_busy(void) {
+    return net_play_busy() || (withdrawal && withdrawal_attempts <= CONTROL_REPLY_RETRIES);
 }
 
 /* S9 chat pass: a strictly narrower guard than net_op_busy above. CHAT is
@@ -576,7 +591,7 @@ void board_select_or_move(void) {
        are at the same keyboard, so there is no peer to wait for and no
        contract that applies. */
     if (net_active) {
-        if (net_op_busy()) {
+        if (net_play_busy()) {
             /* A previous move, a RESET/DRAW request, a takeback, or a
                RESTORE exchange is still in flight -- app.c's own
                send_local_move guard (control_pending, then
@@ -752,7 +767,6 @@ extern void about_open(void);
 extern unsigned char net_send_move_wire(uint16_t ply, const char *move);
 extern unsigned char net_send_nack_sync(const char *ply);
 extern void net_apply_pending_local_move(void);
-extern unsigned char net_send_takeback_wire(uint16_t ply);
 extern void apply_takeback_snapshot(void);
 extern void net_status_idle(void);
 
@@ -828,6 +842,7 @@ static void net_apply_reset(void) {
 
 static void net_apply_reset_ack(void) {
     net_apply_reset();
+    reset_accepted = 1u;
     if (!netchesszx_session_send_ack_reset()) {
         net_send_failed();
     }
@@ -840,19 +855,12 @@ void arm_retry(void) {
     pending_retry_timer = SPRINTER_RETRY_TICKS;
 }
 
-static void net_request_reset(const char *notice) {
-    control_pending = CONTROL_PENDING_RESET;
-    arm_retry();
-    spectrum_gui_notify_persistent(notice);
-    if (!spectrum_link_send_text(NETCHESS_PROTO_RESET)) {
-        net_send_failed();
-    }
-}
-
 static void net_draw_finish(void)
 {
+    pending_local_clear();
     control_pending_clear();
-    draw_agreed = 1u;
+    withdrawal = 0u;
+    draw_agreed = DRAW_ACCEPTED;
     sprinter_stats_event(SPRINTER_STATS_DRAW, 0u, 0, 0);
 }
 
@@ -942,108 +950,156 @@ unsigned char restore_send_chunks(void) {
     return net_send_restore_chunk(1u);
 }
 
-/* app.c's retry_pending_outgoing. S8 step 4 added the two control_pending
-   branches; step 5 added takeback (only ever retransmitted by the side
-   that SENT the request -- takeback_snapshot_local==1 -- an incoming
-   request awaiting our own y/n has nothing to retransmit, the peer is the
-   one on a timer); step 6 adds RESTORE the same way (RESTORE_TX_PENDING
-   retransmits RQ, RESTORE_TX_AWAIT_ACK retransmits both chunks -- an
-   incoming exchange, RESTORE_RX_RECEIVE, has nothing to retransmit
-   either, the sender drives it). This function is meant to grow, not be
-   replaced. Order matters only in that at most one branch can ever be
-   true at once (the one-operation-pending invariant, guarded at every
-   site that sets one of these). */
-static unsigned char retry_pending_outgoing(void) {
-    /* S9 local resign: checked first, ahead of pending_local_ply, matching
-       app.c's own retry_pending_outgoing (a resigned MOVE was preempted --
-       net_resign_request below clears pending_local_ply -- so the two can
-       never both be true, but resign's own priority is the contract's, not
-       an accident of ordering). */
-    if (resign_pending) {
-        return spectrum_link_send_text(NETCHESS_PROTO_RESIGN);
+static uint8_t send_takeback(uint16_t ply, uint8_t cancel) {
+    char payload[22];
+    char *tail = payload;
+
+    if (cancel) tail = spectrum_append_text(tail, "CANCEL ");
+    tail = spectrum_append_text(tail, NETCHESS_PROTO_TAKEBACK_PREFIX);
+    (void)spectrum_append_u16(tail, ply);
+    return spectrum_link_send_text(payload);
+}
+
+static uint8_t local_decision(void) {
+    if (control_pending == CONTROL_PENDING_RESET ||
+        control_pending == CONTROL_PENDING_DRAW_SENT) return control_pending;
+    if (takeback_pending_ply && takeback_snapshot_local) return CONTROL_TAKEBACK;
+    if (restore_rx_mask & RESTORE_TX_PENDING) return CONTROL_RESTORE;
+    return 0u;
+}
+
+static uint8_t send_decision(uint8_t kind) {
+    uint8_t sent;
+    if (kind == CONTROL_TAKEBACK) {
+        sent = send_takeback(takeback_pending_ply, 0u);
+    } else {
+        sent = spectrum_link_send_text(kind == CONTROL_RESTORE ? NETCHESS_PROTO_RESTORE_RQ :
+            (kind == CONTROL_PENDING_RESET ? NETCHESS_PROTO_RESET : NETCHESS_PROTO_DRAW));
     }
-    if (pending_local_ply != 0u) {
-        return net_send_move_wire(pending_local_ply, pending_local_move);
+    if (!sent) net_send_failed();
+    else if (control_retry_count == SPRINTER_REQUEST_UNSENT) {
+        sprinter_decision_frame = frame_ticks;
+        arm_retry();
     }
-    if (control_pending == CONTROL_PENDING_RESET) {
-        return spectrum_link_send_text(NETCHESS_PROTO_RESET);
+    return sent;
+}
+
+static void start_decision(uint8_t kind) {
+    withdrawal = 0u;
+    pending_retry_timer = SPRINTER_RETRY_TICKS;
+    control_retry_count = SPRINTER_REQUEST_UNSENT;
+    (void)send_decision(kind);
+}
+
+static uint8_t decision_expired(void) {
+    return (uint16_t)(frame_ticks - sprinter_decision_frame) >= SPRINTER_DECISION_FRAMES;
+}
+
+static void retry_withdrawal(void) {
+    if (!withdrawal || withdrawal_attempts > CONTROL_REPLY_RETRIES ||
+        (uint16_t)(frame_ticks - withdrawal_frame) < SPRINTER_RETRY_TICKS) return;
+    withdrawal_frame = frame_ticks;
+    if (!(withdrawal == CONTROL_TAKEBACK ? send_takeback(withdrawal_ply, 1u) :
+          spectrum_link_send_text(withdrawal == CONTROL_PENDING_RESET ?
+              NETCHESS_PROTO_CANCEL_RESET : NETCHESS_PROTO_CANCEL_DRAW))) {
+        if (!net_send_busy) net_send_failed();
+        return;
     }
-    if (control_pending == CONTROL_PENDING_DRAW_SENT) {
-        return spectrum_link_send_text(NETCHESS_PROTO_DRAW);
+    if (withdrawal_attempts++ == 0u) {
+        takeback_pending_ply = 0u;
+        control_pending_clear();
+        notify_info("Request cancelled");
     }
-    if (takeback_pending_ply != 0u && takeback_snapshot_local) {
-        return net_send_takeback_wire(takeback_pending_ply);
+}
+
+static void cancel_remote_control(uint8_t reset) {
+    uint8_t incoming = reset ? CONTROL_PENDING_RESET_INCOMING : CONTROL_PENDING_DRAW_INCOMING;
+    uint8_t matched = control_pending == incoming;
+    uint8_t accepted = reset_accepted;
+    uint8_t sent;
+
+    if (!reset) accepted = (uint8_t)(draw_agreed == DRAW_ACCEPTED);
+    if (matched) {
+        accepted = 0u;
+        control_pending_clear();
+        if (!reset && decision_expired()) draw_agreed = DRAW_DECLINED;
+        notify_info("Request cancelled");
     }
-    if ((restore_rx_mask & RESTORE_TX_PENDING) != 0u) {
-        return spectrum_link_send_text(NETCHESS_PROTO_RESTORE_RQ);
+    if (reset) {
+        sent = accepted ? netchesszx_session_send_ack_reset()
+                        : netchesszx_session_send_nack_reset();
+    } else {
+        sent = accepted ? netchesszx_session_send_ack_move("DRAW")
+                        : netchesszx_session_send_nack_move("DRAW");
     }
-    if ((restore_rx_mask & RESTORE_TX_AWAIT_ACK) != 0u) {
-        return restore_send_chunks();
+    if (!sent) net_send_failed();
+}
+
+static void cancel_remote_takeback(uint16_t ply) {
+    char text[6];
+
+    if (ply == takeback_pending_ply && !takeback_snapshot_local) {
+        takeback_pending_ply = 0u;
+        notify_info("Request cancelled");
     }
+    (void)spectrum_append_u16(text, ply);
+    if (ply == last_accepted_takeback_ply) {
+        if (!netchesszx_session_send_ack_move(text)) net_send_failed();
+        else if (sprinter_recovery_ack_wait == SPRINTER_RECOVERY_ACK_UNDO) sprinter_recovery_changed();
+    } else if (!netchesszx_session_send_nack_move(text)) net_send_failed();
+}
+
+static uint8_t close_restore(void) {
+    if (!spectrum_link_send_text(NETCHESS_PROTO_RESTORE_RN)) {
+        if (!net_send_busy) net_send_failed();
+        else if (restore_rx_mask & RESTORE_TX_PENDING) restore_rx_mask |= RESTORE_TX_WITHDRAW;
+        else if (restore_prompt_pending) restore_prompt_pending = RESTORE_PROMPT_DECLINING;
+        return 0u;
+    }
+    restore_net_clear();
+    notify_info("Load cancelled");
     return 1u;
 }
 
-static unsigned char local_retry_pending(void) {
-    return (unsigned char)(resign_pending || pending_local_ply != 0u ||
-        control_pending == CONTROL_PENDING_RESET ||
-        control_pending == CONTROL_PENDING_DRAW_SENT ||
-        (takeback_pending_ply != 0u && takeback_snapshot_local) ||
-        (restore_rx_mask & RESTORE_IN_FLIGHT) != 0u);
+static void cancel_local(uint8_t kind) {
+    if (kind == CONTROL_RESTORE) {
+        (void)close_restore();
+    } else if (!withdrawal) {
+        withdrawal = kind;
+        withdrawal_ply = takeback_pending_ply;
+        withdrawal_attempts = 0u;
+        withdrawal_frame = frame_ticks - SPRINTER_RETRY_TICKS;
+        retry_withdrawal();
+    }
 }
 
-/* S8 step 4: the retry budget ran out (CONTROL_REPLY_RETRIES retransmits,
-   ~12s at SPRINTER_RETRY_TICKS apart) with no ACK/NACK at all -- not a
-   rejection, just silence. A pending RESET/DRAW is withdrawn with its own
-   CANCEL verb so the peer's (if any) incoming-offer prompt clears too; a
-   pending RESTORE request (step 6) is withdrawn the same way, but only
-   before any chunk has gone out (docs/wire-contract.md: "after chunk
-   transmission starts, local cancel is ignored" -- once
-   RESTORE_TX_AWAIT_ACK, falls to the net_drop below, same as a stuck
-   MOVE/takeback). A pending MOVE/takeback/in-flight-restore has no
-   peer-visible state to unwind, and app.c's own shape treats an
-   unanswered one past this budget the same as a dead link (a peer that
-   stops responding to everything is not distinguishable from a lost link
-   at the protocol level). Best-effort on the CANCEL/RN send -- if the
-   link is actually down, poll.c's own liveness timeout will reach the
-   same conclusion independently. */
-static void net_give_up_pending(void) {
-    /* S9 local resign: RESIGN has no CANCEL verb on the wire (it is
-       unilateral and idempotent, docs/session-core-contract.md:251-253) --
-       a peer that never ACKs one is indistinguishable from a dead link,
-       same as an unanswered MOVE/takeback/in-flight-RESTORE just below. */
-    if (resign_pending) {
-        net_drop(net_link_down_why());
-        return;
-    }
-    if (control_pending == CONTROL_PENDING_RESET) {
-        control_pending_clear();
-        (void)spectrum_link_send_text(NETCHESS_PROTO_CANCEL_RESET);
-        notify_error("Reset cancelled");
-        return;
-    }
-    if (control_pending == CONTROL_PENDING_DRAW_SENT) {
-        control_pending_clear();
-        (void)spectrum_link_send_text(NETCHESS_PROTO_CANCEL_DRAW);
-        notify_error("Draw cancelled");
-        return;
-    }
-    if (restore_rx_mask & (RESTORE_TX_PENDING | RESTORE_RX_RECEIVE)) {
-        restore_net_clear();
-        (void)spectrum_link_send_text(NETCHESS_PROTO_RESTORE_RN);
-        notify_error("Load cancelled");
-        return;
-    }
-    net_drop(net_link_down_why());
-}
-
-/* Called once per frame while net_active (main frame loop, below). Cheap
-   when idle: one comparison. app.c's own SPRINTER_RETRY_TICKS cadence,
-   re-armed on every fresh send (board_select_or_move and the control
-   triggers further down) as well as here. */
 void net_retry_tick(void) {
-    if (!local_retry_pending()) {
-        pending_retry_timer = 0u;
-        control_retry_count = 0u;
+    uint8_t decision;
+
+    retry_withdrawal();
+    if (withdrawal && !withdrawal_attempts) return;
+    if ((restore_rx_mask & RESTORE_TX_WITHDRAW) ||
+        restore_prompt_pending == RESTORE_PROMPT_DECLINING) {
+        (void)close_restore();
+        return;
+    }
+    decision = local_decision();
+    if (decision_expired()) {
+        if (decision && control_retry_count != SPRINTER_REQUEST_UNSENT) {
+            cancel_local(decision);
+            return;
+        }
+        if (control_pending == CONTROL_PENDING_RESET_INCOMING ||
+            control_pending == CONTROL_PENDING_DRAW_INCOMING) {
+            cancel_remote_control(control_pending == CONTROL_PENDING_RESET_INCOMING);
+        } else if (takeback_pending_ply && !takeback_snapshot_local) {
+            cancel_remote_takeback(takeback_pending_ply);
+        } else if (restore_prompt_pending) {
+            (void)close_restore();
+        }
+    }
+    if (!decision && !pending_local_ply && !resign_pending &&
+        !(restore_rx_mask & (RESTORE_TX_AWAIT_ACK | RESTORE_RX_RECEIVE))) {
         sprinter_identity_tick();
         return;
     }
@@ -1052,15 +1108,18 @@ void net_retry_tick(void) {
         return;
     }
     pending_retry_timer = SPRINTER_RETRY_TICKS;
-    if (control_retry_count >=
-        (game_over && control_pending == CONTROL_PENDING_RESET ?
-         RESTART_REPLY_RETRIES : CONTROL_REPLY_RETRIES)) {
-        net_give_up_pending();
-        return;
-    }
-    ++control_retry_count;
-    if (!retry_pending_outgoing()) {
-        net_send_failed();
+    if (decision) {
+        (void)send_decision(decision);
+    } else if (control_retry_count >= CONTROL_REPLY_RETRIES) {
+        if (restore_rx_mask & RESTORE_RX_RECEIVE) (void)close_restore();
+        else net_drop(net_link_down_why());
+    } else {
+        ++control_retry_count;
+        if (!(resign_pending ? spectrum_link_send_text(NETCHESS_PROTO_RESIGN) :
+              (pending_local_ply ? net_send_move_wire(pending_local_ply, pending_local_move) :
+               ((restore_rx_mask & RESTORE_TX_AWAIT_ACK) ? restore_send_chunks() : 1u)))) {
+            net_send_failed();
+        }
     }
 }
 
@@ -1272,7 +1331,6 @@ extern unsigned char net_mqtt_down_reason;
 
 /* unet_link.c (WIN1): the last send exhausted its whole busy-retry budget on
    uNet's NERR_BUSY -- nothing went out, and nothing is broken. */
-extern unsigned char net_send_busy;
 
 /* unet_link.c (WIN1) again: which step of the NET overlay's MQTT sequence
    gave up, and uNet's own verdict on it. They live in WIN1 rather than in
@@ -1571,9 +1629,12 @@ static void net_handle_event(unsigned char event, const char *payload,
                                      notation, sizeof(notation))) {
             uint16_t ack_ply = net_parse_u16(ply_text);
 
-            if (takeback_pending_ply != 0u && ack_ply == takeback_pending_ply &&
-                takeback_snapshot_local) {
+            if (takeback_snapshot_local &&
+                ((takeback_pending_ply && ack_ply == takeback_pending_ply &&
+                  control_retry_count != SPRINTER_REQUEST_UNSENT) ||
+                 (withdrawal == CONTROL_TAKEBACK && ack_ply == withdrawal_ply))) {
                 takeback_pending_ply = 0u;
+                withdrawal = 0u;
                 apply_takeback_snapshot();
                 sprinter_recovery_changed();
             } else if (pending_local_ply != 0u && ack_ply == pending_local_ply) {
@@ -1592,8 +1653,11 @@ static void net_handle_event(unsigned char event, const char *payload,
                                       0, 0u)) {
             uint16_t nack_ply = net_parse_u16(ply_text);
 
-            if (takeback_pending_ply != 0u && nack_ply == takeback_pending_ply &&
-                takeback_snapshot_local) {
+            if (withdrawal == CONTROL_TAKEBACK && nack_ply == withdrawal_ply) {
+                if (!withdrawal_attempts) takeback_pending_ply = 0u;
+                withdrawal = 0u;
+            } else if (takeback_pending_ply && nack_ply == takeback_pending_ply &&
+                       takeback_snapshot_local && control_retry_count != SPRINTER_REQUEST_UNSENT) {
                 takeback_pending_ply = 0u;
                 notify_error("Takeback rejected");
             } else if (pending_local_ply != 0u && nack_ply == pending_local_ply) {
@@ -1601,6 +1665,9 @@ static void net_handle_event(unsigned char event, const char *payload,
                 notify_error("Move rejected by opponent");
             }
         }
+    } else if (event == NETCHESSZX_SESSION_EVENT_CANCEL_TAKEBACK) {
+        const char *tail = netchess_after_prefix(payload, "CANCEL TAKEBACK ");
+        if (tail != 0) cancel_remote_takeback(net_parse_u16(tail));
     } else if (event == NETCHESSZX_SESSION_EVENT_TAKEBACK) {
         /* app.c's own guard chain, reduced (no game_over/game_status_
            active/confirm_action -- see this section's own header for
@@ -1634,10 +1701,11 @@ static void net_handle_event(unsigned char event, const char *payload,
         } else if (requested_ply == 0u || game_over || net_op_busy() ||
                    takeback_snapshot_local ||
                    requested_ply != spectrum_gui_log_ply_get() ||
-                   requested_ply != takeback_snapshot_ply) {
+                   requested_ply != takeback_snapshot_ply || resign_confirm) {
             (void)netchesszx_session_send_nack_move(ply_text);
         } else {
             takeback_pending_ply = requested_ply;
+            sprinter_decision_frame = frame_ticks;
             notify_info("Opponent wants takeback: Y/N");
         }
     } else if (event == NETCHESSZX_SESSION_EVENT_CHAT) {
@@ -1651,33 +1719,42 @@ static void net_handle_event(unsigned char event, const char *payload,
             spectrum_gui_add_chat(netchesszx_remote_side_char(), text);
         }
     } else if (event == NETCHESSZX_SESSION_EVENT_RESET) {
-        if (control_pending == CONTROL_PENDING_RESTART_INCOMING) {
-            return; /* A repeated offer leaves the existing prompt in place. */
+        if (reset_accepted) {
+            if (!netchesszx_session_send_ack_reset()) net_send_failed();
+        } else if (control_pending != CONTROL_PENDING_RESET_INCOMING) {
+            if (game_over && (control_pending == CONTROL_PENDING_RESET ||
+                              withdrawal == CONTROL_PENDING_RESET)) {
+                net_apply_reset_ack();
+            } else if (pending_local_ply || takeback_pending_ply ||
+                       control_pending == CONTROL_PENDING_RESET) {
+                (void)netchesszx_session_send_nack_reset_busy();
+            } else if (control_pending || SPRINTER_RESTORE_BUSY() || resign_pending || resign_confirm) {
+                (void)netchesszx_session_send_nack_reset();
+            } else {
+                control_pending = CONTROL_PENDING_RESET_INCOMING;
+                sprinter_decision_frame = frame_ticks;
+                spectrum_gui_notify_persistent(game_over ? "Restart? Y/N   S:Stats" : "Reset game? Y/N");
+            }
         }
-        if (control_pending == CONTROL_PENDING_RESET ||
-            pending_local_ply != 0u || SPRINTER_RESTORE_BUSY()) {
-            (void)netchesszx_session_send_nack_reset_busy();
-        } else if (control_pending != CONTROL_PENDING_NONE || resign_pending) {
-            (void)netchesszx_session_send_nack_reset();
-        } else if (game_over) {
-            control_pending = CONTROL_PENDING_RESTART_INCOMING;
-            spectrum_gui_notify_persistent("Restart? Y/N   S:Stats");
-        } else {
-            net_apply_reset_ack();
-        }
-    } else if (event == NETCHESSZX_SESSION_EVENT_CANCEL_RESET) {
-        if (control_pending == CONTROL_PENDING_RESTART_INCOMING) {
-            control_pending_clear();
-            notify_info("Restart cancelled - S:Stats");
-        }
+    } else if (event == NETCHESSZX_SESSION_EVENT_CANCEL_RESET ||
+               event == NETCHESSZX_SESSION_EVENT_CANCEL_DRAW) {
+        cancel_remote_control(event == NETCHESSZX_SESSION_EVENT_CANCEL_RESET);
     } else if (event == NETCHESSZX_SESSION_EVENT_ACK_RESET) {
-        if (control_pending == CONTROL_PENDING_RESET) {
+        if (withdrawal == CONTROL_PENDING_RESET ||
+            (control_pending == CONTROL_PENDING_RESET && control_retry_count != SPRINTER_REQUEST_UNSENT)) {
             net_apply_reset();
         }
     } else if (event == NETCHESSZX_SESSION_EVENT_NACK_RESET) {
-        if (control_pending == CONTROL_PENDING_RESET) {
+        if (withdrawal == CONTROL_PENDING_RESET) {
+            withdrawal = 0u;
+            if (!withdrawal_attempts) control_pending_clear();
+        } else if (control_pending == CONTROL_PENDING_RESET &&
+                   control_retry_count != SPRINTER_REQUEST_UNSENT) {
+            uint8_t expired = decision_expired();
             control_pending_clear();
-            notify_error("Reset rejected");
+            if (expired) notify_info("Request expired");
+            else if (game_over) menu_network();
+            else notify_error("Reset rejected");
         }
     } else if (event == NETCHESSZX_SESSION_EVENT_RESIGN) {
         if (!netchesszx_session_send_ack_resign()) {
@@ -1697,40 +1774,39 @@ static void net_handle_event(unsigned char event, const char *payload,
             sprinter_stats_event(SPRINTER_STATS_LOST, 0u, 0, 0);
         }
     } else if (event == NETCHESSZX_SESSION_EVENT_DRAW) {
-        /* Re-ACK an accepted draw if the peer did not receive its ACK. */
-        if (game_over && draw_agreed) {
+        if (draw_agreed == DRAW_ACCEPTED) {
             (void)netchesszx_session_send_ack_move("DRAW");
         } else if (control_pending == CONTROL_PENDING_DRAW_INCOMING) {
-            /* still waiting on the player's y/n -- nothing to do */
-        } else if (control_pending == CONTROL_PENDING_DRAW_SENT) {
-            control_pending_clear();
+            return;
+        } else if (draw_agreed == DRAW_DECLINED) {
+            (void)netchesszx_session_send_nack_move("DRAW");
+        } else if (control_pending == CONTROL_PENDING_DRAW_SENT ||
+                   withdrawal == CONTROL_PENDING_DRAW_SENT) {
             if (!netchesszx_session_send_ack_move("DRAW")) {
                 net_send_failed();
                 return;
             }
             net_draw_finish();
-        } else if (game_over || net_op_busy()) {
+        } else if (game_over || resign_confirm || net_op_busy()) {
             (void)netchesszx_session_send_nack_move("DRAW");
         } else {
             control_pending = CONTROL_PENDING_DRAW_INCOMING;
+            sprinter_decision_frame = frame_ticks;
             notify_info("Opponent offers a draw: Y/N");
         }
     } else if (event == NETCHESSZX_SESSION_EVENT_ACK_DRAW) {
-        if (control_pending == CONTROL_PENDING_DRAW_SENT) {
+        if (withdrawal == CONTROL_PENDING_DRAW_SENT ||
+            (control_pending == CONTROL_PENDING_DRAW_SENT && control_retry_count != SPRINTER_REQUEST_UNSENT)) {
             net_draw_finish();
         }
     } else if (event == NETCHESSZX_SESSION_EVENT_NACK_DRAW) {
-        if (control_pending == CONTROL_PENDING_DRAW_SENT) {
+        if (withdrawal == CONTROL_PENDING_DRAW_SENT) {
+            withdrawal = 0u;
+            if (!withdrawal_attempts) control_pending_clear();
+        } else if (control_pending == CONTROL_PENDING_DRAW_SENT &&
+                   control_retry_count != SPRINTER_REQUEST_UNSENT) {
             control_pending_clear();
             notify_error("Draw declined");
-        }
-    } else if (event == NETCHESSZX_SESSION_EVENT_CANCEL_DRAW) {
-        /* The peer withdrew an offer we have not answered yet -- clear the
-           prompt without sending anything back (CANCEL is unilateral, not
-           itself ACKed/NACKed by the wire grammar). */
-        if (control_pending == CONTROL_PENDING_DRAW_INCOMING) {
-            control_pending_clear();
-            notify_error("Draw offer withdrawn");
         }
     } else if (event >= NETCHESSZX_SESSION_EVENT_RESTORE_RQ &&
                event <= NETCHESSZX_SESSION_EVENT_RESTORE_RA) {
@@ -1796,8 +1872,8 @@ static void net_resign_request(void) {
         notify_info("Not connected");
         return;
     }
-    if (control_pending != CONTROL_PENDING_NONE || takeback_pending_ply != 0u ||
-        SPRINTER_RESTORE_BUSY()) {
+    if (control_pending || takeback_pending_ply || SPRINTER_RESTORE_BUSY() ||
+        (withdrawal && withdrawal_attempts <= CONTROL_REPLY_RETRIES)) {
         notify_info(NOTICE_WAITING_FOR_ACK);
         return;
     }
@@ -1830,6 +1906,7 @@ static void net_resign_confirm_reply(unsigned char accept) {
        local_ply is still set, which this just zeroed). */
     pending_local_clear();
     control_pending_clear();
+    withdrawal = 0u;
     sprinter_recovery_end();
     game_over = NETCHESSZX_SAVE_FLAG_ACTIVE | NETCHESSZX_SAVE_FLAG_GAME_OVER;
     resign_pending = 1u;
@@ -1859,30 +1936,21 @@ static void net_draw_offer(void) {
     if (game_over || net_op_busy_reject()) {
         return;
     }
-    if (!spectrum_link_send_text(NETCHESS_PROTO_DRAW)) {
-        net_send_failed();
-        return;
-    }
     control_pending = CONTROL_PENDING_DRAW_SENT;
-    arm_retry();
     notify_info("Draw offered");
+    start_decision(CONTROL_PENDING_DRAW_SENT);
 }
 
 static void net_draw_reply(unsigned char accept) {
     if (control_pending != CONTROL_PENDING_DRAW_INCOMING) {
         return;
     }
-    control_pending_clear();
     if (accept) {
-        if (!netchesszx_session_send_ack_move("DRAW")) {
-            net_send_failed();
-            return;
-        }
-        /* app.c's own asymmetry: the accepting side does not drive the
-           rematch RESET -- the offering side does, once our ACK reaches
-           it (this file's ACK_DRAW branch above). */
         net_draw_finish();
+        if (!netchesszx_session_send_ack_move("DRAW")) net_send_failed();
     } else {
+        control_pending_clear();
+        draw_agreed = DRAW_DECLINED;
         (void)netchesszx_session_send_nack_move("DRAW");
         notify_info("Draw declined");
     }
@@ -1901,13 +1969,9 @@ static void net_takeback_request(void) {
         notify_info("Nothing to take back");
         return;
     }
-    if (!net_send_takeback_wire(takeback_snapshot_ply)) {
-        net_send_failed();
-        return;
-    }
     takeback_pending_ply = takeback_snapshot_ply;
-    arm_retry();
     notify_info("Takeback requested");
+    start_decision(CONTROL_TAKEBACK);
 }
 
 /* Answers an INCOMING takeback request (takeback_pending_ply set by
@@ -1940,24 +2004,20 @@ static void net_takeback_reply(unsigned char accept) {
 /* Answers an incoming RESTORE_RQ (restore_prompt_pending set by
    net_handle_event's RESTORE_RQ branch). */
 static void net_restore_reply(unsigned char accept) {
-    if (!restore_prompt_pending) {
+    if (!accept) {
+        (void)close_restore();
         return;
     }
     restore_prompt_pending = 0u;
-    if (accept) {
-        if (!spectrum_link_send_text(NETCHESS_PROTO_RESTORE_RY)) {
-            restore_prompt_pending = net_send_busy;
-            net_send_failed();
-            return;
-        }
-        restore_rx_mask = RESTORE_RX_RECEIVE;
-        restore_chunk_have = 0u;
-        arm_retry();
-        notify_info("Waiting for saved game");
-    } else {
-        (void)spectrum_link_send_text(NETCHESS_PROTO_RESTORE_RN);
-        notify_info("Load request declined");
+    if (!spectrum_link_send_text(NETCHESS_PROTO_RESTORE_RY)) {
+        restore_prompt_pending = net_send_busy;
+        net_send_failed();
+        return;
     }
+    restore_rx_mask = RESTORE_RX_RECEIVE;
+    restore_chunk_have = 0u;
+    arm_retry();
+    notify_info("Waiting for saved game");
 }
 
 /* Toggles netchesszx_movement_hints and immediately shows/hides the dots
@@ -1987,28 +2047,59 @@ static unsigned char key_yn(unsigned char key) {
 }
 
 static void menu_reset_game(void);
-static void menu_network(void);
+
+static void net_reset_reply(uint8_t accept) {
+    if (accept) net_apply_reset_ack();
+    else {
+        control_pending_clear();
+        (void)netchesszx_session_send_nack_reset();
+        if (game_over) menu_network();
+        else notify_info("Reset declined");
+    }
+}
 
 void net_control_key(unsigned char key) {
-    unsigned char yn;
+    uint8_t yn = key_yn(key);
+
+    if (yn == 0u) {
+        uint8_t decision = local_decision();
+        if (decision) {
+            if (control_retry_count == SPRINTER_REQUEST_UNSENT) {
+                takeback_pending_ply = 0u;
+                control_pending_clear();
+                restore_net_clear();
+                notify_info("Request cancelled");
+            } else {
+                cancel_local(decision);
+            }
+            return;
+        }
+    }
+    /* The reference checks deadlines before processing the decision key. */
+    if (yn != KEY_YN_NONE &&
+        (restore_prompt_pending || control_pending == CONTROL_PENDING_RESET_INCOMING ||
+         control_pending == CONTROL_PENDING_DRAW_INCOMING ||
+         (takeback_pending_ply && !takeback_snapshot_local)) && decision_expired()) {
+        net_retry_tick();
+        return;
+    }
+    if (restore_prompt_pending) {
+        if (yn != KEY_YN_NONE && restore_prompt_pending != RESTORE_PROMPT_DECLINING) {
+            net_restore_reply(yn);
+        }
+        return;
+    }
+    if (yn != KEY_YN_NONE && (restore_rx_mask & RESTORE_IN_FLIGHT)) return;
 
     if (game_over && !resign_pending) {
         if (key == 's' || key == 'S') {
             key_code = 0u;
-            if (control_pending != CONTROL_PENDING_RESET) {
-                sprinter_stats_event(SPRINTER_STATS_SHOW, 0u, 0, 0);
-            }
+            sprinter_stats_event(SPRINTER_STATS_SHOW, 0u, 0, 0);
             return;
         }
-        yn = key_yn(key);
         if (yn != KEY_YN_NONE) {
-            if (control_pending == CONTROL_PENDING_RESTART_INCOMING) {
-                if (yn) net_apply_reset_ack();
-                else {
-                    control_pending_clear();
-                    (void)netchesszx_session_send_nack_reset();
-                    menu_network();
-                }
+            if (control_pending == CONTROL_PENDING_RESET_INCOMING) {
+                net_reset_reply(yn);
             } else if (yn) {
                 menu_reset_game();
             } else if (net_active && control_pending == CONTROL_PENDING_NONE) {
@@ -2040,30 +2131,24 @@ void net_control_key(unsigned char key) {
        state, and this file's own header block on resign_pending/game_over
        for the state model this answers into. */
     if (resign_confirm) {
-        yn = key_yn(key);
         if (yn != KEY_YN_NONE) {
             net_resign_confirm_reply(yn);
         }
         return;
     }
+    if (control_pending == CONTROL_PENDING_RESET_INCOMING) {
+        if (yn != KEY_YN_NONE) net_reset_reply(yn);
+        return;
+    }
     if (control_pending == CONTROL_PENDING_DRAW_INCOMING) {
-        yn = key_yn(key);
         if (yn != KEY_YN_NONE) {
             net_draw_reply(yn);
         }
         return;
     }
     if (takeback_pending_ply != 0u && !takeback_snapshot_local) {
-        yn = key_yn(key);
         if (yn != KEY_YN_NONE) {
             net_takeback_reply(yn);
-        }
-        return;
-    }
-    if (restore_prompt_pending) {
-        yn = key_yn(key);
-        if (yn != KEY_YN_NONE) {
-            net_restore_reply(yn);
         }
         return;
     }
@@ -2134,7 +2219,9 @@ void net_poll_once(void) {
 static void menu_reset_game(void) {
     if (net_active) {
         if ((!game_over || netchesszx_session_is_host()) && !net_op_busy_reject()) {
-            net_request_reset("Reset requested");
+            control_pending = CONTROL_PENDING_RESET;
+            spectrum_gui_notify_persistent("Reset requested");
+            start_decision(CONTROL_PENDING_RESET);
         }
     } else {
         net_apply_reset();

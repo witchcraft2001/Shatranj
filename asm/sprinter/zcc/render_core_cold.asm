@@ -1,20 +1,5 @@
-; Cold rendering primitives, split out of render_core.asm (S7 step 4
-; byte-budget ladder): the boot-only paints (video_clear_both_buffers,
-; render_banner) and the FLIP-only draw (render_coord_labels).
-;
-; z88dk-z80asm module, linked into the WIN3 cold page (asm/sprinter/zcc/
-; cold_page_crt0.asm) together with render_core.asm itself -- the file
-; split is kept only because these routines are a genuinely separate
-; concern, not because they live anywhere different any more. Read
-; render_core.asm's header for the placement rationale and the window
-; safety argument; everything there applies verbatim to this file, and
-; callers reach the entry points through generated
-; eight-byte WIN1 stubs (tools/gen_sprinter_cold_thunks.py).
-;
-; Local labels use z88dk-z80asm's own "@name" convention, same as
-; render_core.asm (see that file's own header on why, not sjasmplus's
-; ".name").
-
+; Banner, board labels and full-buffer clear in the FILE bank.
+; The resident thunks restore the caller's WIN3 mapping on return.
     MODULE render_core_cold
 
     EXTERN gfx_fill_rect

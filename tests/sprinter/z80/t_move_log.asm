@@ -37,11 +37,8 @@
 ; removing a white one -- because the shipped bug got both wrong in
 ; different ways.
 ;
-; No cold page is loaded and none is needed: the render calls leave this file
-; through the generated WIN1 thunks, and with cold_win3_page left at #FF
-; those are silent no-ops by construction (cold_thunks' own cold_no_page
-; guard, matching overlay_loader_sprinter.asm). This test is about the
-; bookkeeping, not the pixels.
+; Mark the cold and FILE pages unavailable so their render thunks return.
+; The loaded resident code still exercises the actual move bookkeeping.
 ;
 ; WHAT IT CANNOT COVER: the panel's scroll edge case (a takeback of the move
 ; that scrolled a row out cannot bring that row back -- documented and
@@ -73,12 +70,10 @@ start:
         ld      sp,TEST_SP
         call    t_begin
 
-        ; #FF = "no cold page published" -> every render thunk returns
-        ; without touching anything. bench_init is what fills this cell on
-        ; real boot; a freshly INCBINed resident is already in this state,
-        ; but say so rather than depend on it.
+        ; No runtime bank is mapped by this resident-only fixture.
         ld      a,#FF
         ld      (plat_cold_win3_page),a
+        ld      (HDR_ADDR+35),a         ; FILE page at asset index 27
 
         call    res_spectrum_gui_reset_move_log
         ld      hl,clock_text

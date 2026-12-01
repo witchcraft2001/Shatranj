@@ -10,7 +10,7 @@ file_names = """sprinter_stats_event spectrum_restore_decode spectrum_net_backgr
 sprinter_log_import sprinter_stj_stage_copy sprinter_log_restored sprinter_journal_transfer
 sprinter_journal_reset spectrum_overlay_exec_cached sprinter_stj_pending
 spectrum_gui_notify net_active game_over restore_rx_mask control_retry_count
-pending_retry_timer saveload_b64_pending spectrum_board_snapshot_save
+pending_retry_timer sprinter_decision_frame frame_ticks saveload_b64_pending spectrum_board_snapshot_save
 spectrum_board_snapshot_restore spectrum_board_check_state spectrum_gui_reset_move_log
 spectrum_gui_log_ply_get net_op_busy net_send_busy net_drop net_set_turn_label_from_side
 netchesszx_host_color netchesszx_session_role spectrum_net_send_text spectrum_restore_build_b64
@@ -32,7 +32,7 @@ net_active confirm_action sprinter_resume_state sprinter_resume_snapshot
 netchesszx_session_peer_ready_state netchesszx_session_role netchesszx_host_color
 netchesszx_local_color restore_rx_mask spectrum_gui_notify spectrum_gui_game_timer_start
 handle_menu_action gui_tick_last_frame
-spectrum_gui_fileui_visible spectrum_net_send_text restore_net_clear net_drop""".split()
+spectrum_gui_fileui_visible spectrum_net_send_text restore_net_clear net_drop control_retry_count net_send_busy""".split()
 
 names = recovery_names if sys.argv[1] == "recovery" else file_names
 Path(sys.argv[3]).write_text(render(parse_map(Path(sys.argv[2])),

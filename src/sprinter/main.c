@@ -355,6 +355,7 @@ static uint16_t pending_local_ply;
 static char pending_local_move[6];
 unsigned char pending_retry_timer;
 unsigned char control_retry_count;
+uint16_t sprinter_decision_frame;
 unsigned char restore_rx_mask;
 unsigned char sprinter_stj_pending;
 
@@ -532,14 +533,6 @@ uint16_t net_parse_u16(const char *text) {
                ? 0u : value;
 }
 
-
-static unsigned char net_send_takeback_wire(uint16_t ply) {
-    char payload[24];
-    char *p = spectrum_append_text(payload, NETCHESS_PROTO_TAKEBACK_PREFIX);
-
-    (void)spectrum_append_u16(p, ply);
-    return spectrum_link_send_text(payload);
-}
 
 extern void saveload_full_redraw(void);
 

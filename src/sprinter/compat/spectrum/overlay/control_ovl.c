@@ -96,13 +96,18 @@ netchesszx_session_event_t netchesszx_session_classify_game_payload(
     if (netchess_after_prefix(payload, NETCHESS_PROTO_MOVE_PREFIX) != 0) {
         return NETCHESSZX_SESSION_EVENT_MOVE;
     }
-    tail = netchess_after_prefix(payload, NETCHESS_PROTO_TAKEBACK_PREFIX);
+    tail = netchess_after_prefix(payload, "CANCEL ");
+    if (tail == 0) tail = payload;
+    else if (tail[0] != 'T') goto other;
+    tail = netchess_after_prefix(tail, NETCHESS_PROTO_TAKEBACK_PREFIX);
     if (tail != 0) {
         tail = netchess_mqtt_session_parse_u16_token(tail, &takeback_ply);
         if (tail != 0 && *tail == '\0' && takeback_ply != 0u) {
-            return NETCHESSZX_SESSION_EVENT_TAKEBACK;
+            return payload[0] == 'T' ? NETCHESSZX_SESSION_EVENT_TAKEBACK
+                                    : NETCHESSZX_SESSION_EVENT_CANCEL_TAKEBACK;
         }
     }
+other:
     if (netchess_after_prefix(payload, NETCHESS_PROTO_CHAT_PREFIX) != 0) {
         return NETCHESSZX_SESSION_EVENT_CHAT;
     }

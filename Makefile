@@ -1834,7 +1834,6 @@ SPRINTER_COLD_PAGE_CRT0 := $(SPRINTER_ASM_DIR)/zcc/cold_page_crt0.asm
 # SYMBOLS / tools/gen_sprinter_cold_thunks.py's COLD_THUNK_SYMBOLS for the
 # two halves of the bridge it needed.
 SPRINTER_COLD_PAGE_SRC := $(SPRINTER_ASM_DIR)/zcc/render_core.asm \
-                          $(SPRINTER_ASM_DIR)/zcc/render_core_cold.asm \
                           $(SPRINTER_COMPAT_DIR)/spectrum/ui/gui.c \
                           src/sprinter/session_sprinter.c
 # src/sprinter/net_ui_sprinter.c moved OFF this page in S8 step 8b, onto its
@@ -3071,9 +3070,9 @@ sprinter-direct-peer:
 	$(CMAKE) -S client -B "$(CLIENT_CMAKE_BUILD_DIR)" -DCMAKE_BUILD_TYPE="$(CLIENT_CMAKE_CONFIG)" $(CLIENT_CMAKE_ARGS)
 	$(CMAKE) --build "$(CLIENT_CMAKE_BUILD_DIR)" --target shatranj-common --config "$(CLIENT_CMAKE_CONFIG)"
 	$(MAKE) $(SPRINTER_BUILD_DIR)/qt_direct_peer
-$(SPRINTER_BUILD_DIR)/qt_direct_peer: tests/sprinter/host/qt_direct_peer.cpp src/pc/client/direct_session_adapter.cpp $(CLIENT_CMAKE_BUILD_DIR)/libshatranj-common.a | $(SPRINTER_BUILD_DIR)
-	$(CXX) -std=c++17 -I$(SPRINTER_COMPAT_DIR) -Isrc $$(pkg-config --cflags Qt6Core Qt6Network) \
-	    tests/sprinter/host/qt_direct_peer.cpp src/pc/client/direct_session_adapter.cpp \
+$(SPRINTER_BUILD_DIR)/qt_direct_peer: tests/sprinter/host/qt_direct_peer.cpp src/pc/client/desktop_session_adapter.cpp $(CLIENT_CMAKE_BUILD_DIR)/libshatranj-common.a | $(SPRINTER_BUILD_DIR)
+	$(CXX) -std=c++17 -Isrc $$(pkg-config --cflags Qt6Core Qt6Network) \
+	    tests/sprinter/host/qt_direct_peer.cpp src/pc/client/desktop_session_adapter.cpp \
 	    $(CLIENT_CMAKE_BUILD_DIR)/libshatranj-common.a \
 	    $$(pkg-config --libs Qt6Core Qt6Network) -o $@
 
@@ -3140,7 +3139,8 @@ $(SPRINTER_SETUP_PAGE): $(SPRINTER_SETUP_IMAGE) tools/make_sprinter_cold_page.py
 		--layout-header src/sprinter/game_journal.h
 
 SPRINTER_STJ_SRC := src/sprinter/stj_save.c src/sprinter/stj_format.c src/sprinter/stj_replay.c \
-                    asm/sprinter/zcc/render_panel.asm \
+                    asm/sprinter/zcc/render_panel.asm asm/sprinter/zcc/render_hud.asm \
+                    asm/sprinter/zcc/render_core_cold.asm \
                     src/sprinter/game_snapshot.c \
                     src/common/savegame/journal.c \
                     $(SPRINTER_COMPAT_DIR)/spectrum/overlay/board_apply_ovl.c asm/sprinter/zcc/board_helpers_sprinter.c
@@ -3189,6 +3189,8 @@ sprinter-snapshot-mame: sprinter-smoke-image
 	rg -q 'SNAPSHOT ACCEPTANCE PASS' $(SPRINTER_BUILD_DIR)/snapshot-mame/run.log
 	rg -q 'RESTORE ACCEPTANCE PASS' $(SPRINTER_BUILD_DIR)/snapshot-mame/run.log
 	rg -q 'FILE ACCEPTANCE PASS' $(SPRINTER_BUILD_DIR)/snapshot-mame/run.log
+	rg -q 'DECISION ACCEPTANCE PASS' $(SPRINTER_BUILD_DIR)/snapshot-mame/run.log
+	rg -q 'CAPTURE DISPLAY PASS' $(SPRINTER_BUILD_DIR)/snapshot-mame/run.log
 
 .PHONY: sprinter-recovery-mame
 sprinter-recovery-mame: sprinter-smoke-image

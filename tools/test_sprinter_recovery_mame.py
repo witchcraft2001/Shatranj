@@ -406,6 +406,9 @@ incoming_move(3,"g1f3",1)
 assert(mem:read_u16(PLY)==3 and board(5,5)=="N" and journal_count()==1,
        "guest did not continue from the recovered ply")
 event(RESET,"RESET")
+assert(mem:read_u16(PLY)==3 and identity_name(PEER_NAME)=="ZX-81_2026",
+       "same-peer RESET changed the board before consent")
+invoke(NET_CONTROL,{string.byte("y")})
 assert(mem:read_u16(PLY)==0 and identity_name(PEER_NAME)=="ZX-81_2026",
        "same-peer RESET discarded the name or failed to start the next game")
 print("IDENTITY ACCEPTANCE PASS: Direct and MQTT readiness, routing, reconnect, RESTORE and RESET")

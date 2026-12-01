@@ -187,7 +187,7 @@ COLD_RESIDENT_SYMBOLS = [
     # call site with spectrum_gui_apply_move (gen_sprinter_cold_thunks.py's
     # COLD_THUNK_SYMBOLS, the opposite direction of this bridge).
     "net_apply_pending_local_move",
-    "net_send_takeback_wire",
+    "sprinter_decision_frame",
     # --- S8 step 8a (MQTT relief pass): src/sprinter/transport/unet_link.c
     # moved to WIN1 resident (see Makefile's SPRINTER_NET_FRAME_C_SRC
     # comment); session_sprinter.c (this cold page) reaches its link.h
@@ -242,6 +242,26 @@ COLD_RESIDENT_SYMBOLS = [
     # spectrum_gui_reset_move_log already had (this file, S8 relief pass).
     "spectrum_gui_add_chat",
     "spectrum_gui_reset_chat",
+    # HUD entry points moved to the FILE bank.
+    "video_clear_both_buffers",
+    "render_banner",
+    "render_coord_labels",
+    "render_status_clock",
+    "render_status_text",
+    "spectrum_render_clock",
+    "spectrum_render_game_timer_clear",
+    "spectrum_render_game_timer_char",
+    "spectrum_render_menu_timer_char",
+    "spectrum_render_turn_label",
+    "spectrum_render_status",
+    "spectrum_render_status_error",
+    "spectrum_render_connection",
+    "spectrum_render_moves",
+    "spectrum_render_move_at",
+    "spectrum_render_moves_scroll",
+    "spectrum_render_chat",
+    "spectrum_render_chat_at",
+    "spectrum_render_chat_scroll",
 ]
 
 GENERATED_BANNER = (

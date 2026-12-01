@@ -211,7 +211,7 @@ class ColdEntryTableVerifyTest(unittest.TestCase):
 
     def test_rejects_a_body_outside_the_window(self):
         symbols = self._symbols()
-        symbols[thunks.COLD_THUNK_SYMBOLS[0]] = 0x7000
+        symbols["net_poll_once"] = 0x7000
         with self.assertRaises(thunks.ColdThunksError) as ctx:
             thunks.verify(symbols, thunks.COLD_THUNK_SYMBOLS)
         self.assertIn("outside the WIN3 window", str(ctx.exception))
@@ -238,7 +238,9 @@ class ColdDefsTest(unittest.TestCase):
 class ColdPageSourceAgreementTest(unittest.TestCase):
     def _asm_publics(self) -> set[str]:
         names: set[str] = set()
-        for path in (RENDER_CORE, RENDER_CORE_COLD, RENDER_CORE_COLD.with_name("render_panel.asm")):
+        for path in (RENDER_CORE, RENDER_CORE_COLD,
+                     RENDER_CORE.with_name("render_panel.asm"),
+                     RENDER_CORE.with_name("render_hud.asm")):
             for line in path.read_text(encoding="utf-8").splitlines():
                 match = re.match(r"\s*PUBLIC\s+_(\S+)\s*$", line)
                 if match:

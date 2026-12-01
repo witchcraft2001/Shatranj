@@ -49,6 +49,12 @@ addresses = {
     "LOCAL_COLOR": resident["_netchesszx_local_color"],
     "NET_POLL": resident["_net_poll_once"],
     "NET_RETRY": resident["_net_retry_tick"],
+    "RETRY_IMPL": cold["_net_retry_tick"],
+    "DECISION_FRAME": resident["_sprinter_decision_frame"],
+    "RETRY_TIMER": resident["_pending_retry_timer"],
+    "RETRY_COUNT": resident["_control_retry_count"],
+    "FRAME_TICKS": platform["frame_ticks"],
+    "SEND_BUSY": resident["_net_send_busy"],
     "NET_STATUS": resident["_net_status_refresh"],
     "MODAL": resident["_about_screen"],
     "STATS_RESULT": recovery["_result"],
@@ -76,7 +82,8 @@ events = [line.strip().split(" ")[0].rstrip(",") for line in event_source.splitl
           if line.startswith("    NETCHESSZX_SESSION_EVENT_")]
 for event in ("RQ", "RY", "RN", "RS", "RA"):
     lua += f"local {event}={events.index('NETCHESSZX_SESSION_EVENT_RESTORE_' + event)}\n"
-for event in ("RESET", "CANCEL_RESET", "ACK_MOVE", "MOVE", "RESIGN"):
+for event in ("RESET", "CANCEL_RESET", "ACK_MOVE", "MOVE", "RESIGN",
+              "CANCEL_TAKEBACK", "DRAW", "CANCEL_DRAW", "ACK_DRAW", "NACK_DRAW"):
     lua += f"local {event}={events.index('NETCHESSZX_SESSION_EVENT_' + event)}\n"
 
 # Save v1 fixture for e2e4, flipped view and GAME/TURN 43/7 seconds.
@@ -313,7 +320,7 @@ mem:write_u16(PLY,2) -- the transport cases start from a different ply
 print("FILE ACCEPTANCE PASS: overwrite, restart, long replay, STJ1-only loads and erase confirmation")
 
 -- Drive the packaged RESTORE handler at the session/transport boundary.
--- The transport stub records the first two bytes of each outgoing frame.
+-- The transport stub records a payload prefix, including full control replies.
 local rx,tx=PROBE+0x180,PROBE+0x220
 local function write_text(address,text)
  for i=1,#text do mem:write_u8(address+i-1,text:byte(i)) end
@@ -324,12 +331,14 @@ local function put(address,bytes)
 end
 local function word(value) return value%256,value//256 end
 local txl,txh=word(tx)
+local donelo,donehi=word(tx+32)
 local send_stub=PROBE+0x140
-put(send_stub,{0x21,2,0,0x39,0x5e,0x23,0x56,0xeb,0x11,txl,txh,0x01,2,0,
-               0xed,0xb0,0x21,1,0,0xc9})
+local send_ok={0x21,2,0,0x39,0x5e,0x23,0x56,0xeb,0x11,txl,txh,0x01,22,0,
+               0xed,0xb0,0x21,1,0,0xc9}
+put(send_stub,send_ok)
 local send_lo,send_hi=word(send_stub)
 put(SEND,{0xc3,send_lo,send_hi})
-local function invoke(target,args,payload,bank)
+local function invoke(target,args,payload,bank,elapsed,wrap)
  local code={0xf5,0xc5,0xd5,0xe5,0xdd,0xe5,0xfd,0xe5}
  local function emit(...)
   for _,v in ipairs({...}) do code[#code+1]=v end
@@ -339,31 +348,48 @@ local function invoke(target,args,payload,bank)
   emit(0x3e,mem:read_u8(FRAME_WAIT+i),0x32,lo,hi)
  end
  if bank then emit(0xdb,0xe2,0xf5,0x3e,bank,0xd3,0xe2) end
+ local fl,fh=word(FRAME_TICKS)
+ if wrap then emit(0x2a,fl,fh,0xe5,0x21,0x10,0,0x22,fl,fh) end
  local fnlo,fnhi=word(target)
  local waitlo,waithi=word(FRAME_WAIT)
  for _,arg in ipairs(args) do
   local lo,hi=word(arg)
   emit(0x21,lo,hi,0xe5)
  end
+ if elapsed then
+  -- Update the decision origin against the current clock in the target
+  -- CPU, immediately before calling the retry tick.
+  local dl,dh=word(DECISION_FRAME)
+  local el,eh=word(elapsed)
+  emit(0x2a,fl,fh,0x11,el,eh,0xb7,0xed,0x52,0x22,dl,dh)
+ end
  emit(0xcd,fnlo,fnhi)
  for _=1,#args do emit(0xe1) end
+ if wrap then emit(0xe1,0x22,fl,fh) end
  if bank then emit(0xf1,0xd3,0xe2) end
- emit(0x3e,0x5a,0x32,txl+2,txh)
+ emit(0x3e,0x5a,0x32,donelo,donehi)
  emit(0xfd,0xe1,0xdd,0xe1,0xe1,0xd1,0xc1,0xf1,0xc3,waitlo,waithi)
  write_text(rx,payload)
  write_text(tx,"--")
+ mem:write_u8(tx+32,0)
  put(PROBE,code)
  local plo,phi=word(PROBE)
  put(FRAME_WAIT,{0xc3,plo,phi})
  for _=1,950 do
-  if mem:read_u8(tx+2)==0x5a then break end
+  if mem:read_u8(tx+32)==0x5a then break end
   frames(1)
  end
- assert(mem:read_u8(tx+2)==0x5a,"RESTORE event did not return")
+ assert(mem:read_u8(tx+32)==0x5a,"Session call did not return")
  return read_text(tx,2)
+end
+local function sent_text()
+ return read_text(tx,22):match("^[^%z]*")
 end
 local function event(kind,payload)
  return invoke(NET_EVENT,{kind,rx},payload)
+end
+local function decision_tick(elapsed,wrap)
+ return invoke(RETRY_IMPL,{},"",mem:read_u8(COLD_PAGE),elapsed,wrap)
 end
 
 -- Stage a real STJ payload before a host waits for RA. Refusal keeps the
@@ -391,11 +417,18 @@ for transport=0,1 do
  mem:write_u8(RESTORE_STATE,0)
  assert(event(RQ,"RQ")=="--" and mem:read_u8(PROMPT)==1,"RQ prompt")
  assert(event(RQ,"RQ")=="--","duplicate RQ granted consent")
+ assert(decision_tick(2999,true)=="--" and mem:read_u8(PROMPT)==1,"RQ expired early across frame wrap")
+ assert(decision_tick(3000,true)=="RN" and mem:read_u8(PROMPT)==0,"RQ did not expire across frame wrap")
+ assert(event(RQ,"RQ")=="--" and mem:read_u8(PROMPT)==1,"next offer did not prompt")
  event(RN,"RN")
  assert(mem:read_u8(PROMPT)==0,"RN left a prompt open")
 
  -- Model accepted consent, then deliver both chunks.
  mem:write_u8(RESTORE_STATE,4)
+ mem:write_u8(RETRY_TIMER,120)
+ mem:write_u8(RETRY_COUNT,0)
+ assert(decision_tick(3000)=="--" and mem:read_u8(RESTORE_STATE)==4,
+        "a decision timeout interrupted an approved transfer")
  mem:write_u8(VIEW,0)
  local c0="RS00 "..fixture:sub(1,30)
  local c1="RS01 "..fixture:sub(31)
@@ -456,11 +489,20 @@ assert(mem:read_u16(PLY)==1 and mem:read_u8(GAME_OVER)==3,"legacy restart erased
 assert_partial_stats(1)
 assert(restart_event(RESET,"RESET")=="--","duplicate restart bypassed consent")
 restart_event(CANCEL_RESET,"CANCEL RESET")
+assert(sent_text()=="NACK RESET","restart withdrawal reply")
 assert(bank_read(cold_bank,CONTROL_STATE)==0 and mem:read_u16(PLY)==1,"restart cancellation")
 assert(restart_event(RESET,"RESET")=="--","restart re-offer bypassed consent")
+assert(decision_tick(2999)=="--" and bank_read(cold_bank,CONTROL_STATE)~=0,
+       "restart prompt expired a frame early")
+decision_tick(3000)
+assert(sent_text()=="NACK RESET" and bank_read(cold_bank,CONTROL_STATE)==0 and
+       mem:read_u8(GAME_OVER)==3 and mem:read_u16(PLY)==1,"restart expiry discarded result")
+assert(restart_event(RESET,"RESET")=="--","retry restart after timeout")
 invoke(NET_CONTROL_KEY,{string.byte("y")},"")
 assert(mem:read_u16(PLY)==0 and mem:read_u8(GAME_OVER)==0,"consented restart did not start")
-print("FINISHED SESSION PASS: replayed RESET, cancel and explicit consent")
+restart_event(CANCEL_RESET,"CANCEL RESET")
+assert(sent_text()=="ACK RESET","accepted RESET was not replayed on crossed cancel")
+print("FINISHED SESSION PASS: replayed RESET, cancel, expiry and explicit consent")
 -- Seed TURN for this synthetic session so ACK accounting has a known sample.
 local old_page=io:read_u8(0xe2)
 io:write_u8(0xe2,cold_bank)
@@ -477,19 +519,46 @@ assert(mem:read_u16(PLY)==1 and board(4,4)=="P" and completed>=17,
            mem:read_u8(NET_PEER_KNOWN),read_text(NOTICE,26)))
 restart_event(ACK_MOVE,"ACK 1")
 assert(mem:read_u16(PLY)==1 and bank_read(stats_page,STATS,true)==completed,"duplicate ACK counted")
-old_page=io:read_u8(0xe2)
-io:write_u8(0xe2,cold_bank)
-mem:write_u16(TAKEBACK_PLY,1)
-io:write_u8(0xe2,old_page)
-restart_event(ACK_MOVE,"ACK 1")
-assert(mem:read_u16(PLY)==0 and board(6,4)=="P" and bank_read(stats_page,STATS,true)==0,
-       "accepted takeback left its timing contribution")
-print("NETWORK STATS PASS: committed ACK, duplicate ACK and accepted takeback")
-
--- Play both sides through the session handler with a controlled peer.
 mem:write_u8(NET_POLL,0xc9)
 mem:write_u8(NET_RETRY,0xc9)
 mem:write_u8(NET_ACTIVE,1)
+local bl,bh=word(SEND_BUSY)
+put(send_stub,{0x3e,1,0x32,bl,bh,0x21,0,0,0xc9})
+invoke(NET_CONTROL_KEY,{string.byte("t")},"")
+assert(mem:read_u8(RETRY_COUNT)==255 and bank_read(cold_bank,TAKEBACK_PLY,true)==1,
+       "busy first handoff lost the request or armed its deadline")
+mem:write_u8(RETRY_TIMER,0)
+mem:write_u8(SEND_BUSY,0)
+put(send_stub,send_ok)
+decision_tick(4000)
+assert(sent_text()=="TAKEBACK 1" and mem:read_u8(RETRY_COUNT)==0,
+       "first successful handoff did not arm a new decision")
+assert(decision_tick(2999)=="--" and bank_read(cold_bank,TAKEBACK_PLY,true)==1,
+       "takeback expired early")
+decision_tick(3000)
+assert(sent_text()=="CANCEL TAKEBACK 1" and
+       bank_read(cold_bank,TAKEBACK_PLY,true)==0 and mem:read_u16(PLY)==1,
+       "takeback not released after cancellation send")
+restart_event(ACK_MOVE,"ACK 1")
+restart_event(ACK_MOVE,"ACK 1")
+assert(mem:read_u16(PLY)==0 and board(6,4)=="P" and bank_read(stats_page,STATS,true)==0,
+       "crossed takeback ACK did not roll back exactly once")
+
+assert(restart_event(DRAW,"DRAW")=="--","early draw reply")
+restart_event(CANCEL_DRAW,"CANCEL DRAW")
+assert(sent_text()=="NACK DRAW","received draw cancellation was not confirmed")
+assert(restart_event(DRAW,"DRAW")=="--" and bank_read(cold_bank,CONTROL_STATE)~=0,
+       "a fresh draw offer was rejected after an explicit withdrawal")
+decision_tick(3000)
+assert(sent_text()=="NACK DRAW","expired draw prompt not rejected")
+restart_event(DRAW,"DRAW")
+assert(sent_text()=="NACK DRAW","duplicate draw reopened an expired prompt")
+restart_event(CANCEL_TAKEBACK,"CANCEL TAKEBACK 1")
+assert(sent_text()=="NACK 1","unmatched takeback cancellation reply")
+assert(mem:read_u16(CANARY)==canary,"session decisions changed stack canary")
+print("DECISION ACCEPTANCE PASS: deadlines, retry handoff, reply replay and crossed takeback ACK")
+
+-- Play both sides through the session handler with a controlled peer.
 mem:write_u8(LOCAL_COLOR,0)
 invoke(NET_STATUS,{},"")
 local function set_turn(ply)
