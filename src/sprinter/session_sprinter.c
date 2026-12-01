@@ -69,6 +69,7 @@
 #include "spectrum/ui/info_panel.h"
 #include "sprinter/game_snapshot.h"
 #include "sprinter/recovery.h"
+#include "sprinter/identity.h"
 #include "spectrum/restore/restore.h"
 #include "spectrum/fileui/fileui.h"
 
@@ -1093,6 +1094,7 @@ void net_retry_tick(void) {
     if (!local_retry_pending()) {
         pending_retry_timer = 0u;
         control_retry_count = 0u;
+        sprinter_identity_tick();
         return;
     }
     if (pending_retry_timer != 0u) {
@@ -1266,9 +1268,8 @@ void net_session_begin(void) {
     sprinter_journal_reset(0u, 0u);
     spectrum_gui_game_timer_start();
     net_status_refresh();
-    /* S9 chat pass: chat has no menu entry and no static HUD label (render_
-       core.asm's _spectrum_info_show_game explains why the divider carries
-       no "Chat" title -- no pixel budget for it); ENTER is the only way in,
+    if (!spectrum_gui_fileui_visible()) spectrum_info_show_game();
+    /* S9 chat pass: chat has no menu entry or static HUD label. ENTER is the only way in,
        and it is not discoverable without a hint. The moment the peer goes
        ready is the first point ENTER actually does anything (net_chat_
        blocked() aside), so that is where the hint belongs -- one-shot, not
@@ -1569,6 +1570,10 @@ static unsigned char net_handle_mqtt_event(unsigned char event,
 
 static void net_handle_event(unsigned char event, const char *payload,
                              unsigned char retained) {
+    if (event == NETCHESSZX_SESSION_EVENT_UNKNOWN && payload[0] == 'M') {
+        sprinter_identity_receive(payload);
+        return;
+    }
     /* A failed NET handler has already dropped the session after dispatch.
      * Its zero result falls through to the not-ready guard below. */
     if (!netchesszx_transport_is_mqtt() && net_dispatch(SPRINTER_NET_HELLO)) return;
@@ -1853,8 +1858,13 @@ static void net_handle_event(unsigned char event, const char *payload,
             net_drop("Opponent left");
         }
     } else if (event == NETCHESSZX_SESSION_EVENT_GAME_START) {
+        uint8_t old_color = netchesszx_local_color;
+
         (void)netchesszx_session_direct_apply_start_side(payload);
         (void)netchesszx_session_send_ack_game_start();
+        if (old_color != netchesszx_local_color && !spectrum_gui_fileui_visible()) {
+            spectrum_info_show_game();
+        }
     }
 }
 

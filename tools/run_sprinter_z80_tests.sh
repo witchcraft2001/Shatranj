@@ -111,6 +111,7 @@ python3 "$repo_root/tools/check_sprinter_host_overlay.py" \
   --map "$repo_root/build/sprinter/overlay_net_sprinter.map" \
   --bin "$repo_root/build/sprinter/overlay_net_sprinter.bin" \
   --cold-map "$repo_root/build/sprinter/cold_page_image.map" \
+  --resident-map "$repo_root/build/sprinter/resident_c.map" \
   --defs "$generated_dir/host_test_defs.inc"
 
 byte_at() { dd if="$1" bs=1 skip="$2" count=1 2>/dev/null | od -An -tu1 | tr -d ' \n'; }
@@ -140,6 +141,7 @@ names = ["decode", "phases", "_active", "_held", "_repeat", "_armed", "_last_fra
 names += ["_sprinter_journal_move", "_sprinter_journal_undo", "_sprinter_journal_reset",
           "_sprinter_journal_count", "_sprinter_journal_partial", "_sprinter_journal_base_ply",
           "_sprinter_last_committed_move", "_spectrum_gui_log_ply_get", "_side_to_move"]
+names += ["_net_status_refresh"]
 Path(sys.argv[2]).write_text("\n".join("setup"+n+" EQU $%04X" % symbols[n] for n in names)+"\n")
 PYSETUP
 

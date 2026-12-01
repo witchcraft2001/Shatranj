@@ -256,6 +256,9 @@ SETUP_PAGE_ENTRIES.update({
     "sprinter_log_import": 0xC030,
     "sprinter_recovery_changed": 0xC033, "sprinter_recovery_detach": 0xC036,
     "sprinter_recovery_end": 0xC039, "sprinter_recovery_retry": 0xC03C,
+    "spectrum_info_show_game": 0xC03F, "net_status_refresh": 0xC042,
+    "sprinter_identity_reset": 0xC045, "sprinter_identity_receive": 0xC048,
+    "sprinter_identity_tick": 0xC04B,
 })
 
 STJ_PAGE_ENTRIES = {

@@ -47,6 +47,13 @@ ENDIF
     jp _sprinter_recovery_detach
     jp _sprinter_recovery_end
     jp _sprinter_recovery_retry
+    EXTERN _spectrum_info_show_game, _net_status_refresh
+    EXTERN _sprinter_identity_reset, _sprinter_identity_receive, _sprinter_identity_tick
+    jp _spectrum_info_show_game
+    jp _net_status_refresh
+    jp _sprinter_identity_reset
+    jp _sprinter_identity_receive
+    jp _sprinter_identity_tick
 
 start:
     call    crt0_init       ; defensive trap; entry table is the real API

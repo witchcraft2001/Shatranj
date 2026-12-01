@@ -38,6 +38,7 @@
         include "fixed_layout.inc"
         include "platform_test_defs.inc"
         include "coldrender_test_defs.inc"
+        include "setup_test_defs.inc"
 
 ; --- recorder ids ----------------------------------------------------------
 ; One per paint the rebuild must reach. Numbered in the order about_restore_
@@ -64,6 +65,7 @@ ID_TURN         EQU 17      ; spectrum_gui_set_turn_label
 ID_LAST         EQU 17
 
 LOG             EQU #B800   ; call log, one id per entry, clear of everything
+STATUS_BACKUP   EQU #9800   ; copy of the cold region overlapped by Setup
 
 start:
         ld      sp,#7000
@@ -312,6 +314,24 @@ rec_notice:         RECORDER ID_NOTICE
 rec_status_live:    RECORDER ID_STATUS_LIVE
 rec_turn:           RECORDER ID_TURN
 
+; The emulator for this fixture has one flat window. Map the shipped Setup
+; bytes for the status call, then restore the already-patched cold bytes.
+status_bridge:
+        ld      hl,#C000
+        ld      de,STATUS_BACKUP
+        ld      bc,setup_end-setup_image
+        ldir
+        ld      hl,setup_image
+        ld      de,#C000
+        ld      bc,setup_end-setup_image
+        ldir
+        call    setup_net_status_refresh
+        ld      hl,STATUS_BACKUP
+        ld      de,#C000
+        ld      bc,setup_end-setup_image
+        ldir
+        ret
+
 patch_table:
         ; The two fades must be recorded, not merely observed: they are the
         ; only entries here that would otherwise RUN, and fade_in's ramp
@@ -334,6 +354,7 @@ patch_table:
         dw      _spectrum_gui_set_connected,      rec_conn
         dw      _spectrum_render_notice,          rec_notice
         dw      _net_status_idle,                 rec_status_live
+        dw      _net_status_refresh,              status_bridge
         dw      _spectrum_gui_set_turn_label,     rec_turn
         dw      resident_set_turn_label,          rec_turn
         dw      0
@@ -342,6 +363,12 @@ log_ptr:        dw 0
 log_count:      db 0
 pos_a:          db 0
 saved_cells:    ds 4,0
+
+        ds      #1800-$,0
+setup_image:
+        incbin  "setup_image.bin"
+setup_end:
+        assert  STATUS_BACKUP+setup_end-setup_image <= LOG
 
 ; Load the resident implementation of the network status and turn refresh.
         ds      C_IMAGE_ENTRY_ADDR-$,0

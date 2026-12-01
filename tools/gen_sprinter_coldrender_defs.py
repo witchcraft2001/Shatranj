@@ -68,6 +68,7 @@ COLD_RENDER_SYMBOLS = [
     "_spectrum_gui_set_connected",
     "_spectrum_gui_set_turn_label",
     "_net_status_idle",
+    "_net_status_refresh",
     # State the test seeds so the run takes one determinate path through
     # gui.c, plus the modal gate it checks was lowered.
     "_net_active",

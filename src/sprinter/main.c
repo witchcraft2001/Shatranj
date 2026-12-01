@@ -424,7 +424,7 @@ static void apply_takeback_snapshot(void) {
     spectrum_gui_notify_persistent("Takeback");
 }
 
-static void net_status_idle(void) {
+void net_status_idle(void) {
     spectrum_gui_set_connected(0u);
     spectrum_gui_set_status("HOT SEAT");
 }
@@ -444,34 +444,6 @@ void net_set_turn_label_from_side(void) {
             ? SPRINTER_TURN_YOURS : SPRINTER_TURN_OPPONENT);
     }
 }
-
-/* The status band's left cell and the panel's turn label are the two HUD
-   fields gui.c does NOT keep a repaintable copy of: spectrum_gui_set_status
-   builds its line into a caller stack local and paints it, and spectrum_gui_
-   set_turn_label just forwards a mode byte. Every other field survives a
-   repaint out of gui.c's own state (spectrum_gui_restore_full_screen). So
-   the one place that knows what they should say is here, and it derives them
-   from the same live session state their original call sites used:
-   net_status_idle for no session (main.c's own hot-seat pair, connected=0 +
-   "HOT SEAT"), net_session_begin's pair once the peer is known, and menu_
-   network/net_mqtt_peer_lost's pair while a session is up but unpaired. */
-void net_status_refresh(void) {
-    if (!net_active) {
-        net_status_idle();
-    } else if (net_peer_known) {
-        spectrum_gui_set_connected(2u);
-        spectrum_gui_set_status(netchesszx_transport_is_mqtt()
-            ? sprinter_room_status : netchesszx_local_side_name());
-    } else if (netchesszx_transport_is_mqtt()) {
-        spectrum_gui_set_connected(1u);
-        spectrum_gui_set_status(sprinter_room_status + SPRINTER_SIDE_WIDTH + 1u);
-    } else {
-        spectrum_gui_set_connected(2u);
-        spectrum_gui_set_status("WAITING");
-    }
-    net_set_turn_label_from_side();
-}
-
 
 static unsigned char net_send_move_wire(uint16_t ply, const char *move) {
     char payload[24];
@@ -594,6 +566,7 @@ static void fileui_open(void) {
 static void fileui_close(void) {
     spectrum_gui_restore_board_area();
     saveload_full_redraw();
+    spectrum_info_show_game();
 }
 
 /* --- About screen (S9 About pass) -------------------------------------------

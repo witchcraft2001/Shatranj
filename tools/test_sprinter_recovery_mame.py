@@ -2,6 +2,7 @@
 """Prepare the crash and retirement acceptance test for the canonical IMG."""
 import ast
 from pathlib import Path
+import subprocess
 
 from test_sprinter_piece_mame import symbols
 
@@ -15,6 +16,10 @@ resident = symbols(build / "resident_c.map")
 platform = symbols(build / "platform_primitives.sym")
 bank = symbols(build / "recovery_image.map")
 cold = symbols(build / "cold_page_image.map")
+setup = symbols(build / "setup_image.map")
+subprocess.run(["mcopy", "-i", build / "SHATRANJ-SMOKE.IMG", "-", "::SHATRANJ.CFG"],
+               input=b"version=1\ncontroller=keyboard\nisa_slot=1\nisa_port=1\nname=WWWWWWWWWW\n",
+               check=True)
 source = (root / "tools/test_sprinter_piece_mame.py").read_text()
 lua = ast.literal_eval("'''" + source.split("    lua = '''", 1)[1].split("'''", 1)[0] + "'''")
 lua = lua.replace("pieces40_review", "recovery_review")
@@ -53,12 +58,19 @@ addresses = {
     "ROLE": resident["_netchesszx_session_role"],
     "LOCAL_COLOR": resident["_netchesszx_local_color"],
     "HOST_COLOR": resident["_netchesszx_host_color"],
+    "IDENTITY_TICK": resident["_sprinter_identity_tick"],
+    "PEER_NAME": setup["_peer_name"],
+    "PEER_PLATFORM": setup["_peer_platform"],
+    "LOCAL_NAME_LINE": setup["_name_line"],
+    "MQTT_FLAGS": resident["_net_mqtt_flags"],
+    "ROOM_STATUS": platform["LOWRAM_STATUS_ADDR"],
 }
 event_source = (root / "src/spectrum/session/event.h").read_text().split("} netchesszx_session_event_t", 1)[0]
 events = [line.strip().split(" ")[0].rstrip(",") for line in event_source.splitlines()
           if line.startswith("    NETCHESSZX_SESSION_EVENT_")]
 addresses["MOVE"] = events.index("NETCHESSZX_SESSION_EVENT_MOVE")
 addresses["TAKEBACK"] = events.index("NETCHESSZX_SESSION_EVENT_TAKEBACK")
+addresses["RESET"] = events.index("NETCHESSZX_SESSION_EVENT_RESET")
 for name in ("RQ", "RY", "RS", "RA"):
     addresses[name] = events.index("NETCHESSZX_SESSION_EVENT_RESTORE_" + name)
 lua += "\n" + "\n".join(f"local {name}={value}" for name, value in addresses.items()) + "\n"
@@ -80,6 +92,16 @@ local function board(row,col) return string.char(mem:read_u8(BOARD+row*8+col)) e
 local function journal_count()
  local page=mem:read_u8(0x401c)
  return bank_byte(page,JOURNAL_COUNT)+256*bank_byte(page,JOURNAL_COUNT+1)
+end
+local function identity_name(address)
+ local page=mem:read_u8(0x401c)
+ local name=""
+ for offset=0,16 do
+  local value=bank_byte(page,address+offset)
+  if value==0 then return name end
+  name=name..string.char(value)
+ end
+ error("unterminated player name")
 end
 local function idle()
  return mem:read_u8(WORKING)==0 and mem:read_u8(EVENTS)==0
@@ -218,10 +240,11 @@ local stub={0x21,2,0,0x39,0x5e,0x23,0x56,0x1a,0x32,sent_lo,sent_hi,
 for i,value in ipairs(stub) do mem:write_u8(send_stub+i-1,value) end
 mem:write_u8(SEND,0xc3); mem:write_u16(SEND+1,send_stub)
 mem:write_u8(NET_POLL,0xc9); mem:write_u8(NET_RETRY,0xc9)
-local function message(text)
- for i=1,#text do mem:write_u8(payload+i-1,text:byte(i)) end
- mem:write_u8(payload+#text,0)
+local function write_text(address,text)
+ for i=1,#text do mem:write_u8(address+i-1,text:byte(i)) end
+ mem:write_u8(address+#text,0)
 end
+local function message(text) write_text(payload,text) end
 local function incoming_move(ply,move,success)
  message(string.format("MOVE %d %s",ply,move))
  mem:write_u8(sent,0); mem:write_u8(result_at_send,success)
@@ -313,6 +336,13 @@ until_true(180,function() return mem:read_u8(START_PENDING)==3 end,"pre-RY cance
 assert(probe(1)==0,"pre-RY cancel erased the checkpoint")
 mem:write_u8(TRANSPORT,0)
 ready_host()
+event(0,"MACH NXT")
+event(0,"MNAME MMMMMMMMMM")
+invoke(IDENTITY_TICK,{})
+assert(identity_name(PEER_NAME)=="MMMMMMMMMM" and identity_name(LOCAL_NAME_LINE)=="MNAME WWWWWWWWWW"
+       and bank_byte(mem:read_u8(0x401c),PEER_PLATFORM)==2 and mem:read_u8(sent)==string.byte("M"),
+       "Direct identity was not exchanged before RESTORE")
+frames(2); screen:snapshot("02-direct-identity-before-restore.png")
 mem:write_u16(PLY,0)
 mem:write_u8(sent,0)
 start=machine.time:as_double()
@@ -327,17 +357,34 @@ event(RA,"RA")
 until_true(180,function() return mem:read_u8(RESUME)==0 end,"host resume did not finish")
 assert(mem:read_u8(PEER_KNOWN)==1 and mem:read_u8(START_PENDING)==0 and
        mem:read_u16(PLY)==2 and journal_count()==4,"host failed to adopt the staged history")
+assert(identity_name(PEER_NAME)=="MMMMMMMMMM","Direct RESTORE discarded peer identity")
 wait_checkpoint()
 event(RA,"RA")
 assert(idle(),"a duplicate RA queued another checkpoint")
 
 message("Link down")
 invoke(NET_DROP,{payload})
+assert(identity_name(PEER_NAME)=="" and bank_byte(mem:read_u8(0x401c),PEER_PLATFORM)==0,
+       "disconnect leaked identity to the next peer")
 mem:write_u8(NET_ACTIVE,1); mem:write_u8(PEER_KNOWN,0)
 mem:write_u8(READY,1); mem:write_u8(START_PENDING,0)
 mem:write_u8(TRANSPORT,1)
 mem:write_u8(ROLE,1); mem:write_u8(LOCAL_COLOR,1)
 mem:write_u16(PLY,0)
+write_text(ROOM_STATUS,"BLACK MQTT ROOM TEST01")
+mem:write_u8(MQTT_FLAGS,3)
+event(0,"MNAME RETAINED")
+mem:write_u8(MQTT_FLAGS,6)
+event(0,"MNAME WRONG_SIDE")
+mem:write_u8(MQTT_FLAGS,0)
+event(0,"MNAME META")
+assert(identity_name(PEER_NAME)=="","an ineligible publication named the MQTT peer")
+mem:write_u8(MQTT_FLAGS,2)
+event(0,"MNAME ZX-81_2026")
+event(0,"MACH MAC")
+invoke(IDENTITY_TICK,{})
+assert(identity_name(PEER_NAME)=="ZX-81_2026" and mem:read_u8(sent)==string.byte("M"),
+       "MQTT identity was not exchanged before RESTORE")
 event(RQ,"RQ")
 assert(mem:read_u8(RESTORE_PROMPT)==1,"READY guest ignored the host's recovery offer")
 press("Y")
@@ -348,12 +395,18 @@ event(RS,"RS00 "..appended_wire:sub(1,30))
 assert(mem:read_u16(PLY)==2 and mem:read_u8(PEER_KNOWN)==1 and
        bank_byte(mem:read_u8(0x401c),JOURNAL_PARTIAL)==1 and journal_count()==0,
        "guest did not enter the restored game with partial history")
+assert(identity_name(PEER_NAME)=="ZX-81_2026","MQTT RESTORE discarded peer identity")
+frames(2); screen:snapshot("03-mqtt-identity-after-restore.png")
 event(RS,"RS00 "..appended_wire:sub(1,30))
 assert(mem:read_u16(PLY)==2 and journal_count()==0,"duplicate chunk applied twice")
 wait_checkpoint()
 incoming_move(3,"g1f3",1)
 assert(mem:read_u16(PLY)==3 and board(5,5)=="N" and journal_count()==1,
        "guest did not continue from the recovered ply")
+event(RESET,"RESET")
+assert(mem:read_u16(PLY)==0 and identity_name(PEER_NAME)=="ZX-81_2026",
+       "same-peer RESET discarded the name or failed to start the next game")
+print("IDENTITY ACCEPTANCE PASS: Direct and MQTT readiness, routing, reconnect, RESTORE and RESET")
 print("NETWORK RESUME ACCEPTANCE PASS: host decline and cancel, Direct host and MQTT guest before START")
 print("RECOVERY ACK ACCEPTANCE PASS: Direct busy/retry and duplicate, MQTT MOVE/takeback and silent loss")
 print("RECOVERY ACCEPTANCE PASS: actual disk, interrupted generation, reboot, staging and retirement")

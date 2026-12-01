@@ -529,6 +529,10 @@ RQ/RY/RN/RS00/RS01/RA are parsed and sequenced by the reducer. File I/O,
 snapshot encoding/decoding, and applying the delivered snapshot remain domain
 work reported through `EV_GAME_RESULT`.
 
+Optional identity belongs to one READY peer association. It is independent
+of START and RESTORE and carries no gameplay actions or replies. A same-peer
+RESET, load or restore retains it. Peer loss or replacement clears it.
+
 A host may request RESTORE on a fresh READY link before starting a game.
 A successful restore establishes the snapshot's phase and ply in that
 session. Adapters enter the restored game through RESTORE completion.

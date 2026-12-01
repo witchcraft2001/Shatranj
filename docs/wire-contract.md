@@ -41,6 +41,8 @@ semantics.
 | `CHAT <text>` | Chat text. Max visible text is 42 chars. |
 | `PING` / `ACK PING` | Keepalive. |
 | `BYE` | Peer disconnect. |
+| `MNAME <name>` | Optional nickname after peer readiness. One space and 1–10 characters from `A-Z`, `0-9`, `-` and `_`, followed by end of payload. A blank local name sends no frame. |
+| `MACH <platform>` | Optional platform advisory after peer readiness. Registered tokens are `ZX`, `NXT`, `MAC`, `LNX`, `PC` and `SPCX`. |
 | `RQ` | Request permission to restore a saved position. |
 | `RY` / `RN` | Accept or reject/cancel a restore exchange. |
 | `RS00 <30 Base64URL chars>` | First 30 ASCII characters of the unpadded Base64URL restore encoding. Exactly 35 wire bytes including the `RS00 ` prefix. |
@@ -68,6 +70,7 @@ Normative per-payload topic table:
 | Game payloads (`MOVE`, `TAKEBACK`, `DRAW`, `RESET`, `RESIGN`, `CHAT`, `PING`, `BYE`) | own lateral (`w2b` white, `b2w` black) | inbound lateral |
 | `ACK` / `NACK` responses to game payloads (incl. `ACK PING`) | peer ACK topic (`ack_b` from white, `ack_w` from black) | inbound ACK topic and inbound lateral |
 | `RQ`, `RY`, `RN`, `RS00`, `RS01`, `RA` | own lateral, live, never retained | inbound lateral |
+| `MNAME`, `MACH` | own lateral, live, never retained | inbound lateral |
 
 `GAME START` and its ACK/NACK are the only payloads with two canonical
 emission topics: the Spectrum family publishes them on `meta`, the PC family
@@ -104,6 +107,9 @@ chunk sends `RN` without applying again.
 - Treat unknown optional tails as advisory text unless the verb requires exact grammar.
 - Do not send PC-only or Spectrum-only variants.
 - Keep MQTT `GAME START` plain for canonical output.
+- Consume identity advisories in either order. Drop invalid identity,
+  pre-ready identity and identity on retained or non-lateral MQTT routes.
+  Names are public display metadata. Unknown identity verbs are silent.
 
 `RESIGN` remains wire-compatible with older peers because its acknowledgement
 and the following rematch use existing payloads. A current peer automatically

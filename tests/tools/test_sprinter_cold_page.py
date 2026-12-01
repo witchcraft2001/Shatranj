@@ -285,7 +285,7 @@ class ColdPageSourceAgreementTest(unittest.TestCase):
         c_side.update(("sprinter_timer_snapshot", "sprinter_timer_restore"))
         for source in ("setup_sprinter.c", "setup_moved.c",
                        "game_snapshot.c", "game_journal.c", "stj_save.c",
-                       "recovery_store.c", "resume_sprinter.c"):
+                       "recovery_store.c", "resume_sprinter.c", "identity.c"):
             setup_source = (ROOT / "src/sprinter" / source).read_text()
             c_side.update(re.findall(r"^void\s+(\w+)\s*\(", setup_source, re.M))
             c_side.update(re.findall(r"^uint8_t\s+(\w+)\s*\(", setup_source, re.M))

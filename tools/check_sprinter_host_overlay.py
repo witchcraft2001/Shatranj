@@ -32,6 +32,7 @@ def main():
     parser.add_argument('--bin', required=True)
     parser.add_argument('--defs')
     parser.add_argument('--cold-map')
+    parser.add_argument('--resident-map')
     args = parser.parse_args()
     symbols = parse_map(Path(args.map))
     check(Path(args.bin).read_bytes(), symbols)
@@ -49,6 +50,9 @@ def main():
                      'sprinter_recovery_detach', 'sprinter_recovery_end',
                      'spectrum_gui_reset_chat', 'spectrum_gui_notify')
             text += ''.join(f'host_cold_{n}: EQU ${cold[n]:04X}\n' for n in names)
+        if args.resident_map:
+            resident = parse_map(Path(args.resident_map))
+            text += f"host_res_sprinter_identity_reset: EQU ${resident['sprinter_identity_reset']:04X}\n"
         Path(args.defs).write_text(text)
     print('[OK] NET entry table, WIN3 wrappers and stable WIN2 bridge')
 if __name__ == '__main__':

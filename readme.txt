@@ -106,6 +106,15 @@ host displays its IP address. The other player chooses Join, enters that
 address and the same port, then connects. For direct play over the
 internet, the guest must be able to reach the host's TCP port.
 
+Player names
+------------
+Open Setup from the board and select Name. Type up to ten letters, digits,
+hyphens or underscores. The game converts letters to uppercase. Press
+Backspace to shorten or clear the name, then Enter to accept the edit.
+Choose Apply for the next connection or Save to remember it after restart.
+Names appear above the White and Black move columns in Direct and MQTT.
+An empty name displays the color label. Use a nickname for public rooms.
+
 Continuing an interrupted game
 ------------------------------
 After a restart, Resume last game? appears before Network Setup if a

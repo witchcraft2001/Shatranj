@@ -5,12 +5,18 @@
 #include "spectrum/config/session.h"
 #include "spectrum/session/mqtt.h"
 #include "spectrum/transport/keepalive_protocol.h"
+#if defined(NETCHESSZX_SPRINTER) && !defined(SPRINTER_HOST_TEST)
+#include "sprinter/identity.h"
+#endif
 
 uint8_t netchesszx_session_peer_ready_state;
 
 void netchesszx_session_peer_reset(void)
 {
     netchesszx_session_peer_ready_state = 0u;
+#if defined(NETCHESSZX_SPRINTER) && !defined(SPRINTER_HOST_TEST)
+    sprinter_identity_reset();
+#endif
 }
 
 void netchesszx_session_peer_mark_ready(void)
@@ -79,7 +85,11 @@ uint8_t netchesszx_session_mqtt_host_flags(const char *payload,
         return 0u;
     }
     if (new_live_session) {
+#ifdef NETCHESSZX_SPRINTER
+        netchesszx_session_peer_reset();
+#else
         netchesszx_session_peer_ready_state = 0u;
+#endif
     }
     if (color_changed) {
         flags |= NETCHESSZX_SESSION_MQTT_HOST_COLOR_CHANGED;

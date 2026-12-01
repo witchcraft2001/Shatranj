@@ -19,6 +19,7 @@ start:
         ; packaged MAME test exercises the separate recovery-policy bank.
         ld (host_cold_sprinter_recovery_detach),a
         ld (host_cold_sprinter_recovery_end),a
+        ld (host_res_sprinter_identity_reset),a
         ld a,#c3
         ld (host_cold_spectrum_overlay_exec_cached),a
         ld hl,dispatch

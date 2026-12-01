@@ -112,6 +112,7 @@ uint8_t net_mqtt_down_reason;
  * showing the offer dialog the whole time, is exactly this case (second MAME
  * round, 2026-08-16). */
 uint8_t net_send_busy;
+static uint8_t advisory_tx;
 
 /* Which step of the NET overlay's MQTT sequence gave up, and what uNet made
  * of it. Written by net_mqtt_ui_sprinter.c's mqtt_ovl_fail (see that file
@@ -221,6 +222,10 @@ uint8_t net_send_raw(const uint8_t *packet, uint8_t len)
         }
         if (ng_v_call_status != NC_UNET_NERR_BUSY) {
             break;
+        }
+        if (advisory_tx) {
+            net_send_busy = 1u;
+            return 0u;
         }
         frame_wait();
     }
@@ -509,6 +514,17 @@ uint8_t spectrum_net_send_text(const char *text) NETCHESSZX_FASTCALL
      * net_send_raw during the S9 MQTT-lag fix (2026-08-19), the same fix
      * that removed net_mqtt_send_raw's identical twin. */
     return net_send_raw((const uint8_t *)net_tx_line, len);
+}
+
+/* A busy driver defers this cosmetic frame to a later game tick. */
+uint8_t sprinter_send_advisory(const char *text)
+{
+    uint8_t sent;
+
+    advisory_tx = 1u;
+    sent = spectrum_net_send_text(text);
+    advisory_tx = 0u;
+    return sent;
 }
 
 uint8_t spectrum_net_send_ping(void)

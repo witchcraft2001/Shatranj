@@ -64,11 +64,14 @@ const DirectParityScenario direct_parity_host_smoke = {
 
 static const uint8_t guest_smoke_hello[] =
     "HELLO DIRECT HOST WHITE=HOST";
+static const uint8_t guest_smoke_optional_name[] = "MNAME NEXT_1";
 
 static const DirectParityStep guest_smoke_steps[] = {
     { 0, DIRECT_PARITY_IN_LINK_UP, 1u, 0u, 0u, 0u, 0u },
     { guest_smoke_hello, DIRECT_PARITY_IN_RX, 1u,
       (uint8_t)(sizeof(guest_smoke_hello) - 1u), 0u, 0u, 0u },
+    { guest_smoke_optional_name, DIRECT_PARITY_IN_RX, 1u,
+      (uint8_t)(sizeof(guest_smoke_optional_name) - 1u), 0u, 0u, 0u },
     { 0, DIRECT_PARITY_IN_LINK_DOWN, 1u, 0u, 0u, 0u, 0u }
 };
 

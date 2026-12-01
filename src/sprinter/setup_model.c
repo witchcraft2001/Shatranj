@@ -5,7 +5,7 @@ uint8_t settings_parse(char *text, sprinter_settings *out) {
     sprinter_settings result;
     uint8_t seen = 0, bit, value;
     char *line, *end, *equal;
-    result.controller = result.slot = result.port = 0;
+    memset(&result, 0, sizeof(result));
     while (*text) {
         line = text;
         while (*text && *text != '\n') ++text;
@@ -29,11 +29,15 @@ uint8_t settings_parse(char *text, sprinter_settings *out) {
             value = equal[0] - '1';
             if (line[4] == 's') { bit = 4; result.slot = value; }
             else { bit = 8; result.port = value; }
+        } else if (!strcmp(line, "name")) {
+            if (seen & 16u) memset(result.name, 0, sizeof(result.name));
+            else if (netchess_player_name_valid(equal)) strcpy(result.name, equal);
+            seen |= 16u;
         }
         if (seen & bit) return 0;
         seen |= bit;
     }
-    if (seen != 15) return 0;
+    if ((seen & 15u) != 15u) return 0;
     *out = result;
     return 1;
 }
@@ -43,4 +47,7 @@ void settings_format(char *text, const sprinter_settings *settings) {
     strcat(text, "\nisa_slot=1\nisa_port=1\n");
     text[strlen(text)-13] += settings->slot;
     text[strlen(text)-2] += settings->port;
+    strcat(text, "name=");
+    strcat(text, settings->name);
+    strcat(text, "\n");
 }

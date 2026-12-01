@@ -91,6 +91,14 @@ static void test_coalesced_direct_lines(void)
     check_line("recovery: order preserved", "B");
     check_line("recovery: order preserved", "C");
     check_line("recovery: order preserved", "D");
+
+    nc_init();
+    feed_str("HELLO DIRECT HOST W\nHELLO DIRECT HOST W\n");
+    feed_str("MACH NXT\nMNAME WWWWWWWWWW\n");
+    check_line("identity: initial hello", "HELLO DIRECT HOST W");
+    check_line("identity: duplicate hello", "HELLO DIRECT HOST W");
+    check_line("identity: platform", "MACH NXT");
+    check_line("identity: full name", "MNAME WWWWWWWWWW");
 }
 
 static void test_oversize_line_dropped_whole(void)

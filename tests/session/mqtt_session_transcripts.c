@@ -1192,6 +1192,16 @@ static const MqttTranscriptStep move_local_nack_steps[] = {
 static const MqttTranscriptStep move_remote_accept_steps[] = {
     GUEST_ACTIVE_PREFIX,
     {
+        "optional peer name has no legacy gameplay action",
+        EV_RX("MNAME NEXT_1", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),
+        NO_STATE_CHANGE
+    },
+    {
+        "retained identity has no gameplay action",
+        EV_RX("MNAME OLD_PEER", SESSION_ROUTE_GAME, SESSION_RX_RETAINED, 1u),
+        NO_STATE_CHANGE
+    },
+    {
         "retained remote move is ignored",
         EV_RX("MOVE 1 e2e4 e4", SESSION_ROUTE_GAME, SESSION_RX_RETAINED, 1u),
         NO_STATE_CHANGE

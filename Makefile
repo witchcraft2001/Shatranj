@@ -2354,7 +2354,9 @@ $(SPRINTER_SETUP_DEFS): tools/gen_sprinter_setup_defs.py tools/gen_sprinter_cold
 	$(PYTHON) tools/gen_sprinter_setup_defs.py $(SPRINTER_RESIDENT_C_MAP) $@
 SPRINTER_SETUP_SRC := src/sprinter/setup_sprinter.c src/sprinter/setup_model.c \
                       src/sprinter/setup_moved.c \
-                      src/sprinter/game_journal.c asm/sprinter/zcc/setup_input.asm
+                      src/sprinter/game_journal.c asm/sprinter/zcc/setup_input.asm \
+                      src/common/protocol/platform_protocol.c src/sprinter/identity.c \
+                      asm/sprinter/zcc/player_headers.asm
 $(SPRINTER_SETUP_IMAGE): $(SPRINTER_C_HEADERS) $(SPRINTER_SETUP_SRC) asm/sprinter/zcc/setup_crt0.asm $(SPRINTER_SETUP_DEFS) $(SPRINTER_PLATFORM_DEFS_ASM)
 	$(ZCC) +pps -clib=default -SO3 -Isrc -I$(SPRINTER_GENERATED_DIR) -Ca-I$(SPRINTER_GENERATED_DIR) \
 		-DNETCHESSZX_SPRINTER -DNETCHESSZX_FIXED_LOW_RAM -pragma-define:CRT_ORG_CODE=0xC000 \
@@ -2389,8 +2391,10 @@ $(SPRINTER_BUILD_DIR)/recovery_image.bin: $(SPRINTER_RECOVERY_SRC) $(SPRINTER_C_
 $(SPRINTER_BUILD_DIR)/recovery_page.bin: $(SPRINTER_BUILD_DIR)/recovery_image.bin tools/make_sprinter_cold_page.py
 	$(PYTHON) tools/make_sprinter_cold_page.py --image $< --output $@
 
-$(SPRINTER_BUILD_DIR)/test_setup: tests/sprinter/host/test_setup.c src/sprinter/setup_sprinter.c src/sprinter/setup_model.c src/sprinter/setup_model.h src/sprinter/setup_sprinter.h src/sprinter/ui_sprinter.h | $(SPRINTER_BUILD_DIR)
-	$(CC) $(CFLAGS) -DNETCHESSZX_SPRINTER -D__z88dk_fastcall= -I$(SPRINTER_GENERATED_DIR) tests/sprinter/host/test_setup.c src/sprinter/setup_model.c -o $@
+SPRINTER_SETUP_HOST_SRC := tests/sprinter/host/test_setup.c src/sprinter/setup_model.c \
+                          src/common/protocol/platform_protocol.c src/spectrum/transport/mqtt_min.c
+$(SPRINTER_BUILD_DIR)/test_setup: $(SPRINTER_SETUP_HOST_SRC) src/sprinter/setup_sprinter.c src/sprinter/setup_model.h src/sprinter/setup_sprinter.h src/sprinter/ui_sprinter.h src/sprinter/identity.c src/sprinter/identity.h src/common/protocol/platform_protocol.h src/spectrum/transport/mqtt_min.h | $(SPRINTER_BUILD_DIR)
+	$(CC) $(CFLAGS) -DNETCHESSZX_SPRINTER -D__z88dk_fastcall= -I$(SPRINTER_GENERATED_DIR) $(SPRINTER_SETUP_HOST_SRC) -o $@
 sprinter-setup-test: $(SPRINTER_BUILD_DIR)/test_setup
 	$(SPRINTER_BUILD_DIR)/test_setup
 sprinter-host-test: sprinter-setup-test
@@ -2415,6 +2419,7 @@ sprinter-recovery-mame: sprinter-smoke-image
 	$(PYTHON) tools/test_sprinter_recovery_mame.py
 	bash tools/run_sprinter_render_mame.sh recovery-mame
 	rg -q 'RECOVERY ACCEPTANCE PASS' $(SPRINTER_BUILD_DIR)/recovery-mame/run.log
+	rg -q 'IDENTITY ACCEPTANCE PASS' $(SPRINTER_BUILD_DIR)/recovery-mame/run.log
 
 .PHONY: sprinter-setup-page-check
 sprinter-setup-page-check: $(SPRINTER_BUILD_DIR)/setup_page.bin tools/check_sprinter_setup_page.py

@@ -164,6 +164,9 @@ int16_t spectrum_mqtt_parse_publish(const uint8_t *packet,
             ((suffix[1] == 'w' && suffix[2] == '2' && suffix[3] == 'b') ||
              (suffix[1] == 'b' && suffix[2] == '2' && suffix[3] == 'w'))) {
             *flags |= SPECTRUM_LINK_PAYLOAD_GAME_ROUTE;
+#ifdef NETCHESSZX_SPRINTER
+            if (suffix[1] == 'b') *flags |= SPECTRUM_LINK_PAYLOAD_FROM_BLACK;
+#endif
         }
     }
     pos = (uint8_t)(pos + topic_len);
@@ -180,5 +183,8 @@ int16_t spectrum_mqtt_parse_publish(const uint8_t *packet,
     }
     mqtt_copy((uint8_t *)payload, packet + pos, payload_len);
     payload[payload_len] = '\0';
+#ifdef NETCHESSZX_SPRINTER
+    if (payload[0] == 'M' && mqtt_strlen8(payload) != payload_len) return -1;
+#endif
     return (int16_t)payload_len;
 }

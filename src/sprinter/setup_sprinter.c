@@ -1,6 +1,7 @@
 /* Sprinter Setup page. UI calls and polling have separate state: polling
  * never touches the shared overlay context or the renderer's staging area. */
 #include "sprinter/setup_sprinter.h"
+#include "sprinter/identity.h"
 #include "sprinter/setup_model.h"
 #include "sprinter/ui_sprinter.h"
 #include "spectrum/lowram_map.h"
@@ -31,7 +32,9 @@ static char stage[160];
 #define stage ((char *)NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR)
 #endif
 static sprinter_settings active, draft;
-static uint8_t focus, last_frame, held, repeat, armed, startup;
+enum { CONTROLLER, SLOT, PORT, NAME, SAVE, APPLY, CANCEL, FIELD_COUNT };
+static uint8_t focus, last_frame, held, repeat, armed, startup, editing;
+static char previous_name[NETCHESS_PLAYER_NAME_SIZE];
 static char path[84];
 static const char *labels[] = {"Keyboard", "Sega / Kempston port", "Sega / LPT", "ISA SprinterJoy"};
 static void row(uint8_t n, const char *text, uint8_t selected) {
@@ -49,8 +52,15 @@ static void paint(void) {
         row(5, draft.slot ? "ISA slot          < 2 >" : "ISA slot          < 1 >", focus == 1);
         row(6, draft.port ? "Controller port   < 2 >" : "Controller port   < 1 >", focus == 2);
     }
-    row(9, "Save", focus == 3); row(10, "Apply", focus == 4); row(11, "Cancel", focus == 5);
-    row(13, "Arrows: change   Enter: select   Esc: cancel", 0);
+    if (!startup) {
+        strcpy(stage+64, "Name  <");
+        strcat(stage+64, draft.name);
+        strcat(stage+64, editing ? "|>" : ">");
+        row(8, stage+64, focus == NAME);
+    }
+    row(9, "Save", focus == SAVE); row(10, "Apply", focus == APPLY); row(11, "Cancel", focus == CANCEL);
+    row(13, editing ? "Type name   Enter: accept   Esc: cancel" :
+        "Arrows: change   Enter: select   Esc: cancel", 0);
 }
 void input_stop(void) { pad_stop(); held = repeat = 0; armed = 0; }
 static void apply(void) {
@@ -61,7 +71,7 @@ static void apply(void) {
 void setup_init(void) {
     uint16_t count;
     uint8_t failed;
-    active.controller = active.slot = active.port = 0;
+    memset(&active, 0, sizeof(active));
     held = repeat = armed = focus = 0;
     last_frame = frame_counter;
     strcpy(path, spectrum_platform_save_dir()); strcat(path, "SHATRANJ.CFG");
@@ -73,11 +83,38 @@ void setup_init(void) {
         stage[count] = 0;
         if (strlen(stage) == count && settings_parse(stage, &active)) return;
     }
-    active.controller = active.slot = active.port = 0;
+    memset(&active, 0, sizeof(active));
     strcpy(stage, "Invalid settings: Keyboard");
     spectrum_gui_notify(stage, 1);
 }
-void setup_open(void) { draft = active; focus = 0; paint(); }
+void setup_open(void) { draft = active; focus = CONTROLLER; editing = 0; paint(); }
+
+/* The name is copied while the Setup page is mapped. Its caller supplies
+ * a buffer in always-mapped RAM or in this page. */
+void sprinter_copy_player_name(char *name)
+{
+    strcpy(name, active.name);
+}
+
+static void edit_name(uint8_t key)
+{
+    uint8_t length = (uint8_t)strlen(draft.name);
+
+    if (key == 0x8au || key == 0x90u) {
+        strcpy(draft.name, previous_name);
+        editing = 0u;
+    } else if (key == 13u || key == 32u) {
+        editing = 0u;
+    } else if (key == 8u) {
+        if (length) draft.name[length - 1u] = '\0';
+    } else {
+        if (key >= 'a' && key <= 'z') key -= 'a' - 'A';
+        if (length == NETCHESS_PLAYER_NAME_MAX || !NETCHESS_PLAYER_NAME_CHAR_OK(key)) return;
+        draft.name[length++] = key;
+        draft.name[length] = '\0';
+    }
+    paint();
+}
 #ifndef SPRINTER_HOST_TEST
 extern void frame_wait(void);
 extern void key_poll(void);
@@ -106,18 +143,24 @@ void setup_startup(void)
 uint8_t setup_key(uint8_t key) __z88dk_fastcall {
     uint8_t failed;
     uint16_t count;
+    if (editing) { edit_name(key); return 0; }
     if (key == 0x8a || key == 0x90) return 1;
     if (key == 0x81 || key == 0x82) {
-        do { focus = key == 0x81 ? (focus ? focus-1 : 5) : (focus+1)%6; }
-        while (draft.controller != INPUT_ISA && (focus == 1 || focus == 2));
+        do { focus = key == 0x81 ? (focus ? focus-1 : CANCEL) : (focus+1)%FIELD_COUNT; }
+        while ((draft.controller != INPUT_ISA && (focus == SLOT || focus == PORT)) ||
+               (startup && focus == NAME));
     } else if (key == '<' || key == '>' || key == 0x83 || key == 0x84) {
         if (!focus) draft.controller = (draft.controller + ((key == '<' || key == 0x83) ? 3 : 1))%4;
         else if (focus == 1) draft.slot ^= 1;
         else if (focus == 2) draft.port ^= 1;
     } else if (key == 13 || key == 32) {
-        if (focus == 5) return 1;
-        if (startup && focus < 3u) { apply(); return 1; }
-        if (focus == 3) {
+        if (focus == CANCEL) return 1;
+        if (startup && focus < NAME) { apply(); return 1; }
+        if (focus == NAME) {
+            strcpy(previous_name, draft.name);
+            editing = 1u;
+        }
+        if (focus == SAVE) {
             settings_format(stage, &draft); count = strlen(stage);
             esx_fcreate(path);
             if (!esx_handle) { row(14, "Save failed: open", 0); return 0; }
@@ -126,7 +169,7 @@ uint8_t setup_key(uint8_t key) __z88dk_fastcall {
             if (esx_fclose()) failed = 1;
             if (failed) { row(14, "Save failed: write/close", 0); return 0; }
         }
-        if (focus == 3 || focus == 4) { apply(); return 1; }
+        if (focus == SAVE || focus == APPLY) { apply(); return 1; }
     }
     paint(); return 0;
 }

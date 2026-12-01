@@ -22,7 +22,10 @@ sprinter_recovery_ack_wait
 gui_log_ply gui_log_row spectrum_render_moves
 selection_clear saveload_full_redraw
 restore_chunk_have restore_prompt_pending restore_net_clear
-net_send_failed takeback_clear arm_retry restore_send_chunks""".split()
+net_send_failed takeback_clear arm_retry restore_send_chunks
+net_status_idle spectrum_gui_set_connected netchesszx_transport
+netchesszx_session_peer_ready_state spectrum_net_payload_flags sprinter_send_advisory
+spectrum_gui_fileui_visible""".split()
 from gen_sprinter_platform_defs import PLATFORM_SYMBOLS
 names = [n for n in names if n not in PLATFORM_SYMBOLS]
 from pathlib import Path
