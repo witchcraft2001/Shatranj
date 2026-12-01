@@ -100,7 +100,6 @@ COLD_RESIDENT_SYMBOLS = [
     "spectrum_gui_add_move",
     "spectrum_gui_remove_last_move",
     "spectrum_gui_reset_move_log",
-    "spectrum_saveload_run",                   # src/spectrum/saveload/saveload.c
     "spectrum_restore_build_b64",              # src/spectrum/restore/restore.c
     "spectrum_restore_decode",
     "spectrum_fileui_open_render",             # src/spectrum/fileui/fileui.c
@@ -146,6 +145,7 @@ COLD_RESIDENT_SYMBOLS = [
     "pending_retry_timer",
     "control_retry_count",
     "restore_rx_mask",
+    "sprinter_stj_pending",
     "game_over",
     "restore_chunk_have",
     "restore_prompt_pending",

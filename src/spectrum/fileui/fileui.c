@@ -66,6 +66,17 @@ uint8_t spectrum_fileui_send_key(uint8_t key)
     } else if ((key == FILEUI_KEY_DOWN || key == 'a') &&
                sel != (uint8_t)(FILEUI_SLOTS - 1u)) {
         ++sel;
+#ifdef NETCHESSZX_SPRINTER
+    } else if (key == 0x83u || key == 0x84u || key == 's' || key == 'S' ||
+               key == 'e' || key == 'E') {
+        if (fileui_exec(SPECTRUM_OVL_FILEUI_PICK, 0u) == 1u) {
+            if (key == 0x84u || key == 's' || key == 'S') return SPECTRUM_FILEUI_ACT_OVERWRITE;
+            return SPECTRUM_FILEUI_ACT_ERASE;
+        }
+        return SPECTRUM_FILEUI_ACT_NONE;
+    } else if (key == 13u || key == ' ') {
+        return fileui_exec(SPECTRUM_OVL_FILEUI_PICK, 0u);
+#else
     } else if (key == 13u || key == ' ' || key == 'e' || key == 'E') {
         saved = (uint8_t)(sel < spectrum_fileui_count);
         if ((key == 'e' || key == 'E') && !saved) {
@@ -101,6 +112,7 @@ uint8_t spectrum_fileui_send_key(uint8_t key)
             return SPECTRUM_FILEUI_ACT_SAVE;
         }
         return SPECTRUM_FILEUI_ACT_NONE;
+#endif
     } else {
         return SPECTRUM_FILEUI_ACT_NONE;
     }

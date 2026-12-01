@@ -101,7 +101,8 @@ class ColdThunkGenerationTest(unittest.TestCase):
         self.assertEqual(self.thunks.count("    jp cold_call"),
                          len(thunks.COLD_THUNK_SYMBOLS))
         self.assertEqual(self.table.count("    jp _"),
-                         len(thunks.COLD_THUNK_SYMBOLS)-len(thunks.SECOND_PAGE_ENTRIES)-len(thunks.SETUP_PAGE_ENTRIES))
+                         len(thunks.COLD_THUNK_SYMBOLS) - len(thunks.SECOND_PAGE_ENTRIES)
+                         - len(thunks.SETUP_PAGE_ENTRIES) - len(thunks.STJ_PAGE_ENTRIES))
 
     def test_the_two_halves_agree_slot_for_slot(self):
         # The one failure mode neither the linker nor the runtime can
@@ -113,6 +114,8 @@ class ColdThunkGenerationTest(unittest.TestCase):
                 target -= 0x4000
             if name in thunks.SETUP_PAGE_ENTRIES:
                 target = thunks.SETUP_PAGE_ENTRIES[name] - 0x8000
+            if name in thunks.STJ_PAGE_ENTRIES:
+                target = thunks.STJ_PAGE_ENTRIES[name] - 0xC000
             self.assertIn(f"ld hl,${target:04X}   ; cold entry {index}", self.thunks)
             self.assertIn(f"_cold_e_{name}:            ; ${addr:04X}", self.table)
 
@@ -279,7 +282,7 @@ class ColdPageSourceAgreementTest(unittest.TestCase):
         } | (set(thunks.COLD_THUNK_SYMBOLS) & self.SESSION_SPRINTER_C_SIDE)
         c_side.update(("sprinter_timer_snapshot", "sprinter_timer_restore"))
         for source in ("setup_sprinter.c", "setup_moved.c",
-                       "game_snapshot.c", "game_journal.c"):
+                       "game_snapshot.c", "game_journal.c", "stj_save.c"):
             setup_source = (ROOT / "src/sprinter" / source).read_text()
             c_side.update(re.findall(r"^void\s+(\w+)\s*\(", setup_source, re.M))
             c_side.update(re.findall(r"^uint8_t\s+(\w+)\s*\(", setup_source, re.M))

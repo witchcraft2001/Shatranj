@@ -65,9 +65,20 @@ class SprinterOverlayPageTests(unittest.TestCase):
             self.assertLess(org, 0x10000)
         self.assertEqual(msop.slot_org("RULES"), 0xC000)
         self.assertEqual(msop.slot_org("BOARD"), 0xC800)
-        self.assertEqual(msop.slot_org("SAVELOAD"), 0xD400)
-        self.assertEqual(msop.slot_org("RESTORE"), 0xDE00)
-        self.assertEqual(msop.slot_org("FILEUI"), 0xEA00)
+        self.assertEqual(msop.slot_org("RESERVE"), 0xD400)
+        self.assertEqual(msop.slot_org("RESTORE"), 0xDD00)
+        self.assertEqual(msop.slot_org("FILEUI"), 0xE900)
+
+    def test_retired_saveload_slot_has_no_entries(self) -> None:
+        atlas = ATLAS_ASM.read_text(encoding="utf-8")
+        self.assertRegex(atlas, r"OVL_WIN3_RESERVED_ORG\s+EQU\s+0xD400")
+        self.assertRegex(atlas, r"defw OVL_WIN3_RESERVED_ORG\s+; id 10")
+        page = msop.build_overlay_page(**{
+            name.lower(): b"\x01" * msop.slot_budget(name) for name in msop.OVERLAY_NAMES
+        })
+        start = msop.slot_org("RESERVE") - msop.WIN3_BASE
+        end = start + msop.slot_budget("RESERVE")
+        self.assertEqual(page[start:end], bytes(end - start))
 
     def test_unknown_name_is_rejected(self) -> None:
         with self.assertRaises(SystemExit):
@@ -86,7 +97,7 @@ class SprinterOverlayPageTests(unittest.TestCase):
             self.assertIsNotNone(match, f"OVL_WIN3_{name}_ORG missing from the atlas table")
             self.assertEqual(int(match.group(1), 16), msop.slot_org(name))
 
-        # RULES/BOARD/SAVELOAD/RESTORE/FILEUI/NET/INPUT_EDIT must be
+        # RULES/BOARD/RESTORE/FILEUI/NET/INPUT_EDIT must be
         # declared mode 1 (mapped), not mode 0 (copied): a 2772-byte BOARD
         # silently truncated into a 2 KiB copy slot is exactly the failure
         # this pass exists to avoid.
@@ -96,9 +107,10 @@ class SprinterOverlayPageTests(unittest.TestCase):
         entries = re.findall(r"defb\s+(OVL_MODE_\w+)", modes.group(1))
         self.assertEqual(len(entries), 15, "mode table must cover ids 0-14")
         win3_ids = {0: "RULES", 1: "BOARD", 3: "NET", 9: "INPUT_EDIT",
-                    10: "SAVELOAD", 11: "RESTORE", 13: "FILEUI"}
+                    11: "RESTORE", 13: "FILEUI"}
         for idx, name in win3_ids.items():
             self.assertEqual(entries[idx], "OVL_MODE_WIN3", name)
+        self.assertEqual(entries[10], "OVL_MODE_WIN3")  # retired SAVELOAD slot
         self.assertEqual(entries[14], "OVL_MODE_COPY")  # CONTROL, unchanged
 
     def test_page2_layout_budgets_sum_to_one_page(self) -> None:

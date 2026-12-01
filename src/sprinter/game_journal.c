@@ -1,6 +1,7 @@
 #include <string.h>
 
 #include "sprinter/game_journal.h"
+#include "sprinter/stj_save.h"
 #include "sprinter/game_snapshot.h"
 #include "common/savegame/journal.h"
 
@@ -83,4 +84,20 @@ void sprinter_journal_undo(void)
         return;
     }
     append_record(NETCHESSZX_JOURNAL_UNDO_ONE, ply);
+}
+
+void sprinter_journal_transfer(uint8_t action, void *chunk, uint16_t offset,
+                                uint16_t size)
+{
+    sprinter_journal_info_t *info = chunk;
+
+    if (action == SPRINTER_JOURNAL_DESCRIBE) {
+        info->count = sprinter_journal_count;
+        info->partial = sprinter_journal_partial;
+    } else if (action == SPRINTER_JOURNAL_IMPORT) {
+        memcpy(journal_data + offset, chunk, size);
+        sprinter_journal_count = (offset + size) / 2u;
+    } else {
+        memcpy(chunk, journal_data + offset, size);
+    }
 }

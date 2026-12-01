@@ -32,7 +32,7 @@ What it reports:
   see `HOT_COLD_TIERS` in the tool.
 - **Overlay slot usage**: the 2 KiB `OVL_SLOT` copy path (mode 0, currently
   just CONTROL) and the two 16 KiB WIN3-mapped pages (mode 1, plan D7-bis):
-  page 1 is RULES/BOARD/SAVELOAD/RESTORE/FILEUI (variable-size slots, not a
+  page 1 is RULES/BOARD/RESTORE/FILEUI with a reserved former SAVELOAD slot (variable-size slots, not a
   uniform 4 KiB one -- `tools/make_sprinter_overlay_page.py`'s own `LAYOUT`),
   page 2 is NET (12 KiB, including Direct HOST) +
   INPUT_EDIT (3 KiB) + ABOUT (1 KiB), with no

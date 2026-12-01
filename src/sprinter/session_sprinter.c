@@ -60,13 +60,13 @@
 #include "common/protocol/game_protocol.h"
 #include "common/protocol/mqtt_session_protocol.h"
 #include "spectrum/board/board.h"
+#include "spectrum/overlay/overlay.h"
 #include "spectrum/overlay/overlay_context.h"
 #include "sprinter/menu_sprinter.h"
 #include "sprinter/ui_sprinter.h"
 #include "common/chess/rules_compact.h"
 #include "spectrum/ui/gui.h"
 #include "spectrum/ui/info_panel.h"
-#include "spectrum/saveload/saveload.h"
 #include "sprinter/game_snapshot.h"
 #include "spectrum/restore/restore.h"
 #include "spectrum/fileui/fileui.h"
@@ -369,6 +369,7 @@ void takeback_snapshot_save(uint16_t ply, unsigned char local_move) {
    duplicate cache remains valid even after the board is playable. */
 void restore_net_clear(void) {
     restore_rx_mask = 0u;
+    sprinter_stj_pending = 0u;
     restore_chunk_have = 0u;
     restore_prompt_pending = 0u;
 }

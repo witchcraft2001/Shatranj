@@ -50,9 +50,9 @@ class LoadingTests(unittest.TestCase):
         offset = 512 + int.from_bytes(exe[8:10], 'little')
         manifest = exe[offset:offset+32]
         self.assertEqual(manifest[:5], b'STM1\x02')
-        self.assertEqual((manifest[5], manifest[10]), (29, 27))
+        self.assertEqual((manifest[5], manifest[10]), (30, 28))
         payload = offset+32
-        names = ['setup_page.bin', 'boot_loading.bin'] + [f'loading_page{i}.bin' for i in range(5)]
+        names = ['setup_page.bin', 'boot_loading.bin'] + [f'loading_page{i}.bin' for i in range(5)] + ['stj_page.bin']
         for index, name in enumerate(names, 20):
             data = (ROOT/'build/sprinter'/name).read_bytes()
             start = payload+(2+index)*16384

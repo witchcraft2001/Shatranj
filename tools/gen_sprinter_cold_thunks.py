@@ -247,7 +247,7 @@ COLD_THUNK_SYMBOLS = [
     "restore_send_chunks",
 ]
 
-SETUP_PAGE_ENTRIES = {"setup_init": 0xC000, "setup_open": 0xC003, "setup_key": 0xC006, "input_poll": 0xC009, "input_stop": 0xC00C, "saveload_notify_failed": 0xC00F, "confirm_key": 0xC015, "setup_startup": 0xC012}
+SETUP_PAGE_ENTRIES = {"setup_init": 0xC000, "setup_open": 0xC003, "setup_key": 0xC006, "input_poll": 0xC009, "input_stop": 0xC00C, "local_erase_game": 0xC00F, "confirm_key": 0xC015, "setup_startup": 0xC012}
 
 SETUP_PAGE_ENTRIES.update({
     "local_save_game": 0xC018,
@@ -256,9 +256,12 @@ SETUP_PAGE_ENTRIES.update({
     "sprinter_journal_reset": 0xC021,
     "sprinter_journal_undo": 0xC024,
     "sprinter_journal_move": 0xC027,
+    "sprinter_journal_transfer": 0xC02A,
 })
 
-COLD_THUNK_SYMBOLS += [n for n in SETUP_PAGE_ENTRIES if n not in COLD_THUNK_SYMBOLS]
+STJ_PAGE_ENTRIES = {"sprinter_stj_io": 0xC000}
+
+COLD_THUNK_SYMBOLS += [n for n in SETUP_PAGE_ENTRIES | STJ_PAGE_ENTRIES if n not in COLD_THUNK_SYMBOLS]
 
 SECOND_PAGE_ENTRIES = {"render_board_full": 0xC00C}
 
@@ -334,7 +337,14 @@ TRAMPOLINE = """; --- shared trampoline ----------------------------------------
 cold_call:
     bit 7,h
     jr nz,cold_existing_page
+    bit 6,h
+    jr nz,cold_setup_page
+    ld a,($4023)             ; HDR asset index 27, FILE save bank
+    set 6,h
+    jr cold_boot_asset
+cold_setup_page:
     ld a,($401C)             ; HDR asset index 20, appended Setup page
+cold_boot_asset:
     set 7,h
     jr cold_page_selected
 cold_existing_page:
@@ -474,13 +484,13 @@ def render_entry_table(names: list[str]) -> str:
         "",
     ]
     for name in names:
-        if name not in (SECOND_PAGE_ENTRIES | SETUP_PAGE_ENTRIES):
+        if name not in (SECOND_PAGE_ENTRIES | SETUP_PAGE_ENTRIES | STJ_PAGE_ENTRIES):
             lines.append(f"    EXTERN _{name}")
     lines.append("")
     for index, name in enumerate(names):
         lines.append(f"    PUBLIC _cold_e_{name}")
         lines.append(f"_cold_e_{name}:            ; ${entry_addr(index):04X}")
-        lines.append("    jp 0" if name in (SECOND_PAGE_ENTRIES | SETUP_PAGE_ENTRIES) else f"    jp _{name}")
+        lines.append("    jp 0" if name in (SECOND_PAGE_ENTRIES | SETUP_PAGE_ENTRIES | STJ_PAGE_ENTRIES) else f"    jp _{name}")
     lines.append("")
     return "\n".join(lines)
 
@@ -508,7 +518,14 @@ def render_thunks(names: list[str]) -> str:
         lines.append(f"_{name}:")
         lines.append("    push af")
         lines.append("    push hl")
-        lines.append(f"    ld hl,${SETUP_PAGE_ENTRIES[name] - 0x8000 if name in SETUP_PAGE_ENTRIES else SECOND_PAGE_ENTRIES.get(name, entry_addr(index)) - (0x4000 if name in SECOND_PAGE_ENTRIES else 0):04X}   ; cold entry {index}")
+        target = entry_addr(index)
+        if name in STJ_PAGE_ENTRIES:
+            target = STJ_PAGE_ENTRIES[name] - 0xC000
+        elif name in SETUP_PAGE_ENTRIES:
+            target = SETUP_PAGE_ENTRIES[name] - 0x8000
+        elif name in SECOND_PAGE_ENTRIES:
+            target = SECOND_PAGE_ENTRIES[name] - 0x4000
+        lines.append(f"    ld hl,${target:04X}   ; cold entry {index}")
         lines.append("    jp cold_call")
         lines.append("")
     return "\n".join(lines)
@@ -580,7 +597,7 @@ def verify(symbols: dict[str, int], names: list[str]) -> None:
         )
     bodies = [
         name for name in names
-        if name not in (SECOND_PAGE_ENTRIES | SETUP_PAGE_ENTRIES) and name in symbols and not 0xC000 <= symbols[name] <= 0xFFFF
+        if name not in (SECOND_PAGE_ENTRIES | SETUP_PAGE_ENTRIES | STJ_PAGE_ENTRIES) and name in symbols and not 0xC000 <= symbols[name] <= 0xFFFF
     ]
     if bodies:
         raise ColdThunksError(
@@ -626,7 +643,7 @@ def self_test() -> None:
         raise SystemExit("[ERR] cold-thunks self-test: rendering is not deterministic")
     if thunks.count("    jp cold_call") != len(COLD_THUNK_SYMBOLS):
         raise SystemExit("[ERR] cold-thunks self-test: wrong stub count")
-    if table.count("    jp _") != len(COLD_THUNK_SYMBOLS) - len(SECOND_PAGE_ENTRIES) - len(SETUP_PAGE_ENTRIES):
+    if table.count("    jp _") != len(COLD_THUNK_SYMBOLS) - len(SECOND_PAGE_ENTRIES) - len(SETUP_PAGE_ENTRIES) - len(STJ_PAGE_ENTRIES):
         raise SystemExit("[ERR] cold-thunks self-test: wrong entry-table count")
     if "PUBLIC _render_board_full" not in thunks:
         raise SystemExit("[ERR] cold-thunks self-test: underscored name missing")

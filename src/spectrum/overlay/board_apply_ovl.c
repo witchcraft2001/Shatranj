@@ -24,23 +24,34 @@
 #define CASTLE_BQ 8u
 #define NO_EP (-1)
 
+#ifdef SPRINTER_STJ_REPLAY
+static char chess_board[64];
+static int8_t rules_board[64];
+static uint8_t side_to_move;
+static uint8_t castle_rights;
+static int8_t ep_square;
+#else
 #define chess_board ((char *)NETCHESSZX_LOWRAM_CHESS_BOARD_ADDR)
 #define rules_board ((int8_t *)NETCHESSZX_LOWRAM_RULES_BOARD_ADDR)
 
 extern uint8_t side_to_move;
 extern uint8_t castle_rights;
 extern int8_t ep_square;
+#endif
 
 uint8_t abs_delta(uint8_t a, uint8_t b);
 uint8_t piece_side(char piece);
 int8_t rules_piece_from_char(char piece);
 char promotion_piece(char pawn, char promo);
 
+#ifndef SPRINTER_STJ_REPLAY
 static spectrum_board_snapshot_t *snapshot_from_ctx(uint8_t *ctx)
 {
     return (spectrum_board_snapshot_t *)((uint16_t)ctx[0] |
                                         ((uint16_t)ctx[1] << 8));
 }
+
+#endif
 
 static void board_set_cell(uint8_t index, char piece)
 {
@@ -48,6 +59,7 @@ static void board_set_cell(uint8_t index, char piece)
     rules_board[index] = rules_piece_from_char(piece);
 }
 
+#ifndef SPRINTER_STJ_REPLAY
 uint8_t board_snapshot_restore_ovl(uint8_t *ctx) __z88dk_fastcall
 {
     spectrum_board_snapshot_t *snapshot = snapshot_from_ctx(ctx);
@@ -61,6 +73,8 @@ uint8_t board_snapshot_restore_ovl(uint8_t *ctx) __z88dk_fastcall
     ep_square = snapshot->ep;
     return 1u;
 }
+
+#endif
 
 static void clear_castle_rights(uint8_t from_idx, uint8_t to_idx,
                                 char piece, char target)
@@ -167,6 +181,7 @@ static uint8_t apply_parsed_move(const char *move,
     return 1u;
 }
 
+#ifndef SPRINTER_STJ_REPLAY
 uint8_t board_apply_trusted_ovl(uint8_t *ctx) __z88dk_fastcall
 {
     const char *move = (const char *)((uint16_t)ctx[0] | ((uint16_t)ctx[1] << 8));
@@ -217,3 +232,54 @@ uint8_t board_undo_restore_ovl(uint8_t *ctx) __z88dk_fastcall
     ep_square = undo->ep;
     return 1u;
 }
+
+#else
+void sprinter_stj_replay_reset(void)
+{
+    const char *rank = "rnbqkbnr";
+    uint8_t i;
+
+    for (i = 0; i < 64u; ++i) {
+        char piece = '.';
+        if (i < 8u) piece = rank[i];
+        else if (i < 16u) piece = 'p';
+        else if (i >= 56u) piece = rank[i - 56u] - ('a' - 'A');
+        else if (i >= 48u) piece = 'P';
+        board_set_cell(i, piece);
+    }
+    side_to_move = 0u;
+    castle_rights = 15u;
+    ep_square = NO_EP;
+}
+
+extern uint8_t sprinter_stj_replay_legal(const int8_t *board, uint8_t side,
+                                         uint8_t from, uint8_t to, uint8_t castle,
+                                         int8_t ep);
+
+uint8_t sprinter_stj_replay_move(uint8_t from, uint8_t to, char promotion)
+{
+    char move[5];
+    uint8_t rank = (uint8_t)(to >> 3);
+    char piece = chess_board[from];
+    uint8_t promotes = (uint8_t)((piece == 'P' && rank == 0u) ||
+                                 (piece == 'p' && rank == 7u));
+
+    if (promotes != (promotion != '\0') ||
+        !sprinter_stj_replay_legal(rules_board, side_to_move, from, to,
+                                  castle_rights, ep_square)) return 0u;
+    move[4] = promotion;
+    return apply_parsed_move(move, from >> 3, from & 7u, rank, to & 7u, 0);
+}
+
+uint8_t sprinter_stj_replay_matches(const spectrum_board_snapshot_t *snapshot)
+{
+    uint8_t i;
+
+    if (side_to_move != snapshot->side || castle_rights != snapshot->castle ||
+        ep_square != snapshot->ep) return 0u;
+    for (i = 0; i < 64u; ++i) {
+        if (chess_board[i] != snapshot->cells[i]) return 0u;
+    }
+    return 1u;
+}
+#endif

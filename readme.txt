@@ -107,8 +107,11 @@ internet, the guest must be able to reach the host's TCP port.
 
 During a game
 -------------
-Tab opens the menu. Use FILE to save or load a game. Choose NET to open
-Network Setup. During an active connection, NET asks for confirmation.
+Tab opens the menu. In FILE, Enter saves in an empty slot or loads an
+occupied slot. Right or S requests overwrite, Left or E requests erase.
+Confirm with Y or the select button, cancel with N or the back button.
+FILE uses the Next STJ1 format with clocks and recorded moves.
+Choose NET to open Network Setup. During an active connection, NET asks for confirmation.
 Press Y to disconnect or N to stay connected. After disconnecting,
 choose NET again to open Network Setup.
 To chat with your opponent, press Enter, type your message and press

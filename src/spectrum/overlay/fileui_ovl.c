@@ -1,3 +1,6 @@
+#ifdef NETCHESSZX_SPRINTER
+#include <string.h>
+#endif
 /*
  * fileui_ovl.c -- FILE browser overlay: single-column saved-game list
  * inside the board frame, 10 slots with name plus FAT date/time taken
@@ -60,6 +63,9 @@ void esx_readdir(void);
 /* Keep the row text in the mapped overlay for focus changes. Navigation
    repaints two cached rows without rescanning the directory. */
 static char fileui_lines[FILEUI_SLOTS][FILEUI_LINE_WIDTH + 1u];
+static char slot_names[FILEUI_SLOTS][FILEUI_NAME_MAX + 1u];
+static unsigned char slot_stamps[FILEUI_SLOTS][4];
+static uint8_t slot_backup[FILEUI_SLOTS];
 
 /* Sprinter has no fixed config directory: saves live next to the EXE
    (spectrum_platform_save_dir(), same S6 decision as saveload_ovl.c's own
@@ -142,10 +148,18 @@ static uint8_t fileui_entry_stj(const unsigned char *ent, char *out)
         }
         ++p;
     }
+#ifdef NETCHESSZX_SPRINTER
+    if (p >= end || !dot || (uint8_t)(p - dot) != 4u || dot[1] != 'S' ||
+        !((dot[2] == 'T' && dot[3] == 'J') ||
+          (dot[2] == 'J' && dot[3] == 'B'))) {
+        return 0u;
+    }
+#else
     if (p >= end || !dot || (uint8_t)(p - dot) != 4u ||
         dot[1] != 'S' || dot[2] != 'T' || dot[3] != 'J') {
         return 0u;
     }
+#endif
     /* size dword follows name NUL + 2 bytes time + 2 bytes date */
     if ((uint8_t)(end - p) <= 8u) {
         return 0u;
@@ -169,9 +183,18 @@ static uint8_t fileui_entry_stj(const unsigned char *ent, char *out)
     if (slot == 0u || slot > FILEUI_SLOTS) {
         return 0u;
     }
+#ifdef NETCHESSZX_SPRINTER
+    if (((fileui_stamp[2] & 31u) != 0u) && (fileui_stamp[3] != 0u)) return 1u;
+    if (fileui_decode_name_stamp(out)) return 1u;
+    /* An unset RTC still produces an addressable save. */
+    return out[2] == '0' && out[3] == '0' && out[4] == '0' &&
+           out[5] == '0' && out[6] == '0' && out[7] == '0';
+#else
     return fileui_decode_name_stamp(out);
+#endif
 }
 
+#ifndef NETCHESSZX_SPRINTER
 /* Copies the name of the index-th saved game into out. Returns 1 if found. */
 static uint8_t fileui_nth_name(uint8_t index, char *out)
 {
@@ -223,6 +246,7 @@ static uint8_t fileui_gen_slot(char *out) __z88dk_fastcall
     }
     return 0u;
 }
+#endif
 static void fileui_text(uint8_t row, uint8_t col, uint8_t attr,
                         const char *text)
 {
@@ -318,7 +342,7 @@ static void fileui_paint_focus(uint8_t slot, uint8_t attr)
 uint8_t fileui_focus_ovl(uint8_t *ctx) __z88dk_fastcall
 {
     uint8_t prev = ctx[SPECTRUM_OVL_CTX_FILEUI_KEY];
-    uint8_t attr = prev < spectrum_fileui_count ? FILEUI_ATTR_SAVED : FILEUI_ATTR_FREE;
+    uint8_t attr = slot_names[prev][0] ? FILEUI_ATTR_SAVED : FILEUI_ATTR_FREE;
 
     fileui_paint_focus(prev, attr);
     fileui_paint_focus(ctx[SPECTRUM_OVL_CTX_FILEUI_SEL], SPRINTER_UI_ATTR_FOCUS);
@@ -329,7 +353,11 @@ uint8_t fileui_focus_ovl(uint8_t *ctx) __z88dk_fastcall
 
 static void fileui_footer(void)
 {
+#ifdef NETCHESSZX_SPRINTER
+    static const char footer[] = "ENT LOAD/SAVE <DEL >SAVE";
+#else
     static const char footer[] = "ENTER-LOAD/SAVE  E-ERASE";
+#endif
 
     fileui_text(FILEUI_ROW_FOOTER, FILEUI_COL_FOOTER, FILEUI_ATTR_FOOTER,
                 footer);
@@ -362,7 +390,9 @@ uint8_t fileui_render_ovl(uint8_t *ctx) __z88dk_fastcall
     uint8_t list_only = ctx[SPECTRUM_OVL_CTX_FILEUI_KEY];
     /* List-only refresh: free rows past the previous count are already
        correct on screen, so only repaint up to it. */
+#ifndef NETCHESSZX_SPRINTER
     uint8_t limit = list_only ? spectrum_fileui_count : FILEUI_SLOTS;
+#endif
     uint8_t count = 0u;
     uint8_t slot;
     uint16_t used = 0u;
@@ -377,6 +407,39 @@ uint8_t fileui_render_ovl(uint8_t *ctx) __z88dk_fastcall
                     legend);
         fileui_footer();
     }
+#ifdef NETCHESSZX_SPRINTER
+    for (slot = 0u; slot < FILEUI_SLOTS; ++slot) slot_names[slot][0] = 0;
+    esx_opendir(fileui_dir);
+    if (esx_handle) {
+        for (;;) {
+            uint8_t backup;
+
+            esx_buf = (uint16_t)ent;
+            esx_readdir();
+            spectrum_net_background_drain();
+            if (!esx_result) break;
+            if (!fileui_entry_stj(ent, name)) continue;
+            slot = (uint8_t)(((uint8_t)(name[0] - '0') * 10u) +
+                             (uint8_t)(name[1] - '1'));
+            backup = (uint8_t)(ent[12] == 'B');
+            if (slot_names[slot][0]) {
+                int order = strcmp(slot_names[slot], name);
+                if (order > 0 || (order == 0 && backup && !slot_backup[slot])) continue;
+            } else {
+                used |= (uint16_t)(1u << slot);
+                ++count;
+            }
+            strcpy(slot_names[slot], name);
+            memcpy(slot_stamps[slot], fileui_stamp, 4u);
+            slot_backup[slot] = backup;
+        }
+        esx_fclose();
+    }
+    for (slot = 0u; slot < FILEUI_SLOTS; ++slot) {
+        fileui_stamp = slot_stamps[slot];
+        fileui_row(slot, slot_names[slot][0] ? slot_names[slot] : 0);
+    }
+#else
     esx_opendir(fileui_dir);
     if (esx_handle) {
         while (count < FILEUI_SLOTS) {
@@ -399,6 +462,7 @@ uint8_t fileui_render_ovl(uint8_t *ctx) __z88dk_fastcall
     for (slot = count; slot < limit; ++slot) {
         fileui_row(slot, 0);
     }
+#endif
     spectrum_fileui_count = count;
     spectrum_fileui_used_mask = used;
 #ifdef NETCHESSZX_SPRINTER
@@ -415,11 +479,25 @@ uint8_t fileui_render_ovl(uint8_t *ctx) __z88dk_fastcall
 uint8_t fileui_pick_ovl(uint8_t *ctx) __z88dk_fastcall
 {
     uint8_t sel = ctx[SPECTRUM_OVL_CTX_FILEUI_SEL];
+#ifndef NETCHESSZX_SPRINTER
     uint8_t count = spectrum_fileui_count;
+#endif
     char *dst = fileui_ctx_name(ctx);
 
 
     ctx[SPECTRUM_OVL_CTX_FILEUI_ACTION] = 0u;
+#ifdef NETCHESSZX_SPRINTER
+    if (sel >= FILEUI_SLOTS) return 1u;
+    if (slot_names[sel][0]) {
+        strcpy(dst, slot_names[sel]);
+        ctx[SPECTRUM_OVL_CTX_FILEUI_ACTION] = 1u;
+    } else {
+        dst[0] = sel == 9u ? '1' : '0';
+        dst[1] = sel == 9u ? '0' : (char)('1' + sel);
+        dst[2] = '\0';
+        ctx[SPECTRUM_OVL_CTX_FILEUI_ACTION] = 2u;
+    }
+#else
     if (sel < count) {
         if (fileui_nth_name(sel, dst)) {
             ctx[SPECTRUM_OVL_CTX_FILEUI_ACTION] = 1u;
@@ -427,5 +505,6 @@ uint8_t fileui_pick_ovl(uint8_t *ctx) __z88dk_fastcall
     } else if (fileui_gen_slot(dst)) {
         ctx[SPECTRUM_OVL_CTX_FILEUI_ACTION] = 2u;
     }
+#endif
     return 1u;
 }

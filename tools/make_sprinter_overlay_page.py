@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the Sprinter WIN3 overlay page(s): RULES + BOARD + (S6) SAVELOAD +
+"""Build the Sprinter WIN3 overlay page(s): RULES + BOARD +
 RESTORE + FILEUI on page 1 (plan D7-bis, S6 plan step 2), NET on page 2
 (S8 step 8b).
 
@@ -66,10 +66,10 @@ tests/tools/test_sprinter_overlay_page.py's test_atlas_table_agrees_with_
 this_packing pins the two together):
     #C000  RULES     (SPECTRUM_OVL_RULES=0u)      2048 bytes
     #C800  BOARD     (SPECTRUM_OVL_BOARD=1u)       3072 bytes
-    #D400  SAVELOAD  (SPECTRUM_OVL_SAVELOAD=10u)   2560 bytes
-    #DE00  RESTORE   (SPECTRUM_OVL_RESTORE=11u)    3072 bytes
-    #EA00  FILEUI    (SPECTRUM_OVL_FILEUI=13u)     5120 bytes
-    #FE00  reserved                                 512 bytes
+    #D400  reserved                             2304 bytes
+    #DD00  RESTORE   (SPECTRUM_OVL_RESTORE=11u)    3072 bytes
+    #E900  FILEUI    (SPECTRUM_OVL_FILEUI=13u)     4352 bytes
+    #FA00  MENU_CONFIG                            1536 bytes
 
 Direct HOST moves handshake/setup into NET and reallocates page 2 without
 changing page count, WIN2 buffers, or the stack.
@@ -116,9 +116,9 @@ WIN3_BASE = 0xC000
 LAYOUT = [
     ("RULES", 2048),
     ("BOARD", 3072),
-    ("SAVELOAD", 2560),
+    ("RESERVE", 2304),
     ("RESTORE", 3072),
-    ("FILEUI", 4096),
+    ("FILEUI", 4352),
     ("MENU_CONFIG", 1536),
 ]
 
@@ -189,7 +189,7 @@ def slot_budget(name: str) -> int:
 
 def build_overlay_page(page: int = 1, **overlays: bytes | None) -> bytes:
     """overlays: lowercase-name keyword args for the given page (page 1:
-    rules=..., board=..., saveload=..., restore=..., fileui=...; page 2:
+    rules=..., board=..., restore=..., fileui=...; page 2:
     net=...), any subset, None/omitted left zero. Defaults to page 1 so
     existing callers (and tests) that never pass page= keep building the
     first page, unchanged."""

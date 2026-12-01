@@ -928,7 +928,7 @@ endif
         sprinter-cold-page-check \
         sprinter-overlay-defs-check sprinter-overlay-control-check \
         sprinter-overlay-rules-check sprinter-overlay-board-check \
-        sprinter-overlay-saveload-check sprinter-overlay-restore-check \
+        sprinter-overlay-restore-check \
         sprinter-overlay-fileui-check sprinter-overlay-net-check \
         sprinter-overlay-input-edit-check \
         sprinter-size-report \
@@ -992,12 +992,11 @@ SPRINTER_NET_CORE_CRT0 := $(SPRINTER_ASM_DIR)/zcc/net_core_crt0.asm
 # spectrum_net_* names into WIN1 now instead of tools/gen_sprinter_
 # netframe_defs.py's NETFRAME_RESIDENT_SYMBOLS bridging them into this blob;
 # the reverse direction (unet_link.c calling this blob's nc_mqtt_* reassembler)
-# is what NETFRAME_RESIDENT_SYMBOLS bridges instead now. restore.c/
-# saveload.c stay resident, deliberately -- both are thin wrappers whose
-# entire body is a call to spectrum_overlay_exec_cached
+# is what NETFRAME_RESIDENT_SYMBOLS bridges instead now. restore.c stays
+# resident because it calls spectrum_overlay_exec_cached
 # (overlay_loader_sprinter.asm), which is linked INTO resident_c.bin and
 # has no fixed address this build (built BEFORE resident_c.bin) could
-# reference; moving them would need that dispatcher on a fixed address
+# reference; moving it would need that dispatcher on a fixed address
 # too, a bigger change than this step's budget crisis called for.
 # session/{ping,direct,outgoing}.c were ALSO tried here (their only WIN1-
 # only dependency was unet_link.c's spectrum_link_* surface, now moved),
@@ -1110,7 +1109,6 @@ SPRINTER_ASSETS_PAGE := $(SPRINTER_BUILD_DIR)/assets_page.bin
 SPRINTER_OVL_CONTROL_BIN := $(SPRINTER_BUILD_DIR)/overlay_control_sprinter.bin
 SPRINTER_OVL_RULES_BIN := $(SPRINTER_BUILD_DIR)/overlay_rules_sprinter.bin
 SPRINTER_OVL_BOARD_BIN := $(SPRINTER_BUILD_DIR)/overlay_board_sprinter.bin
-SPRINTER_OVL_SAVELOAD_BIN := $(SPRINTER_BUILD_DIR)/overlay_saveload_sprinter.bin
 SPRINTER_OVL_RESTORE_BIN := $(SPRINTER_BUILD_DIR)/overlay_restore_sprinter.bin
 SPRINTER_OVL_FILEUI_BIN := $(SPRINTER_BUILD_DIR)/overlay_fileui_sprinter.bin
 SPRINTER_OVL_NET_BIN := $(SPRINTER_BUILD_DIR)/overlay_net_sprinter.bin
@@ -1639,12 +1637,11 @@ sprinter-cold-page-check: tools/gen_sprinter_cold_thunks.py tools/gen_sprinter_c
 # string constants; every future overlay that touches the wire protocol
 # needs the same functions. SPRINTER_OVERLAY_DEFS_ASM (below) is what lets
 # overlay C sources EXTERN this resident copy instead of re-linking it.
-SPRINTER_RESIDENT_C_SRC := src/sprinter/main.c asm/sprinter/zcc/setup_isa.asm \
+SPRINTER_RESIDENT_C_SRC := src/sprinter/main.c asm/sprinter/zcc/setup_isa.asm asm/sprinter/zcc/stj_stage.asm \
                            src/sprinter/gui_log_sprinter.c \
                            src/common/protocol/game_protocol_extra.c \
                            src/spectrum/board/board.c \
                            src/common/chess/move_coords.c \
-                           src/spectrum/saveload/saveload.c \
                            src/spectrum/restore/restore.c \
                            src/spectrum/fileui/fileui.c \
                            src/spectrum/config/session.c \
@@ -1828,35 +1825,6 @@ $(SPRINTER_OVL_BOARD_BIN): $(SPRINTER_OVL_BOARD_ENTRY_ASM) src/spectrum/overlay/
 
 sprinter-overlay-board-check: $(SPRINTER_OVL_BOARD_BIN)
 
-# SAVELOAD (SPECTRUM_OVL_SAVELOAD=10u, S6 plan step 3): all three entries.
-# src/spectrum/overlay/saveload_ovl.c is the same source ZX links (one
-# ifdef'd line, its own SAVELOAD_DIR -> spectrum_platform_save_dir()
-# branch); needs platform_defs.asm for the esx_*/fat_date/fat_time/
-# background_drain/save_dir bridge (asm/sprinter/dss_fileio.asm, S6 plan
-# step 1) and the clib/crt0 archives (CONTROL's own comment on
-# SPRINTER_OVL_LIBDIRS explains why).
-SPRINTER_OVL_SAVELOAD_ENTRY_ASM := $(SPRINTER_ASM_DIR)/zcc/entry_saveload_sprinter.asm
-
-$(SPRINTER_OVL_SAVELOAD_BIN): $(SPRINTER_OVL_SAVELOAD_ENTRY_ASM) src/spectrum/overlay/saveload_ovl.c \
-                              $(SPRINTER_C_HEADERS) \
-                              $(SPRINTER_OVERLAY_DEFS_ASM) $(SPRINTER_PLATFORM_DEFS_ASM) \
-                              $(SPRINTER_LAYOUT_H) $(SPRINTER_LAYOUT_JSON) $(SPRINTER_OVERLAY_PAGE_TOOL) \
-                              | $(SPRINTER_BUILD_DIR)
-	$(ZCC) +pps $(SPRINTER_OVL_CFLAGS) -c src/spectrum/overlay/saveload_ovl.c \
-		-o $(SPRINTER_BUILD_DIR)/saveload_ovl.o
-	$(Z80ASM) $(SPRINTER_OVL_SAVELOAD_ENTRY_ASM)
-	$(Z80ASM) $(SPRINTER_OVERLAY_DEFS_ASM)
-	$(Z80ASM) $(SPRINTER_PLATFORM_DEFS_ASM)
-	$(Z80ASM) -b -r$$($(PYTHON) tools/make_sprinter_overlay_page.py --print-org SAVELOAD) \
-		-o=$(SPRINTER_OVL_SAVELOAD_BIN) $(SPRINTER_OVL_LIBDIRS) -lpps_clib -lz80_crt0 \
-		$(SPRINTER_ASM_DIR)/zcc/entry_saveload_sprinter.o $(SPRINTER_BUILD_DIR)/saveload_ovl.o \
-		$(SPRINTER_GENERATED_DIR)/overlay_defs_sprinter.o \
-		$(SPRINTER_GENERATED_DIR)/platform_defs.o
-	rm -f $(SPRINTER_ASM_DIR)/zcc/entry_saveload_sprinter.o $(SPRINTER_GENERATED_DIR)/overlay_defs_sprinter.o \
-		$(SPRINTER_GENERATED_DIR)/platform_defs.o
-
-sprinter-overlay-saveload-check: $(SPRINTER_OVL_SAVELOAD_BIN)
-
 # RESTORE (SPECTRUM_OVL_RESTORE=11u, S6 plan step 3): both entries.
 # src/spectrum/overlay/restore_ovl.c is the same source ZX links, byte-for-
 # byte unchanged (a pure b64+CRC codec, no I/O, no platform ifdef, no
@@ -2024,7 +1992,7 @@ $(SPRINTER_OVL_ABOUT_BIN): $(SPRINTER_OVL_ABOUT_ENTRY_ASM) $(SPRINTER_OVL_ABOUT_
 sprinter-overlay-about-check: $(SPRINTER_OVL_ABOUT_BIN)
 
 # WIN3 overlay page 1 (tools/make_sprinter_overlay_page.py, plan D7-bis, S6
-# plan step 2): RULES/BOARD/SAVELOAD/RESTORE/FILEUI's own bytes, each linked
+# plan step 2): RULES/BOARD/RESTORE/FILEUI's own bytes, each linked
 # at its own ORG inside #C000-#FFFF and packed per that tool's declarative
 # LAYOUT table (variable-size slots, not a uniform 4 KiB one -- see that
 # file's own header). Published to HDR as the fourth asset page and read by
@@ -2033,11 +2001,11 @@ sprinter-overlay-about-check: $(SPRINTER_OVL_ABOUT_BIN)
 SPRINTER_OVL_WIN3_PAGE := $(SPRINTER_BUILD_DIR)/ovl_win3_page.bin
 
 $(SPRINTER_OVL_WIN3_PAGE): tools/make_sprinter_overlay_page.py $(SPRINTER_OVL_RULES_BIN) \
-                       $(SPRINTER_OVL_BOARD_BIN) $(SPRINTER_OVL_SAVELOAD_BIN) \
+                       $(SPRINTER_OVL_BOARD_BIN) \
                        $(SPRINTER_OVL_RESTORE_BIN) $(SPRINTER_OVL_FILEUI_BIN) $(SPRINTER_BUILD_DIR)/overlay_menu.bin | $(SPRINTER_BUILD_DIR)
 	$(PYTHON) tools/make_sprinter_overlay_page.py \
 		--rules-bin $(SPRINTER_OVL_RULES_BIN) --board-bin $(SPRINTER_OVL_BOARD_BIN) \
-		--saveload-bin $(SPRINTER_OVL_SAVELOAD_BIN) --restore-bin $(SPRINTER_OVL_RESTORE_BIN) \
+		--restore-bin $(SPRINTER_OVL_RESTORE_BIN) \
 		--fileui-bin $(SPRINTER_OVL_FILEUI_BIN) --menu_config-bin $(SPRINTER_BUILD_DIR)/overlay_menu.bin \
 		--output $(SPRINTER_OVL_WIN3_PAGE)
 
@@ -2110,7 +2078,7 @@ $(SPRINTER_BUILD_DIR)/boot_gate.bin: $(SPRINTER_ASM_DIR)/boot_gate.asm $(SPRINTE
 $(SPRINTER_BUILD_DIR)/boot_loading.bin: $(SPRINTER_ASM_DIR)/boot_loading.asm $(SPRINTER_ASM_DIR)/hdr.inc $(SPRINTER_ASM_DIR)/dss.inc $(SPRINTER_LAYOUT_INC) $(SPRINTER_GENERATED_DIR)/boot_defs.inc $(SPRINTER_LOADING_PALETTES)
 	$(SJASMPLUS) --nologo $(SJASMPLUS_INCLUDES) --raw=$@ --sym=$(SPRINTER_BUILD_DIR)/boot_loading.sym $(SPRINTER_ASM_DIR)/boot_loading.asm
 
-$(SPRINTER_EXE): $(SPRINTER_LOADING_PAGES) $(SPRINTER_BUILD_DIR)/boot_loading.bin $(SPRINTER_BUILD_DIR)/setup_page.bin $(SPRINTER_RENDER_PAGES) $(SPRINTER_LOADER_BIN) $(SPRINTER_RESIDENT_BIN) $(SPRINTER_ASSETS_PAGE) \
+$(SPRINTER_EXE): $(SPRINTER_BUILD_DIR)/stj_page.bin $(SPRINTER_LOADING_PAGES) $(SPRINTER_BUILD_DIR)/boot_loading.bin $(SPRINTER_BUILD_DIR)/setup_page.bin $(SPRINTER_RENDER_PAGES) $(SPRINTER_LOADER_BIN) $(SPRINTER_RESIDENT_BIN) $(SPRINTER_ASSETS_PAGE) \
                  $(SPRINTER_PIECE_PAGE1) $(SPRINTER_PIECE_PAGE2) $(SPRINTER_OVL_WIN3_PAGE) \
                  $(SPRINTER_COLD_WIN3_PAGE) $(SPRINTER_OVL_WIN3_PAGE2) \
                  $(SPRINTER_ABOUT_PAGE0) $(SPRINTER_ABOUT_PAGE1) \
@@ -2128,6 +2096,7 @@ $(SPRINTER_EXE): $(SPRINTER_LOADING_PAGES) $(SPRINTER_BUILD_DIR)/boot_loading.bi
 		--assets $(SPRINTER_PIECE_PAGE3) --assets $(SPRINTER_PIECE_PAGE4) \
 		$(foreach page,$(SPRINTER_RENDER_PAGES),--assets $(page)) --assets $(SPRINTER_BUILD_DIR)/setup_page.bin \
 		--assets $(SPRINTER_BUILD_DIR)/boot_loading.bin $(foreach page,$(SPRINTER_LOADING_PAGES),--assets $(page)) \
+		--assets $(SPRINTER_BUILD_DIR)/stj_page.bin \
 		--layout $(SPRINTER_LAYOUT_JSON) \
 		--version-file VERSION --output $(SPRINTER_EXE)
 	cp $(SPRINTER_DLLS) $(SPRINTER_RELEASE_DIR)/
@@ -2297,7 +2266,7 @@ sprinter-check: sprinter-deps-check sprinter-tools-test sprinter-layout-check \
                 sprinter-cold-page-check \
                 sprinter-overlay-defs-check \
                 sprinter-overlay-control-check sprinter-overlay-rules-check \
-                sprinter-overlay-board-check sprinter-overlay-saveload-check \
+                sprinter-overlay-board-check \
                 sprinter-overlay-restore-check sprinter-overlay-fileui-check \
                 sprinter-overlay-net-check sprinter-overlay-input-edit-check \
                 sprinter-overlay-about-check \
@@ -2394,6 +2363,19 @@ $(SPRINTER_SETUP_PAGE): $(SPRINTER_SETUP_IMAGE) tools/make_sprinter_cold_page.py
 	$(PYTHON) tools/make_sprinter_cold_page.py --image $< --output $@ \
 		--layout-header src/sprinter/game_journal.h
 
+SPRINTER_STJ_SRC := src/sprinter/stj_save.c src/sprinter/stj_format.c src/sprinter/stj_replay.c \
+                    src/common/savegame/journal.c \
+                    src/spectrum/overlay/board_apply_ovl.c asm/sprinter/zcc/board_helpers_sprinter.c
+$(SPRINTER_BUILD_DIR)/stj_defs.asm: tools/gen_sprinter_stj_defs.py tools/gen_sprinter_cold_defs.py $(SPRINTER_RESIDENT_C_BIN)
+	$(PYTHON) tools/gen_sprinter_stj_defs.py $(SPRINTER_RESIDENT_C_MAP) $@
+$(SPRINTER_BUILD_DIR)/stj_image.bin: $(SPRINTER_STJ_SRC) $(SPRINTER_C_HEADERS) asm/sprinter/zcc/stj_crt0.asm $(SPRINTER_BUILD_DIR)/stj_defs.asm $(SPRINTER_PLATFORM_DEFS_ASM)
+	$(ZCC) +pps -clib=default -SO3 -Isrc -I$(SPRINTER_GENERATED_DIR) -Ca-I$(SPRINTER_GENERATED_DIR) \
+		-DNETCHESSZX_SPRINTER -DNETCHESSZX_FIXED_LOW_RAM -DSPRINTER_STJ_REPLAY \
+		-crt0=asm/sprinter/zcc/stj_crt0 -m -o $@ $(SPRINTER_STJ_SRC) \
+		$(SPRINTER_BUILD_DIR)/stj_defs.asm $(SPRINTER_PLATFORM_DEFS_ASM)
+$(SPRINTER_BUILD_DIR)/stj_page.bin: $(SPRINTER_BUILD_DIR)/stj_image.bin tools/make_sprinter_cold_page.py
+	$(PYTHON) tools/make_sprinter_cold_page.py --image $< --output $@
+
 $(SPRINTER_BUILD_DIR)/test_setup: tests/sprinter/host/test_setup.c src/sprinter/setup_sprinter.c src/sprinter/setup_model.c src/sprinter/setup_model.h src/sprinter/setup_sprinter.h src/sprinter/ui_sprinter.h | $(SPRINTER_BUILD_DIR)
 	$(CC) $(CFLAGS) -DNETCHESSZX_SPRINTER -D__z88dk_fastcall= -I$(SPRINTER_GENERATED_DIR) tests/sprinter/host/test_setup.c src/sprinter/setup_model.c -o $@
 sprinter-setup-test: $(SPRINTER_BUILD_DIR)/test_setup
@@ -2413,6 +2395,7 @@ sprinter-snapshot-mame: sprinter-smoke-image
 	bash tools/run_sprinter_render_mame.sh snapshot-mame
 	rg -q 'SNAPSHOT ACCEPTANCE PASS' $(SPRINTER_BUILD_DIR)/snapshot-mame/run.log
 	rg -q 'RESTORE ACCEPTANCE PASS' $(SPRINTER_BUILD_DIR)/snapshot-mame/run.log
+	rg -q 'FILE ACCEPTANCE PASS' $(SPRINTER_BUILD_DIR)/snapshot-mame/run.log
 
 .PHONY: sprinter-setup-page-check
 sprinter-setup-page-check: $(SPRINTER_BUILD_DIR)/setup_page.bin tools/check_sprinter_setup_page.py
@@ -2430,3 +2413,12 @@ sprinter-loading-mame: sprinter-smoke-image $(SPRINTER_BUILD_DIR)/preload_loader
 	@grep -q 'LOADING ACCEPTANCE PASS' $(SPRINTER_BUILD_DIR)/loading-mame/run.log
 
 sprinter-z80-test: $(SPRINTER_BUILD_DIR)/boot_loading.bin
+
+SPRINTER_STJ_HOST_SRC := tests/sprinter/host/test_stj_store.c src/sprinter/stj_save.c \
+                         src/sprinter/stj_format.c src/common/savegame/journal.c
+$(SPRINTER_BUILD_DIR)/test_stj_store: $(SPRINTER_STJ_HOST_SRC) $(SPRINTER_C_HEADERS) | $(SPRINTER_BUILD_DIR)
+	$(CC) $(CFLAGS) -DNETCHESSZX_HOST_TEST -D__z88dk_fastcall= $(SPRINTER_STJ_HOST_SRC) -o $@
+.PHONY: sprinter-stj-host-test
+sprinter-stj-host-test: $(SPRINTER_BUILD_DIR)/test_stj_store
+	$(SPRINTER_BUILD_DIR)/test_stj_store
+sprinter-host-test: sprinter-stj-host-test

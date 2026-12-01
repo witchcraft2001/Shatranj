@@ -99,7 +99,6 @@
 #include "common/chess/rules_compact.h"
 #include "spectrum/ui/gui.h"
 #include "spectrum/ui/info_panel.h"
-#include "spectrum/saveload/saveload.h"
 #include "spectrum/restore/restore.h"
 #include "spectrum/fileui/fileui.h"
 
@@ -354,6 +353,7 @@ static char pending_local_move[6];
 unsigned char pending_retry_timer;
 unsigned char control_retry_count;
 unsigned char restore_rx_mask;
+unsigned char sprinter_stj_pending;
 unsigned char restore_chunk_have, restore_prompt_pending;
 unsigned char game_over;
 char saveload_b64_pending[NETCHESSZX_SAVE_WIRE_B64_SIZE];
@@ -615,8 +615,11 @@ static void fileui_process_key(unsigned char key) {
         local_save_game(spectrum_fileui_selected_name());
         spectrum_fileui_rerender();
     } else if (action == SPECTRUM_FILEUI_ACT_ERASE) {
-        spectrum_saveload_erase(spectrum_fileui_selected_name());
-        spectrum_fileui_rerender();
+        confirm_action = SPRINTER_CONFIRM_ERASE;
+        confirm_key(0u);
+    } else if (action == SPECTRUM_FILEUI_ACT_OVERWRITE) {
+        confirm_action = SPRINTER_CONFIRM_OVERWRITE;
+        confirm_key(0u);
     }
 }
 

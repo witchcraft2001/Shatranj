@@ -43,9 +43,9 @@
 ; pins the two together):
 ;     #C000  RULES     (id 0)   2048 bytes -- linked size 1628 bytes
 ;     #C800  BOARD     (id 1)   3072 bytes -- linked size 2772 bytes
-;     #D400  SAVELOAD  (id 10)  2560 bytes -- S6, not yet linked (zero)
-;     #DE00  RESTORE   (id 11)  3072 bytes -- S6, not yet linked (zero)
-;     #EA00  FILEUI    (id 13)  5120 bytes -- S6, not yet linked (zero)
+;     #D400  reserved          2304 bytes -- FILE uses the STJ1 page
+;     #DD00  RESTORE   (id 11)  3072 bytes -- S6, not yet linked (zero)
+;     #E900  FILEUI    (id 13)  5120 bytes -- S6, not yet linked (zero)
 ;     #FE00  reserved           512 bytes
 ; GUI_LOG (id 2) and STATUS (id 7) stay mode 0 (unported, no WIN3 slot of
 ; their own -- both resolved a different way, see this table's own id
@@ -95,9 +95,9 @@ OVL_MODE_WIN3 EQU 1
 ; asm-side mirror test_atlas_table_agrees_with_this_packing pins against.
 OVL_WIN3_RULES_ORG    EQU 0xC000
 OVL_WIN3_BOARD_ORG    EQU 0xC800
-OVL_WIN3_SAVELOAD_ORG EQU 0xD400
-OVL_WIN3_RESTORE_ORG  EQU 0xDE00
-OVL_WIN3_FILEUI_ORG   EQU 0xEA00
+OVL_WIN3_RESERVED_ORG EQU 0xD400
+OVL_WIN3_RESTORE_ORG  EQU 0xDD00
+OVL_WIN3_FILEUI_ORG   EQU 0xE900
 OVL_WIN3_MENU_CONFIG_ORG EQU 0xFA00
 OVL_WIN3_NET_ORG      EQU 0xC000  ; page 2's own first slot, restarts at WIN3_BASE
 OVL_WIN3_INPUT_EDIT_ORG EQU 0xF000 ; page 2, after the 12 KiB NET slot
@@ -114,18 +114,13 @@ ovl_atlas_table:
     defw 0x0000   ; id 7  (STATUS)      -- not ported (native resident C)
     defw 0x0000   ; id 8  (SETUP)       -- S9 scope
     defw OVL_WIN3_INPUT_EDIT_ORG  ; id 9  (INPUT_EDIT)  -- S9 chat pass, page 2
-    defw OVL_WIN3_SAVELOAD_ORG    ; id 10 (SAVELOAD)    -- S6, not yet linked
+    defw OVL_WIN3_RESERVED_ORG   ; id 10 (SAVELOAD)    -- empty entry table
     defw OVL_WIN3_RESTORE_ORG     ; id 11 (RESTORE)     -- S6, not yet linked
     defw OVL_WIN3_ABOUT_ORG       ; id 12 (ABOUT)       -- S9 About pass, page 2
     defw OVL_WIN3_FILEUI_ORG      ; id 13 (FILEUI)      -- S6, not yet linked
     defw 0x2400   ; id 14 (CONTROL)     -- real, assets-page slot 36 (36*256)
 
-; Dispatch mode, one byte per id, same indexing as ovl_atlas_table but not
-; doubled (indexed by id, not id*2). SAVELOAD/RESTORE/FILEUI are already
-; mode 1 here (S6 plan step 2) even though their slots are still zero-filled
-; placeholders until step 3/4 links real content into them -- consistent
-; with mode 1 requiring no copy step regardless of what is mapped in, and
-; nothing dispatches ids 10/11/13 yet.
+; Dispatch mode, one byte per id, in atlas order.
 ovl_atlas_mode_table:
     defb OVL_MODE_WIN3   ; id 0  (RULES)
     defb OVL_MODE_WIN3   ; id 1  (BOARD)
@@ -137,7 +132,7 @@ ovl_atlas_mode_table:
     defb OVL_MODE_COPY   ; id 7  (STATUS)      -- placeholder
     defb OVL_MODE_COPY   ; id 8  (SETUP)       -- placeholder
     defb OVL_MODE_WIN3   ; id 9  (INPUT_EDIT)  -- S9 chat pass, page 2
-    defb OVL_MODE_WIN3   ; id 10 (SAVELOAD)    -- S6, slot not yet linked
+    defb OVL_MODE_WIN3   ; id 10 (SAVELOAD)    -- reserved
     defb OVL_MODE_WIN3   ; id 11 (RESTORE)     -- S6, slot not yet linked
     defb OVL_MODE_WIN3   ; id 12 (ABOUT)       -- S9 About pass, page 2
     defb OVL_MODE_WIN3   ; id 13 (FILEUI)      -- S6, slot not yet linked
@@ -161,7 +156,7 @@ ovl_atlas_page_table:
     defw ovl_win3_page    ; id 7  (STATUS)      -- unused (mode 0)
     defw ovl_win3_page    ; id 8  (SETUP)       -- unused (mode 0)
     defw ovl_win3_page2   ; id 9  (INPUT_EDIT)  -- page 2 (S9 chat pass)
-    defw ovl_win3_page    ; id 10 (SAVELOAD)
+    defw ovl_win3_page    ; id 10 (SAVELOAD) -- zero-filled reserved slot
     defw ovl_win3_page    ; id 11 (RESTORE)
     defw ovl_win3_page2   ; id 12 (ABOUT)       -- page 2 (S9 About pass)
     defw ovl_win3_page    ; id 13 (FILEUI)

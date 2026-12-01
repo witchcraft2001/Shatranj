@@ -2,6 +2,9 @@
 """Prepare the Stage 1 test against the packaged Sprinter EXE."""
 import ast
 import base64
+import binascii
+import struct
+import subprocess
 from pathlib import Path
 
 from test_sprinter_piece_mame import symbols
@@ -23,6 +26,7 @@ addresses = {
     "PLY": resident["_gui_log_ply"],
     "USED": resident["_spectrum_fileui_used_mask"],
     "BOARD": platform["LOWRAM_CHESS_BOARD_ADDR"],
+    "MOVES": platform["LOWRAM_MOVE_LOG_ADDR"],
     "COLD_PAGE": platform["cold_win3_page"],
     "TIMERS": cold["_elapsed_timers"],
     "VIEW": cold["_spectrum_gui_board_flipped"],
@@ -31,9 +35,12 @@ addresses = {
     "PARTIAL": setup["_sprinter_journal_partial"],
     "CANARY": platform["CANARY_ADDR"],
     "NOTICE": platform["LOWRAM_NOTICE_TEXT_ADDR"],
+    "DSS_ERROR": platform["dfio_last_error"],
     "FRAME_WAIT": platform["frame_wait"],
     "PROBE": platform["OVL_SLOT_ADDR"],
     "NET_EVENT": resident["_sprinter_net_restore_event"],
+    "STJ_IO": resident["_sprinter_stj_io"],
+    "STJ_PENDING": resident["_sprinter_stj_pending"],
     "SEND": resident["_spectrum_net_send_text"],
     "RESTORE_WIRE": resident["_saveload_b64_pending"],
     "RESTORE_STATE": resident["_restore_rx_mask"],
@@ -70,6 +77,36 @@ assert position_fixture(0).endswith("BwGx")
 lua += f"local WHITE_SNAPSHOT='{position_fixture(0)}'\n"
 lua += f"local BLACK_SNAPSHOT='{position_fixture(1)}'\n"
 lua += f"local FINISHED_SNAPSHOT='{position_fixture(0, flags=3)}'\n"
+
+def with_crc(wire):
+    crc = 0
+    for byte in wire:
+        crc ^= byte
+        for _ in range(8):
+            crc = ((crc << 1) ^ (7 if crc & 0x80 else 0)) & 0xff
+    return base64.urlsafe_b64encode(wire + bytes([crc]))
+
+
+# Long complete journal with a cancelled move and an unambiguous final
+# position. Seed the sole smoke medium before booting it.
+start_cells = ("rnbqkbnr" "pppppppp" "........" "........"
+               "........" "........" "PPPPPPPP" "RNBQKBNR")
+packed_start = [(pieces.index(start_cells[i]) << 4) | pieces.index(start_cells[i + 1])
+                for i in range(0, 64, 2)]
+knights = [62 | (45 << 6), 6 | (21 << 6), 45 | (62 << 6), 21 | (6 << 6)]
+records = knights[:1] + [0x8000] + knights * 5
+body = struct.pack("<" + "H" * len(records), *records)
+start_wire = with_crc(bytes(packed_start + [0x3c, 255, 20, 0, 1, 0, 1, 3, 0, 0, 4, 1]))
+header = bytearray(b"STJ1" + struct.pack("<BBHHHHH", 1, 1, 76, len(records),
+                                       binascii.crc_hqx(body, 0xffff), 0, 0) + start_wire)
+struct.pack_into("<H", header, 14, binascii.crc_hqx(header, 0xffff))
+for name, data in (("026C1800.STJ", header + body),
+                   ("036C1800.STJ", position_fixture(0, timers=(0,)*6).encode()),
+                   ("046C1800.SJB", header + body)):
+    fixture = output / name
+    fixture.write_bytes(data)
+    subprocess.run(["mcopy", "-o", "-i", str(build / "SHATRANJ-SMOKE.IMG"),
+                    str(fixture), "::" + name], check=True)
 
 lua += r'''
 local io=cpu.spaces["io"]
@@ -116,9 +153,14 @@ assert(mem:read_u8(VIEW)==1, "FLIP did not take effect")
 activate(0)
 local min_game,min_turn=clock(0),clock(3)
 assert(min_game>0 and min_turn>0,"save fixture needs nonzero clocks")
-assert(mem:read_u16(USED)==0,"smoke disk must start with free slots")
-press("Enter"); frames(150)
-assert(mem:read_u16(USED)~=0,"FILE SAVE did not create a slot")
+assert(mem:read_u16(USED)==14,"fixture slots 2–4 must be visible")
+press("Enter")
+for _=1,850 do
+ if mem:read_u16(USED)==15 then break end
+ frames(1)
+end
+assert(mem:read_u16(USED)==15,
+       "FILE SAVE: "..read_text(NOTICE,24).." DSS="..mem:read_u8(DSS_ERROR))
 local max_game,max_turn=clock(0),clock(3)
 screen:snapshot("01-saved.png")
 
@@ -139,8 +181,8 @@ assert(read_text(NOTICE,6)=="Loaded","FILE LOAD result: "..read_text(NOTICE,20))
 screen:snapshot("02-load-result.png")
 assert(board(4,4)=="P" and board(6,4)==".","FILE LOAD did not restore position")
 assert(mem:read_u16(PLY)==1 and mem:read_u8(VIEW)==1,"FILE LOAD lost ply or orientation")
-assert(journal(COUNT,true)==0 and journal(BASE,true)==1 and journal(PARTIAL)==1,
-       "FILE LOAD did not begin a partial journal at the saved ply")
+assert(journal(COUNT,true)==1 and journal(BASE,true)==0 and journal(PARTIAL)==0,
+       "FILE LOAD did not restore a complete journal")
 local restored_game,restored_turn=clock(0),clock(3)
 assert(restored_game>=min_game and restored_game<=max_game+1,
        "restored GAME outside save time window: "..restored_game)
@@ -155,10 +197,78 @@ screen:snapshot("02-loaded.png")
 press("Down"); press("Down"); press("Down"); press("Space")
 press("Up"); press("Up"); press("Space"); frames(85)
 assert(board(3,4)=="p" and mem:read_u16(PLY)==2,"next move after LOAD failed")
-assert(journal(COUNT,true)==1 and journal(0xe000,true)==12+28*64,
-       "history after LOAD did not start with e7e5")
+assert(journal(COUNT,true)==2 and journal(0xe002,true)==12+28*64,
+       "e7e5 did not continue the journal")
 assert(mem:read_u16(CANARY)==canary,"stack canary changed")
 print(string.format("SNAPSHOT ACCEPTANCE PASS: GAME=%d TURN=%d, ply 1 -> 2",restored_game,restored_turn))
+activate(0)
+press("Right")
+assert(read_text(NOTICE,9)=="Overwrite","overwrite prompt: "..read_text(NOTICE,20))
+press("N"); frames(30)
+press("Right"); press("Y")
+for _=1,1700 do
+ if read_text(NOTICE,5)=="Saved" then break end
+ frames(1)
+end
+assert(read_text(NOTICE,5)=="Saved","overwrite failed: "..read_text(NOTICE,24))
+frames(170)
+press("Esc"); frames(80)
+press("Esc"); press("Y"); frames(1600)
+line("b:\\shatranj.exe"); frames(3500)
+press("Enter"); frames(25); press("Esc"); frames(100)
+focus=0
+activate(0)
+press("Enter")
+for _=1,850 do
+ if read_text(NOTICE,6)=="Loaded" then break end
+ frames(1)
+end
+frames(10)
+assert(mem:read_u16(PLY)==2 and journal(COUNT,true)==2 and board(3,4)=="p",
+       "overwrite did not persist across DSS exit")
+assert(read_text(MOVES,10)=="--:-- e2e4","replay did not retain first move")
+
+activate(0)
+press("Down"); press("Enter")
+for _=1,850 do
+ if read_text(NOTICE,6)=="Loaded" and mem:read_u16(PLY)==20 then break end
+ frames(1)
+end
+assert(mem:read_u16(PLY)==20 and journal(COUNT,true)==22,"long fixture did not load")
+assert(read_text(MOVES,10)=="--:-- f3g1","long replay discarded wrong rows")
+activate(0)
+local game_before_reject=clock(0)
+press("Down"); press("Down"); press("Enter")
+for _=1,850 do
+ if read_text(NOTICE,17)=="Invalid save data" then break end
+ frames(1)
+end
+assert(read_text(NOTICE,17)=="Invalid save data","old save was not rejected")
+assert(mem:read_u16(PLY)==20 and journal(COUNT,true)==22 and journal(PARTIAL)==0
+       and board(6,4)=="P" and clock(0)>=game_before_reject,
+       "rejecting an old save changed the active game")
+activate(0)
+press("Down"); press("Down"); press("Down"); press("Enter")
+for _=1,850 do
+ if read_text(NOTICE,6)=="Loaded" and mem:read_u16(PLY)==20 then break end
+ frames(1)
+end
+assert(mem:read_u16(PLY)==20 and journal(COUNT,true)==22,"backup-only slot failed to load")
+activate(0)
+press("Down"); press("Down"); press("Left")
+assert(read_text(NOTICE,5)=="Erase","erase confirm")
+press("N"); frames(20)
+assert(mem:read_u16(USED)==15,"cancelled erase changed slot list")
+press("Left"); press("Y")
+for _=1,850 do
+ if mem:read_u16(USED)==11 then break end
+ frames(1)
+end
+assert(mem:read_u16(USED)==11,"confirmed erase did not clear the selected slot")
+press("Esc"); frames(80)
+mem:write_u16(PLY,2) -- the transport cases start from a different ply
+print("FILE ACCEPTANCE PASS: overwrite, restart, long replay, STJ1-only loads and erase confirmation")
+
 -- Drive the packaged RESTORE handler at the session/transport boundary.
 -- The transport stub records the first two bytes of each outgoing frame.
 local rx,tx=PROBE+0x180,PROBE+0x220
@@ -176,7 +286,7 @@ put(send_stub,{0x21,2,0,0x39,0x5e,0x23,0x56,0xeb,0x11,txl,txh,0x01,2,0,
                0xed,0xb0,0x21,1,0,0xc9})
 local send_lo,send_hi=word(send_stub)
 put(SEND,{0xc3,send_lo,send_hi})
-local function event(kind,payload)
+local function invoke(target,args,payload)
  local code={0xf5,0xc5,0xd5,0xe5,0xdd,0xe5,0xfd,0xe5}
  local function emit(...)
   for _,v in ipairs({...}) do code[#code+1]=v end
@@ -185,10 +295,14 @@ local function event(kind,payload)
   local lo,hi=word(FRAME_WAIT+i)
   emit(0x3e,mem:read_u8(FRAME_WAIT+i),0x32,lo,hi)
  end
- local rxlo,rxhi=word(rx)
- local fnlo,fnhi=word(NET_EVENT)
+ local fnlo,fnhi=word(target)
  local waitlo,waithi=word(FRAME_WAIT)
- emit(0x21,kind,0,0xe5,0x21,rxlo,rxhi,0xe5,0xcd,fnlo,fnhi,0xe1,0xe1)
+ for _,arg in ipairs(args) do
+  local lo,hi=word(arg)
+  emit(0x21,lo,hi,0xe5)
+ end
+ emit(0xcd,fnlo,fnhi)
+ for _=1,#args do emit(0xe1) end
  emit(0x3e,0x5a,0x32,txl+2,txh)
  emit(0xfd,0xe1,0xdd,0xe1,0xe1,0xd1,0xc1,0xf1,0xc3,waitlo,waithi)
  write_text(rx,payload)
@@ -196,13 +310,31 @@ local function event(kind,payload)
  put(PROBE,code)
  local plo,phi=word(PROBE)
  put(FRAME_WAIT,{0xc3,plo,phi})
- for _=1,180 do
+ for _=1,950 do
   if mem:read_u8(tx+2)==0x5a then break end
   frames(1)
  end
  assert(mem:read_u8(tx+2)==0x5a,"RESTORE event did not return")
  return read_text(tx,2)
 end
+local function event(kind,payload)
+ return invoke(NET_EVENT,{kind,rx},payload)
+end
+
+-- Stage a real STJ payload before a host waits for RA. Refusal keeps the
+-- active history and a later confirmed load adopts the staged records.
+invoke(STJ_IO,{1,rx,RESTORE_WIRE},"026C1800")
+mem:write_u8(STJ_PENDING,1)
+mem:write_u8(RESTORE_STATE,2)
+event(RN,"RN")
+event(RA,"RA")
+assert(mem:read_u16(PLY)==2 and mem:read_u8(STJ_PENDING)==0,"refusal adopted disk journal")
+invoke(STJ_IO,{1,rx,RESTORE_WIRE},"026C1800")
+mem:write_u8(STJ_PENDING,1)
+mem:write_u8(RESTORE_STATE,2)
+event(RA,"RA")
+assert(mem:read_u16(PLY)==20 and journal(COUNT,true)==22 and journal(PARTIAL)==0,
+       "host RA did not adopt the disk journal")
 for transport=0,1 do
  local fixture=transport==0 and WHITE_SNAPSHOT or BLACK_SNAPSHOT
  mem:write_u8(TRANSPORT,transport)

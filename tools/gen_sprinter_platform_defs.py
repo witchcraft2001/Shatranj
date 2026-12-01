@@ -275,6 +275,7 @@ PLATFORM_SYMBOLS = [
     "esx_buf",
     "esx_count",
     "esx_result",
+    "dfio_dss",
     "esx_fopen",
     "esx_fcreate",
     "esx_fread",
@@ -542,6 +543,7 @@ def _clean_fixture() -> str:
         "esx_buf: EQU 0x00008B01\n"
         "esx_count: EQU 0x00008B03\n"
         "esx_result: EQU 0x00008B05\n"
+        "dfio_dss: EQU 0x00009520\n"
         "esx_fopen: EQU 0x00008B10\n"
         "esx_fcreate: EQU 0x00008B20\n"
         "esx_fread: EQU 0x00008B30\n"

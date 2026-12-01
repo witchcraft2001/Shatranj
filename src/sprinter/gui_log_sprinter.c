@@ -58,8 +58,8 @@
  * into the same resident_c.bin. */
 extern uint8_t spectrum_overlay_exec_cached(uint8_t ovl_id, uint8_t entry_id);
 
-static uint16_t gui_log_ply;
-static uint8_t gui_log_row;
+uint16_t gui_log_ply;
+uint8_t gui_log_row;
 
 static char *move_row_at(uint8_t row)
 {

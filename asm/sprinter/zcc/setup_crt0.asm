@@ -17,13 +17,13 @@ ENDIF
 
     org     CRT_ORG_CODE
 
-    EXTERN _setup_init, _setup_open, _setup_key, _input_poll, _input_stop, _saveload_notify_failed
+    EXTERN _setup_init, _setup_open, _setup_key, _input_poll, _input_stop, _local_erase_game
     jp _setup_init
     jp _setup_open
     jp _setup_key
     jp _input_poll
     jp _input_stop
-    jp _saveload_notify_failed
+    jp _local_erase_game
     EXTERN _confirm_key, _setup_startup
     jp _setup_startup
     jp _confirm_key
@@ -35,6 +35,8 @@ ENDIF
     jp _sprinter_journal_reset
     jp _sprinter_journal_undo
     jp _sprinter_journal_move
+    EXTERN _sprinter_journal_transfer
+    jp _sprinter_journal_transfer
 
 start:
     call    crt0_init       ; defensive trap; entry table is the real API

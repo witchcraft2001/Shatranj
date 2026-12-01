@@ -122,7 +122,7 @@ local co=coroutine.create(function()
  local focus=0
  local function activate(index)
   press("Tab")
-  while focus~=index do press("P"); focus=(focus+1)%7 end
+  while focus~=index do press("P"); focus=(focus+1)%MENU_COUNT end
   press("Enter"); frames(100)
  end
  for set=0,2 do
@@ -141,7 +141,7 @@ local co=coroutine.create(function()
  screen:snapshot("03-selected-new-set.png")
  activate(3)
  screen:snapshot("03-flipped.png")
- activate(6); frames(200)
+ activate(ABOUT_SLOT); frames(200)
  screen:snapshot("04-about.png"); press("Enter"); frames(300)
  screen:snapshot("05-about-return.png")
  -- In flipped view e2 -> e4 moves down two display rows.
@@ -159,6 +159,8 @@ emu.register_frame_done(function()
 end)
 '''
     lua = lua.replace('HINTS_ADDRESS', str(s['_netchesszx_movement_hints']))
+    menu_count = 8 if phase == 'final' else 7
+    lua = lua.replace('MENU_COUNT', str(menu_count)).replace('ABOUT_SLOT', str(menu_count - 1))
     (out / 'review.lua').write_text(lua)
     print(out)
 

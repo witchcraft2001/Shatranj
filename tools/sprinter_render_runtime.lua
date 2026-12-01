@@ -1,6 +1,7 @@
 -- Executed after the timing harness and before the visual review. All CPU
 -- calls run through the shipped entry points; Lua only supplies fixtures.
 cpu.debug:bpclear()
+irq_probes()
 local ports=cpu.spaces["io"]
 local entry=SYMBOL_frame_wait
 local base=SYMBOL_OVL_SLOT_ADDR
@@ -263,7 +264,7 @@ results.stress="300 set changes with frame waits, WIN0/WIN3 preserved; 100/100 i
 cpu.debug:bpclear()
 local initial={}
 for i=0,63 do initial[i]=mem:read_u8(SYMBOL_LOWRAM_CHESS_BOARD_ADDR+i) end
-local save_name="R13BENCH"
+local save_name="10000000"
 local function set_name(text)
  for i=1,#text do mem:write_u8(base+1023+i,text:byte(i)) end
  mem:write_u8(base+1024+#text,0)
@@ -272,10 +273,13 @@ local function named_call(target)
  local t={0x21};put16(t,base+1024);op(t,0xe5);call(t,target);op(t,0xc1)
  return t
 end
+local function assert_notice(expected)
+ for i=1,#expected do
+  assert(mem:read_u8(SYMBOL_LOWRAM_NOTICE_TEXT_ADDR+i-1)==expected:byte(i),"Expected "..expected)
+ end
+end
 set_name(save_name)
-cpu_run(named_call(SYMBOL_local_save_game),function()
- assert(mem:read_u8(SYMBOL_LOWRAM_OVERLAY_CONTEXT_ADDR+4)==0,"DSS save failed")
-end)
+cpu_run(named_call(SYMBOL_local_save_game),function() assert_notice("Saved") end)
 set_name(save_name)
 local load=named_call(SYMBOL_local_load_game)
 -- Damage the display model so a no-op load cannot pass.
@@ -288,13 +292,9 @@ cpu_run(damaged,function()
  screen:snapshot("08-loaded.png")
 end)
 set_name(save_name)
-local erase={0x21,2,0,0xe5,0x21};put16(erase,base+1024)
-op(erase,0xe5,0x21,0,0,0xe5);call(erase,SYMBOL_spectrum_saveload_run)
-op(erase,0xc1,0xc1,0xc1)
-cpu_run(erase,function()
- assert(mem:read_u8(SYMBOL_LOWRAM_OVERLAY_CONTEXT_ADDR+4)==0,"DSS erase failed")
-end)
+cpu_run(named_call(SYMBOL_local_erase_game),function() assert_notice("Erased") end)
 results.saveload="real local save/load/erase passed; damaged display model restored"
+irq_probes()
 local session={}
 st(session,SYMBOL_netchesszx_local_color,0)
 call(session,SYMBOL_net_session_begin);call(session,SYMBOL_frame_wait)

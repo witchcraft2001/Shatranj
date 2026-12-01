@@ -4,9 +4,8 @@
 #include <string.h>
 
 #include "sprinter/game_snapshot.h"
+#include "sprinter/stj_save.h"
 #include "spectrum/config/session.h"
-#include "spectrum/overlay/overlay_context.h"
-#include "spectrum/saveload/saveload.h"
 #include "spectrum/session/event.h"
 #include "spectrum/transport/link.h"
 #include "spectrum/ui/gui.h"
@@ -19,7 +18,6 @@ extern void spectrum_gui_reset_chat(void);
 extern void net_drop(const char *reason);
 extern void selection_clear(void);
 extern void saveload_full_redraw(void);
-extern void saveload_notify_failed(const char *prefix, uint8_t code);
 extern void net_set_turn_label_from_side(void);
 
 extern void restore_net_clear(void);
@@ -40,13 +38,14 @@ static void file_notice(const char *message, uint8_t error)
     }
 }
 
-static void file_io_error(const char *message)
+static void file_result(uint8_t result, const char *success)
 {
-    char text[12];
-
-    strcpy(text, message);
-    saveload_notify_failed(text,
-        spectrum_overlay_context[SPECTRUM_OVL_CTX_SAVELOAD_RESULT]);
+    if (result == SPRINTER_STJ_OK) file_notice(success, 0u);
+    else if (result == SPRINTER_STJ_LIMIT) file_notice("History too long", 1u);
+    else if (result == SPRINTER_STJ_DATA) file_notice("Invalid save data", 1u);
+    else if (result == SPRINTER_STJ_COLLISION) file_notice("Save name already in use", 1u);
+    else if (result == SPRINTER_STJ_NAME) file_notice("Invalid save name", 1u);
+    else file_notice("Save media error", 1u);
 }
 
 void local_save_game(const char *name)
@@ -73,10 +72,8 @@ void local_save_game(const char *name)
     meta.view_flags = spectrum_gui_is_board_flipped();
     if (!spectrum_restore_build_b64(&snapshot, &meta, wire)) {
         file_notice("Save failed:ENCODE", 1u);
-    } else if (!spectrum_saveload_write(name, wire)) {
-        file_io_error("Save failed");
     } else {
-        file_notice("Saved", 0u);
+        file_result(sprinter_stj_io(SPRINTER_STJ_SAVE, name, wire), "Saved");
     }
 }
 
@@ -92,13 +89,18 @@ static void apply_snapshot(const spectrum_board_snapshot_t *snapshot,
     }
     running = (uint8_t)(!game_over && (meta->flags & NETCHESSZX_SAVE_FLAG_ACTIVE));
     sprinter_timer_restore(meta->timers, running);
-    sprinter_journal_reset(meta->ply, 1u);
     if (!receiving) {
         spectrum_gui_set_board_view(meta->view_flags);
     }
     selection_clear();
     spectrum_gui_reset_move_log();
-    sprinter_log_restored(meta->ply);
+    if (!receiving && sprinter_stj_pending) {
+        sprinter_stj_io(SPRINTER_STJ_ADOPT, 0, 0);
+    } else {
+        sprinter_journal_reset(meta->ply, 1u);
+        sprinter_log_restored(meta->ply);
+    }
+    sprinter_stj_pending = 0u;
     spectrum_gui_reset_chat();
     saveload_full_redraw();
     if (running && !net_active && (meta->flags & NETCHESSZX_SAVE_FLAG_CHECK)) {
@@ -129,13 +131,16 @@ void local_load_game(const char *name)
     netchesszx_save_meta_t meta;
     char wire[NETCHESSZX_SAVE_WIRE_B64_SIZE];
     char request[] = NETCHESS_PROTO_RESTORE_RQ;
+    uint8_t result;
 
     if (net_active && net_op_busy()) {
         file_notice("Finish the pending action", 1u);
         return;
     }
-    if (!spectrum_saveload_read(name, wire)) {
-        file_io_error("Load failed");
+    sprinter_stj_pending = 0u;
+    result = sprinter_stj_io(SPRINTER_STJ_LOAD, name, wire);
+    if (result) {
+        file_result(result, "");
         return;
     }
     if (!spectrum_restore_decode(wire, &snapshot, &meta)) {
@@ -143,6 +148,7 @@ void local_load_game(const char *name)
         return;
     }
     if (!net_active) {
+        sprinter_stj_pending = 1u;
         apply_snapshot(&snapshot, &meta, 0u);
         file_notice("Loaded", 0u);
         return;
@@ -166,12 +172,21 @@ void local_load_game(const char *name)
         return;
     }
     memcpy(saveload_b64_pending, wire, sizeof(wire));
+    sprinter_stj_pending = 1u;
     restore_rx_mask = RESTORE_TX_PENDING;
     control_retry_count = 0u;
     pending_retry_timer = SPRINTER_RETRY_TICKS;
     file_notice("Sending saved game", 0u);
 }
 
+void local_erase_game(const char *name)
+{
+    if (net_active && net_op_busy()) {
+        file_notice("Finish the pending action", 1u);
+        return;
+    }
+    file_result(sprinter_stj_io(SPRINTER_STJ_ERASE, name, 0), "Erased");
+}
 
 void sprinter_net_restore_event(uint8_t event, const char *payload)
 {
@@ -281,6 +296,7 @@ void sprinter_net_restore_event(uint8_t event, const char *payload)
                 takeback_clear();
                 file_notice("Loaded", 0u);
             }
+            sprinter_stj_pending = 0u;
         }
     }
 }

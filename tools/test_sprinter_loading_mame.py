@@ -30,7 +30,7 @@ lua = prefix + '''
  local fade_out_frames=nil
  line("b:\\\\shatranj.exe")
  for frame=1,3500 do
-  if not page and mem:read_u8(L_PAGE_COUNT)==29 and mem:read_u8(L_MAIN_PAGES)==23 then
+  if not page and mem:read_u8(L_PAGE_COUNT)==30 and mem:read_u8(L_MAIN_PAGES)==23 then
    local candidate=mem:read_u8(L_PHYSICAL+23)
    if candidate~=255 then
     page=candidate
@@ -75,7 +75,7 @@ lua = prefix + '''
      captured[200+level]=true
      screen:snapshot(string.format("03-fade-out-%02d.png",level))
     end
-    if maximum==27 and mem:read_u8(0x4007)==27 and mem:read_u8(0x40ef)==0 then
+    if maximum==27 and mem:read_u8(0x4007)==28 and mem:read_u8(0x40ef)==0 then
      entered_game=true
      local game_levels={}
      for _=1,100 do

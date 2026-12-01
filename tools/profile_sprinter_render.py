@@ -133,7 +133,6 @@ def prepare(phase="final"):
             name=match[1]
             return str(s[name] if name in s else s['_'+name])
         runtime=re.sub(r'SYMBOL_(\w+)',replace_symbol,runtime)
-        runtime=runtime.replace('cpu.debug:bpclear()','cpu.debug:bpclear()\nirq_probes()')
         widths=list((ROOT/'extern/sprinter-libs/afnt640/font.bin').read_bytes()[:256])
         runtime=runtime.replace('FONT_WIDTHS','({'+','.join(map(str,widths))+'})')
         runtime=runtime.replace('RUNTIME_RESULTS_PATH',json.dumps(str(out/'runtime-checks.txt')))
