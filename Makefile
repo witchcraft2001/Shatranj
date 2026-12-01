@@ -2078,7 +2078,7 @@ $(SPRINTER_BUILD_DIR)/boot_gate.bin: $(SPRINTER_ASM_DIR)/boot_gate.asm $(SPRINTE
 $(SPRINTER_BUILD_DIR)/boot_loading.bin: $(SPRINTER_ASM_DIR)/boot_loading.asm $(SPRINTER_ASM_DIR)/hdr.inc $(SPRINTER_ASM_DIR)/dss.inc $(SPRINTER_LAYOUT_INC) $(SPRINTER_GENERATED_DIR)/boot_defs.inc $(SPRINTER_LOADING_PALETTES)
 	$(SJASMPLUS) --nologo $(SJASMPLUS_INCLUDES) --raw=$@ --sym=$(SPRINTER_BUILD_DIR)/boot_loading.sym $(SPRINTER_ASM_DIR)/boot_loading.asm
 
-$(SPRINTER_EXE): $(SPRINTER_BUILD_DIR)/stj_page.bin $(SPRINTER_LOADING_PAGES) $(SPRINTER_BUILD_DIR)/boot_loading.bin $(SPRINTER_BUILD_DIR)/setup_page.bin $(SPRINTER_RENDER_PAGES) $(SPRINTER_LOADER_BIN) $(SPRINTER_RESIDENT_BIN) $(SPRINTER_ASSETS_PAGE) \
+$(SPRINTER_EXE): $(SPRINTER_BUILD_DIR)/recovery_page.bin $(SPRINTER_BUILD_DIR)/stj_page.bin $(SPRINTER_LOADING_PAGES) $(SPRINTER_BUILD_DIR)/boot_loading.bin $(SPRINTER_BUILD_DIR)/setup_page.bin $(SPRINTER_RENDER_PAGES) $(SPRINTER_LOADER_BIN) $(SPRINTER_RESIDENT_BIN) $(SPRINTER_ASSETS_PAGE) \
                  $(SPRINTER_PIECE_PAGE1) $(SPRINTER_PIECE_PAGE2) $(SPRINTER_OVL_WIN3_PAGE) \
                  $(SPRINTER_COLD_WIN3_PAGE) $(SPRINTER_OVL_WIN3_PAGE2) \
                  $(SPRINTER_ABOUT_PAGE0) $(SPRINTER_ABOUT_PAGE1) \
@@ -2097,6 +2097,7 @@ $(SPRINTER_EXE): $(SPRINTER_BUILD_DIR)/stj_page.bin $(SPRINTER_LOADING_PAGES) $(
 		$(foreach page,$(SPRINTER_RENDER_PAGES),--assets $(page)) --assets $(SPRINTER_BUILD_DIR)/setup_page.bin \
 		--assets $(SPRINTER_BUILD_DIR)/boot_loading.bin $(foreach page,$(SPRINTER_LOADING_PAGES),--assets $(page)) \
 		--assets $(SPRINTER_BUILD_DIR)/stj_page.bin \
+		--assets $(SPRINTER_BUILD_DIR)/recovery_page.bin \
 		--layout $(SPRINTER_LAYOUT_JSON) \
 		--version-file VERSION --output $(SPRINTER_EXE)
 	cp $(SPRINTER_DLLS) $(SPRINTER_RELEASE_DIR)/
@@ -2352,7 +2353,7 @@ SPRINTER_SETUP_DEFS := $(SPRINTER_GENERATED_DIR)/setup_defs.asm
 $(SPRINTER_SETUP_DEFS): tools/gen_sprinter_setup_defs.py tools/gen_sprinter_cold_defs.py tools/gen_sprinter_platform_defs.py $(SPRINTER_RESIDENT_C_BIN)
 	$(PYTHON) tools/gen_sprinter_setup_defs.py $(SPRINTER_RESIDENT_C_MAP) $@
 SPRINTER_SETUP_SRC := src/sprinter/setup_sprinter.c src/sprinter/setup_model.c \
-                      src/sprinter/setup_moved.c src/sprinter/game_snapshot.c \
+                      src/sprinter/setup_moved.c \
                       src/sprinter/game_journal.c asm/sprinter/zcc/setup_input.asm
 $(SPRINTER_SETUP_IMAGE): $(SPRINTER_C_HEADERS) $(SPRINTER_SETUP_SRC) asm/sprinter/zcc/setup_crt0.asm $(SPRINTER_SETUP_DEFS) $(SPRINTER_PLATFORM_DEFS_ASM)
 	$(ZCC) +pps -clib=default -SO3 -Isrc -I$(SPRINTER_GENERATED_DIR) -Ca-I$(SPRINTER_GENERATED_DIR) \
@@ -2364,17 +2365,28 @@ $(SPRINTER_SETUP_PAGE): $(SPRINTER_SETUP_IMAGE) tools/make_sprinter_cold_page.py
 		--layout-header src/sprinter/game_journal.h
 
 SPRINTER_STJ_SRC := src/sprinter/stj_save.c src/sprinter/stj_format.c src/sprinter/stj_replay.c \
-                    src/sprinter/recovery_store.c \
+                    src/sprinter/game_snapshot.c \
                     src/common/savegame/journal.c \
                     src/spectrum/overlay/board_apply_ovl.c asm/sprinter/zcc/board_helpers_sprinter.c
 $(SPRINTER_BUILD_DIR)/stj_defs.asm: tools/gen_sprinter_stj_defs.py tools/gen_sprinter_cold_defs.py $(SPRINTER_RESIDENT_C_BIN)
-	$(PYTHON) tools/gen_sprinter_stj_defs.py $(SPRINTER_RESIDENT_C_MAP) $@
-$(SPRINTER_BUILD_DIR)/stj_image.bin: $(SPRINTER_STJ_SRC) $(SPRINTER_C_HEADERS) asm/sprinter/zcc/stj_crt0.asm $(SPRINTER_BUILD_DIR)/stj_defs.asm $(SPRINTER_PLATFORM_DEFS_ASM)
+	$(PYTHON) tools/gen_sprinter_stj_defs.py file $(SPRINTER_RESIDENT_C_MAP) $@
+$(SPRINTER_BUILD_DIR)/stj_image.bin: $(SPRINTER_STJ_SRC) $(SPRINTER_C_HEADERS) asm/sprinter/zcc/stj_crt0.asm asm/sprinter/zcc/stj_dss.inc $(SPRINTER_BUILD_DIR)/stj_defs.asm $(SPRINTER_PLATFORM_DEFS_ASM)
 	$(ZCC) +pps -clib=default -SO3 -Isrc -I$(SPRINTER_GENERATED_DIR) -Ca-I$(SPRINTER_GENERATED_DIR) \
 		-DNETCHESSZX_SPRINTER -DNETCHESSZX_FIXED_LOW_RAM -DSPRINTER_STJ_REPLAY \
 		-crt0=asm/sprinter/zcc/stj_crt0 -m -o $@ $(SPRINTER_STJ_SRC) \
 		$(SPRINTER_BUILD_DIR)/stj_defs.asm $(SPRINTER_PLATFORM_DEFS_ASM)
 $(SPRINTER_BUILD_DIR)/stj_page.bin: $(SPRINTER_BUILD_DIR)/stj_image.bin tools/make_sprinter_cold_page.py
+	$(PYTHON) tools/make_sprinter_cold_page.py --image $< --output $@
+
+SPRINTER_RECOVERY_SRC := src/sprinter/recovery_store.c src/sprinter/resume_sprinter.c src/common/savegame/journal.c src/sprinter/stj_format.c
+$(SPRINTER_BUILD_DIR)/recovery_defs.asm: tools/gen_sprinter_stj_defs.py tools/gen_sprinter_cold_defs.py $(SPRINTER_RESIDENT_C_BIN)
+	$(PYTHON) tools/gen_sprinter_stj_defs.py recovery $(SPRINTER_RESIDENT_C_MAP) $@
+$(SPRINTER_BUILD_DIR)/recovery_image.bin: $(SPRINTER_RECOVERY_SRC) $(SPRINTER_C_HEADERS) asm/sprinter/zcc/recovery_crt0.asm asm/sprinter/zcc/stj_dss.inc $(SPRINTER_BUILD_DIR)/recovery_defs.asm $(SPRINTER_PLATFORM_DEFS_ASM)
+	$(ZCC) +pps -clib=default -SO3 -Isrc -I$(SPRINTER_GENERATED_DIR) -Ca-I$(SPRINTER_GENERATED_DIR) \
+		-DNETCHESSZX_SPRINTER -DNETCHESSZX_FIXED_LOW_RAM \
+		-crt0=asm/sprinter/zcc/recovery_crt0 -m -o $@ $(SPRINTER_RECOVERY_SRC) \
+		$(SPRINTER_BUILD_DIR)/recovery_defs.asm $(SPRINTER_PLATFORM_DEFS_ASM)
+$(SPRINTER_BUILD_DIR)/recovery_page.bin: $(SPRINTER_BUILD_DIR)/recovery_image.bin tools/make_sprinter_cold_page.py
 	$(PYTHON) tools/make_sprinter_cold_page.py --image $< --output $@
 
 $(SPRINTER_BUILD_DIR)/test_setup: tests/sprinter/host/test_setup.c src/sprinter/setup_sprinter.c src/sprinter/setup_model.c src/sprinter/setup_model.h src/sprinter/setup_sprinter.h src/sprinter/ui_sprinter.h | $(SPRINTER_BUILD_DIR)

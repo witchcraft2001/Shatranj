@@ -12,6 +12,10 @@
 #define SPRINTER_RECOVERY_STEP 0u
 #define SPRINTER_RECOVERY_PROBE 1u
 #define SPRINTER_RECOVERY_STAGE 2u
+#define SPRINTER_RECOVERY_PROBE_TICK 3u
+#define SPRINTER_RECOVERY_STAGE_TICK 4u
+#define SPRINTER_RECOVERY_CANCEL 5u
+#define SPRINTER_RECOVERY_MORE 255u
 
 #define SPRINTER_RECOVERY_OK 0u
 #define SPRINTER_RECOVERY_ABSENT 1u
@@ -39,6 +43,17 @@ void sprinter_recovery_changed(void);
 void sprinter_recovery_retry(void);
 void sprinter_recovery_end(void);
 void sprinter_recovery_detach(void);
+
+#define SPRINTER_RESUME_LOCAL 1u
+#define SPRINTER_RESUME_NET 2u
+#define SPRINTER_RESUME_OFFER 3u
+#define SPRINTER_RESUME_STAGE 4u
+#define SPRINTER_RESUME_EXCHANGE 5u
+#define SPRINTER_RESUME_DECLINED 6u
+#define SPRINTER_RESUME_CANCEL_REQUEST 7u
+extern uint8_t sprinter_resume_state;
+void sprinter_resume_tick(void);
+uint8_t sprinter_resume_snapshot(const char *wire);
 
 /* Fixed entry points into Setup (capture) and FILE (store). */
 uint8_t sprinter_capture_save(char *wire);

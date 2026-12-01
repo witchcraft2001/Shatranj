@@ -377,7 +377,21 @@ static void test_recovery(void)
     sprinter_recovery_events = SPRINTER_RECOVERY_DIRTY;
     steps = checkpoint_until(250u);
     assert(steps >= 128u && !sprinter_recovery_events && !sprinter_recovery_working);
-    assert(sprinter_recovery_io(SPRINTER_RECOVERY_STAGE, &info) == SPRINTER_RECOVERY_OK);
+    assert(sprinter_recovery_io(SPRINTER_RECOVERY_STAGE_TICK, &info) == SPRINTER_RECOVERY_MORE);
+    assert(sprinter_recovery_io(SPRINTER_RECOVERY_STAGE_TICK, &info) == SPRINTER_RECOVERY_MORE);
+    assert(sprinter_recovery_io(SPRINTER_RECOVERY_STEP, 0) == SPRINTER_RECOVERY_BUSY);
+    assert(sprinter_recovery_io(SPRINTER_RECOVERY_CANCEL, 0) == SPRINTER_RECOVERY_OK);
+    checkpoint_until(5u);
+    assert(!sprinter_stj_pending && !sprinter_recovery_working);
+    {
+        uint8_t result = SPRINTER_RECOVERY_MORE;
+        for (steps = 0u; steps < 180u && result == SPRINTER_RECOVERY_MORE; ++steps) {
+            unsigned before = operation;
+            result = sprinter_recovery_io(SPRINTER_RECOVERY_STAGE_TICK, &info);
+            assert(operation - before <= 1u);
+        }
+        assert(result == SPRINTER_RECOVERY_OK && steps > 128u);
+    }
     assert(info.count == SPRINTER_JOURNAL_CAPACITY && (info.flags & SPRINTER_RECOVERY_PARTIAL));
     assert(!memcmp(stage + SPRINTER_JOURNAL_BYTES, journal, sizeof(journal)));
     printf("[OK] Recovery checkpoints, append, wraparound, staging, capacity and %u I/O faults\n",

@@ -341,17 +341,37 @@ static uint8_t replace_slot(char *primary, char *backup, char *pending, const ch
 }
 
 uint8_t sprinter_stj_recovery_history(const char *wire, uint16_t count,
-                                      uint8_t complete, uint8_t stage)
+                                      uint8_t complete, uint8_t mode)
 {
-    spectrum_board_snapshot_t snapshot;
-    netchesszx_save_meta_t meta;
-    uint16_t window[14];
-    uint8_t visible = 0u;
+    static spectrum_board_snapshot_t snapshot;
+    static netchesszx_save_meta_t meta;
+    static uint16_t window[14];
+    static uint8_t visible;
+    uint8_t begin = mode & SPRINTER_STJ_HISTORY_BEGIN;
+    uint8_t status;
+#ifndef NETCHESSZX_HOST_TEST
+    extern uint8_t sprinter_stj_replay_step(uint16_t, const spectrum_board_snapshot_t *,
+                                            uint16_t *, uint8_t *, uint16_t, uint8_t);
+#endif
 
-    if (!spectrum_restore_decode(wire, &snapshot, &meta) ||
-        (complete && !sprinter_stj_replay(count, &snapshot, window, &visible,
-                                          SPRINTER_JOURNAL_BYTES))) return 0u;
-    if (stage) {
+    if (begin) {
+        visible = 0u;
+        spectrum_board_snapshot_t decoded;
+        netchesszx_save_meta_t decoded_meta;
+        if (!spectrum_restore_decode(wire, &decoded, &decoded_meta)) return 0u;
+        memcpy(&snapshot, &decoded, sizeof(snapshot));
+        memcpy(&meta, &decoded_meta, sizeof(meta));
+    }
+    if (complete) {
+#ifdef NETCHESSZX_HOST_TEST
+        status = sprinter_stj_replay(count, &snapshot, window, &visible, SPRINTER_JOURNAL_BYTES);
+#else
+        status = sprinter_stj_replay_step(count, &snapshot, window, &visible,
+                                          SPRINTER_JOURNAL_BYTES, begin);
+#endif
+        if (status != 1u) return status;
+    }
+    if (mode & SPRINTER_STJ_HISTORY_STAGE) {
         staged_base = SPRINTER_JOURNAL_BYTES;
         staged_count = count;
         staged_complete = complete;

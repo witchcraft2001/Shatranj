@@ -5,6 +5,7 @@
 
 #include "sprinter/game_snapshot.h"
 #include "sprinter/recovery.h"
+#include "sprinter/direct_host.h"
 #include "sprinter/stj_save.h"
 #include "spectrum/config/session.h"
 #include "spectrum/session/event.h"
@@ -132,7 +133,33 @@ static uint8_t apply_network_snapshot(uint8_t receiving)
         meta.host_color != netchesszx_host_color) {
         return 0u;
     }
+    if (receiving && net_active && !net_peer_known) {
+        spectrum_gui_set_board_view((uint8_t)!netchesszx_local_is_white());
+    }
     apply_snapshot(&snapshot, &meta, receiving);
+    return 1u;
+}
+
+static uint8_t send_restore(const char *wire)
+{
+    char request[] = NETCHESS_PROTO_RESTORE_RQ;
+
+    if (!spectrum_link_send_text(request)) {
+        if (net_send_busy) {
+            file_notice("Link busy - try again", 1u);
+        } else {
+            char reason[] = "Link down";
+
+            net_drop(reason);
+        }
+        return 0u;
+    }
+    memcpy(saveload_b64_pending, wire, NETCHESSZX_SAVE_WIRE_B64_SIZE);
+    sprinter_stj_pending = 1u;
+    restore_rx_mask = RESTORE_TX_PENDING;
+    control_retry_count = 0u;
+    pending_retry_timer = SPRINTER_RETRY_TICKS;
+    file_notice("Sending saved game", 0u);
     return 1u;
 }
 
@@ -141,7 +168,6 @@ void local_load_game(const char *name)
     spectrum_board_snapshot_t snapshot;
     netchesszx_save_meta_t meta;
     char wire[NETCHESSZX_SAVE_WIRE_B64_SIZE];
-    char request[] = NETCHESS_PROTO_RESTORE_RQ;
     uint8_t result;
 
     if (net_active && net_op_busy()) {
@@ -173,22 +199,36 @@ void local_load_game(const char *name)
         file_notice("Load failed:HOST COLOR", 1u);
         return;
     }
-    if (!spectrum_link_send_text(request)) {
-        if (net_send_busy) {
-            file_notice("Link busy - try again", 1u);
-        } else {
-            char reason[] = "Link down";
+    (void)send_restore(wire);
+}
 
-            net_drop(reason);
-        }
-        return;
+uint8_t sprinter_resume_snapshot(const char *wire)
+{
+    spectrum_board_snapshot_t snapshot;
+    netchesszx_save_meta_t meta;
+
+    if (!sprinter_stj_pending || !spectrum_restore_decode(wire, &snapshot, &meta)) return 0u;
+    if (net_active) {
+        if (!netchesszx_session_is_host() || !netchesszx_session_peer_ready_state ||
+            direct_host.start_pending != SPRINTER_START_DEFERRED ||
+            meta.host_color != netchesszx_host_color) return 0u;
+        return send_restore(wire);
     }
-    memcpy(saveload_b64_pending, wire, sizeof(wire));
-    sprinter_stj_pending = 1u;
-    restore_rx_mask = RESTORE_TX_PENDING;
-    control_retry_count = 0u;
-    pending_retry_timer = SPRINTER_RETRY_TICKS;
-    file_notice("Sending saved game", 0u);
+    apply_snapshot(&snapshot, &meta, 0u);
+    sprinter_recovery_changed();
+    file_notice("Game resumed", 0u);
+    return 1u;
+}
+
+extern void net_status_refresh(void);
+
+static void resume_ready(void)
+{
+    if (net_active && !net_peer_known && netchesszx_session_peer_ready_state) {
+        net_peer_known = 1u;
+        direct_host.start_pending = 0u;
+        net_status_refresh();
+    }
 }
 
 void local_erase_game(const char *name)
@@ -222,7 +262,7 @@ void sprinter_net_restore_event(uint8_t event, const char *payload)
             }
             return;
         }
-        if (net_op_busy()) {
+        if (net_peer_known && net_op_busy()) {
             (void)spectrum_link_send_text(NETCHESS_PROTO_RESTORE_RN);
             return;
         }
@@ -267,6 +307,7 @@ void sprinter_net_restore_event(uint8_t event, const char *payload)
                 if (!spectrum_link_send_text(NETCHESS_PROTO_RESTORE_RA)) {
                     net_send_failed();
                 } else if (sprinter_recovery_ack_wait == SPRINTER_RECOVERY_ACK_RESTORE) {
+                    resume_ready();
                     sprinter_recovery_changed();
                 }
             } else {
@@ -302,6 +343,7 @@ void sprinter_net_restore_event(uint8_t event, const char *payload)
             sprinter_recovery_ack_wait = SPRINTER_RECOVERY_ACK_RESTORE;
             net_send_failed();
         } else {
+            resume_ready();
             sprinter_recovery_changed();
         }
     } else if (event == NETCHESSZX_SESSION_EVENT_RESTORE_RA) {
@@ -310,6 +352,7 @@ void sprinter_net_restore_event(uint8_t event, const char *payload)
         if ((restore_rx_mask & RESTORE_TX_AWAIT_ACK) != 0u) {
             restore_rx_mask = 0u;
             if (apply_network_snapshot(0u)) {
+                resume_ready();
                 sprinter_recovery_changed();
                 takeback_clear();
                 file_notice("Loaded", 0u);

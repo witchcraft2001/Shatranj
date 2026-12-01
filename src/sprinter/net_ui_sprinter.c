@@ -13,6 +13,7 @@
 
 #define NET_MQTT_ANNOUNCE_FRAMES 200u
 #include "sprinter/direct_host.h"
+#include "sprinter/game_snapshot.h"
 #include "common/session/session.h"
 extern void net_session_begin(void);
 #include "common/protocol/direct_session_protocol.h"
@@ -803,11 +804,20 @@ unsigned char net_hello_ovl(void)
         if (netchesszx_session_is_host()) reply = "NACK GAME START HOST";
         else if (!netchesszx_session_peer_ready_state ||
                  !netchess_direct_parse_start_white_owner(text, &owner)) reply = "NACK GAME START BAD";
-        else return 0u; /* validated guest START is handled by the game driver */
+        else if (SPRINTER_RESTORE_BUSY()) reply = "NACK GAME START BUSY";
+        else if (net_peer_known) return 0u; /* active guest handles side updates */
+        else {
+            (void)netchesszx_session_direct_apply_start_side(text);
+            if (!spectrum_link_send_text("ACK GAME START")) {
+                return net_handshake_failed("START reply failed");
+            }
+            net_session_begin();
+            return 1u;
+        }
         if (!spectrum_link_send_text(reply)) return net_handshake_failed("START reply failed");
         return 1u;
     }
-    if (direct_host.start_pending && !strcmp(text, "ACK GAME START")) {
+    if (direct_host.start_pending == SPRINTER_START_SENT && !strcmp(text, "ACK GAME START")) {
         direct_host.start_pending = 0u;
         netchesszx_session_peer_mark_ready();
         host_rx_pause();
@@ -825,16 +835,8 @@ unsigned char net_hello_ovl(void)
     if (!netchesszx_session_direct_send_hello()) {
         return net_handshake_failed("HELLO send failed");
     }
-    if (netchesszx_session_is_host()) {
-        direct_host.start_pending = 1u;
-        direct_host.hello_retries = 0u;
-        net_hello_wait = SESSION_DIRECT_REPLY_TICKS;
-        if (!spectrum_link_send_text(netchesszx_session_start_text())) return net_handshake_failed("START send failed");
-        direct_host.hello_frame_last = frame_counter;
-    } else {
-        netchesszx_session_peer_mark_ready();
-        net_session_begin();
-    }
+    netchesszx_session_peer_mark_ready();
+    if (netchesszx_session_is_host()) direct_host.start_pending = SPRINTER_START_DEFERRED;
     return 1u;
 }
 
@@ -1136,18 +1138,22 @@ unsigned char net_mqtt_start_ovl(uint8_t *ctx) __z88dk_fastcall
             return net_handshake_failed("Setup publish failed");
         if (!netchesszx_session_peer_ready_state) {
             netchesszx_session_peer_mark_ready();
-            direct_host.start_pending = 1u;
+            direct_host.start_pending = SPRINTER_START_DEFERRED;
             direct_host.hello_retries = 0u;
             net_hello_wait = 0u;
         }
         return 0u;
     } else if (ctx[0] == NETCHESSZX_SESSION_EVENT_NACK_GAME_START) {
-        if (direct_host.start_pending) return net_handshake_failed("Start rejected");
+        if (direct_host.start_pending == SPRINTER_START_SENT) return net_handshake_failed("Start rejected");
         return 0u;
     } else if (ctx[0] == NETCHESSZX_SESSION_EVENT_ACK_GAME_START) {
-        if (!direct_host.start_pending) return 0u;
+        if (direct_host.start_pending != SPRINTER_START_SENT) return 0u;
         direct_host.start_pending = 0u;
     } else if (!netchesszx_session_is_host() && netchesszx_session_mqtt_can_accept_game_start()) {
+        if (SPRINTER_RESTORE_BUSY()) {
+            if (!spectrum_link_send_text("NACK GAME START BUSY")) return net_handshake_failed("START reply failed");
+            return 0u;
+        }
         if (!spectrum_link_send_text("ACK GAME START")) return net_handshake_failed("START reply failed");
         if (net_peer_known) return 0u;
     } else return 0u;
@@ -1158,7 +1164,8 @@ unsigned char net_mqtt_start_ovl(uint8_t *ctx) __z88dk_fastcall
 unsigned char net_hello_tick_ovl(void)
 {
     uint8_t elapsed;
-    if (net_peer_known) return 1u;
+    if (net_peer_known || direct_host.start_pending == SPRINTER_START_DEFERRED ||
+        (!netchesszx_session_is_host() && netchesszx_session_peer_ready_state)) return 1u;
     if (netchesszx_transport_is_mqtt() &&
         !netchesszx_session_is_host() && !netchesszx_session_peer_ready_state) return 1u;
     /* Shared polling still answers peer PING, but its game liveness clock
@@ -1179,7 +1186,9 @@ unsigned char net_hello_tick_ovl(void)
         return net_handshake_failed("Setup publish failed");
     }
     if (direct_host.hello_retries < (direct_host.start_pending ? SESSION_DIRECT_REPLY_RETRIES : SESSION_DIRECT_HELLO_RETRIES + 1u)) {
-        ++direct_host.hello_retries;
+        if (direct_host.start_pending == SPRINTER_START_QUEUED) {
+            direct_host.start_pending = SPRINTER_START_SENT;
+        } else ++direct_host.hello_retries;
         if (direct_host.start_pending) {
             net_hello_wait = SESSION_DIRECT_REPLY_TICKS;
             if (spectrum_link_send_text(netchesszx_session_start_text())) {

@@ -101,13 +101,28 @@ end
 local function menu(index)
  press("Tab"); for _=1,index do press("P") end; press("Enter"); frames(100)
 end
+local function network_setup_open(page_address)
+ return cpu.spaces["io"]:read_u8(0xe2)==mem:read_u8(page_address)
+end
+local function dismiss_startup_network_setup(page_address,resume_address)
+ for _=1,1200 do
+  if network_setup_open(page_address) then
+   press("Esc"); frames(100)
+   assert(not network_setup_open(page_address),"Network Setup did not close")
+   return
+  end
+  if resume_address and mem:read_u8(resume_address)==3 then press("N") end
+  frames(1)
+ end
+ error("startup did not open Network Setup")
+end
 local co=coroutine.create(function()
  while machine.time:as_double()<10 do frames(1) end
  line("b:\\\\shatranj.exe"); frames(3500)
  screen:snapshot("00-start.png")
 '''
     if phase == 'final':
-        lua += 'press("Enter"); frames(25); press("Esc"); frames(100)\n'
+        lua += f'press("Enter"); dismiss_startup_network_setup({s["ovl_win3_page2"]})\n'
     lua += f'local probe_base={probe_base}\nlocal saved={{}}\nfor i=0,767 do saved[i]=mem:read_u8(probe_base+i) end\n'
     lua += 'local code={' + ','.join(map(str, code)) + '}\n'
     for i, pos in enumerate(patches):

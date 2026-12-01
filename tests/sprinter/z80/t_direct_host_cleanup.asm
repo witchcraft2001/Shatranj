@@ -15,6 +15,10 @@ start:
         ld (host_cold_spectrum_gui_game_timer_stop),a
         ld (host_cold_spectrum_gui_reset_chat),a
         ld (host_cold_spectrum_gui_notify),a
+        ; This flat fixture contains the resident and session bank. The
+        ; packaged MAME test exercises the separate recovery-policy bank.
+        ld (host_cold_sprinter_recovery_detach),a
+        ld (host_cold_sprinter_recovery_end),a
         ld a,#c3
         ld (host_cold_spectrum_overlay_exec_cached),a
         ld hl,dispatch
@@ -29,6 +33,7 @@ start:
         ld (LOWRAM_DIRECT_HOST_ADDR+4),a ; ping state
         ld (LOWRAM_DIRECT_HOST_ADDR+5),a
         ld (LOWRAM_DIRECT_HOST_ADDR+6),a
+        ld (LOWRAM_DIRECT_HOST_ADDR+10),a ; deferred START
         ld hl,clear_bytes
         ld b,(clear_end-clear_bytes)/2
 .seed:
@@ -191,6 +196,7 @@ clear_bytes:
         dw host_cold_netchesszx_session_peer_ready_state
         dw LOWRAM_DIRECT_HOST_ADDR+2,LOWRAM_DIRECT_HOST_ADDR+4
         dw LOWRAM_DIRECT_HOST_ADDR+5,LOWRAM_DIRECT_HOST_ADDR+6
+        dw LOWRAM_DIRECT_HOST_ADDR+10
 clear_end:
         ds #4000-$,0
         incbin "resident.bin"

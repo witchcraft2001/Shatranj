@@ -35,6 +35,9 @@ typedef char direct_host_state_fits_lowram[
 #define SPRINTER_NET_HELLO_TICK 10u
 #define SPRINTER_NET_PEEK_DEFERRED 11u
 #define SPRINTER_NET_MQTT_START 12u
+#define SPRINTER_START_SENT 1u
+#define SPRINTER_START_DEFERRED 2u
+#define SPRINTER_START_QUEUED 3u
 /* Dispatch result: defer cleanup to the application after NET has returned.
  * The overlay dispatcher has one saved WIN3 page and cannot nest. */
 #define SPRINTER_NET_FAILED 2u

@@ -4,6 +4,7 @@ from pathlib import Path
 import ast
 from test_sprinter_piece_mame import symbols
 
+
 root = Path(__file__).resolve().parent.parent
 build = root/'build/sprinter'
 out = build/'loading-mame'
@@ -30,7 +31,7 @@ lua = prefix + '''
  local fade_out_frames=nil
  line("b:\\\\shatranj.exe")
  for frame=1,3500 do
-  if not page and mem:read_u8(L_PAGE_COUNT)==30 and mem:read_u8(L_MAIN_PAGES)==23 then
+  if not page and mem:read_u8(L_PAGE_COUNT)==31 and mem:read_u8(L_MAIN_PAGES)==23 then
    local candidate=mem:read_u8(L_PHYSICAL+23)
    if candidate~=255 then
     page=candidate
@@ -75,7 +76,7 @@ lua = prefix + '''
      captured[200+level]=true
      screen:snapshot(string.format("03-fade-out-%02d.png",level))
     end
-    if maximum==27 and mem:read_u8(0x4007)==28 and mem:read_u8(0x40ef)==0 then
+    if maximum==27 and mem:read_u8(0x4007)==29 and mem:read_u8(0x40ef)==0 then
      entered_game=true
      local game_levels={}
      for _=1,100 do
@@ -88,7 +89,7 @@ lua = prefix + '''
      end
      assert(mem:read_u8(GAME_FADE)==16,"game fade did not reach full brightness")
      screen:snapshot("04-controller-setup.png")
-     press("Enter"); frames(25); press("Esc"); frames(100)
+     press("Enter"); dismiss_startup_network_setup(NET_SETUP_PAGE)
      screen:snapshot("04-game-ready.png")
      local function turn_seconds()
       local chars={}
@@ -156,6 +157,7 @@ emu.register_frame_done(function()
 end)
 '''
 replacements = {
+    'NET_SETUP_PAGE': symbols(build/'platform_primitives.sym')['ovl_win3_page2'],
     'L_PAGE_COUNT': loader['l_page_count'], 'L_MAIN_PAGES': loader['l_main_pages'],
     'L_PHYSICAL': loader['l_physical_pages'], 'B_TOTAL': boot['boot_total'],
     'B_COMPLETED': boot['boot_completed'], 'B_LEVEL': boot['boot_level'],

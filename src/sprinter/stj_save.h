@@ -36,7 +36,9 @@ uint8_t sprinter_stj_records_scan(const uint8_t *body, uint16_t count,
                                   uint16_t *reached, uint8_t complete);
 void sprinter_stj_stage_copy(uint8_t writing, uint16_t offset, void *chunk,
                               uint16_t size);
+#define SPRINTER_STJ_HISTORY_BEGIN 1u
+#define SPRINTER_STJ_HISTORY_STAGE 2u
 uint8_t sprinter_stj_recovery_history(const char *wire, uint16_t count,
-                                      uint8_t complete, uint8_t stage);
+                                      uint8_t complete, uint8_t mode);
 
 #endif

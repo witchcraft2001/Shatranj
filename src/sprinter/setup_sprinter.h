@@ -6,6 +6,8 @@
 #define SPRINTER_CONFIRM_DISCONNECT 2u
 #define SPRINTER_CONFIRM_OVERWRITE 3u
 #define SPRINTER_CONFIRM_ERASE 4u
+#define SPRINTER_CONFIRM_RESUME 5u
+#define SPRINTER_CONFIRM_RESUME_WAIT 6u
 extern uint8_t confirm_action;
 void confirm_key(uint8_t key) __z88dk_fastcall;
 void setup_init(void);

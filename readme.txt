@@ -46,9 +46,10 @@ Your first game on Sprinter
 ---------------------------
 Unpack the archive into one directory. Keep the three DLLs alongside
 SHATRANJ.EXE and run it from DSS. At Select Controller, use Left and
-Right to choose your keyboard or joystick, then press Enter. Network
-Setup opens next. To share one Sprinter, press Esc here and take turns
-at the board.
+Right to choose your keyboard or joystick, then press Enter. The game
+offers to resume an interrupted local game when one is available.
+For a new game, Network Setup opens. Press Esc there to share one
+Sprinter and take turns at the board.
 
 Use the arrow keys to move the cursor. To open with e2e4, put the cursor
 on the white pawn on e2 and press Space. Move to e4 and press Space
@@ -87,8 +88,8 @@ adapter in DSS first.
    Move Hints highlights the squares your selected piece can move to.
 
 5. The host connects first, then the guest. On Sprinter, highlight
-   Connect and press Enter. A Sprinter host starts the game as soon as
-   the guest joins. A 48K or Next host presses Space at READY - PRESS
+   Connect and press Enter. A Sprinter host starts when the guest joins
+   or offers to resume an eligible game. A 48K or Next host presses Space at READY - PRESS
    START. A desktop host clicks Start Game. On Sprinter, Your turn
    means you can move. Opponent turn means the other player is to move.
 
@@ -104,6 +105,20 @@ a colour and a port (usually 5000), then selects Connect. A Sprinter
 host displays its IP address. The other player chooses Join, enters that
 address and the same port, then connects. For direct play over the
 internet, the guest must be able to reach the host's TCP port.
+
+Continuing an interrupted game
+------------------------------
+After a restart, Resume last game? appears before Network Setup if a
+local checkpoint is available. Press Y or the select button to return
+directly to the saved board. Press N or the back button to open Network
+Setup. Press Esc there to start a new local game.
+
+For Direct or MQTT, reconnect as Host with the same color. Once the
+guest is ready, the host can choose Y to offer the saved position.
+The guest confirms at Load from opponent?. Both players then continue
+from the saved position and clocks. The host has the saved move history.
+The host can cancel with N while waiting for the guest's decision.
+If either player declines, the usual start path is available.
 
 During a game
 -------------

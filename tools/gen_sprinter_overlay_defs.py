@@ -33,6 +33,9 @@ from pathlib import Path
 OVERLAY_RESIDENT_SYMBOLS = [
     "input_poll",
     "net_session_begin",
+    "netchesszx_session_direct_apply_start_side",
+    "restore_rx_mask",
+    "restore_prompt_pending",
     "netchesszx_session_start_text",
     "netchesszx_session_mqtt_can_accept_game_start",
     "netchess_direct_is_hello",
@@ -343,6 +346,9 @@ def _clean_fixture() -> str:
         "_netchesszx_session_start_text = $5000 ; addr, public, , fixture, code_user, fixture:1\n"
         "_netchesszx_session_mqtt_can_accept_game_start = $5000 ; addr, public, , fixture, code_user, fixture:1\n"
         "_net_session_begin = $5000 ; addr, public, , fixture, code_user, fixture:1\n"
+        "_restore_rx_mask = $5100 ; addr, public, , fixture, bss_compiler, fixture:1\n"
+        "_restore_prompt_pending = $5101 ; addr, public, , fixture, bss_compiler, fixture:1\n"
+        "_netchesszx_session_direct_apply_start_side = $5102 ; addr, public, , fixture, code_user, fixture:1\n"
 
         "_spectrum_net_read_payload      = $6D67 ; addr, public, , "
         "src_sprinter_transport_unet_link_c, code_compiler, "

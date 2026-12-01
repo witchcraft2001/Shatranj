@@ -33,7 +33,7 @@ HDR_ASSET_PAGE0_OFFSET   EQU 8
 ; Boot-only gateway in unused HDR space, populated by PRELOAD. The game
 ; prepares its back buffer while the 8bpp splash owns the front buffer.
 BOOT_ASSET_INDEX         EQU 21
-STJ_ASSET_INDEX          EQU 27
+RECOVERY_ASSET_INDEX     EQU 28
 BOOT_ASSET_PAGES         EQU 6       ; service page + five 16 KiB pixel pages
 HDR_BOOT_BEGIN          EQU #4040
 HDR_BOOT_STEP           EQU #4043

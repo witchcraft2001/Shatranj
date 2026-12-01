@@ -119,8 +119,12 @@ uint8_t netchesszx_session_poll(netchesszx_session_ping_t *ping,
                     ping_ev = spectrum_link_mqtt_publish_offline(
                         SPECTRUM_LINK_ROUTE_PRESENCE_PEER);
                     if (ping_ev) {
+#ifdef NETCHESSZX_SPRINTER
+                        return NETCHESSZX_SESSION_POLL_PEER_LOST;
+#else
                         out->event = NETCHESSZX_SESSION_EVENT_BYE;
                         return NETCHESSZX_SESSION_POLL_EVENT;
+#endif
                     }
                     (void)spectrum_link_mqtt_publish_offline(
                         SPECTRUM_LINK_ROUTE_PRESENCE);
@@ -156,7 +160,12 @@ uint8_t netchesszx_session_poll(netchesszx_session_ping_t *ping,
                                                    retained,
                                                    netchesszx_session_is_host());
     out->retained = retained;
-    if (is_mqtt && out->event == NETCHESSZX_SESSION_EVENT_MOVE &&
+    if (is_mqtt && (out->event == NETCHESSZX_SESSION_EVENT_MOVE
+#ifdef NETCHESSZX_SPRINTER
+        || (out->event >= NETCHESSZX_SESSION_EVENT_RESTORE_RQ &&
+            out->event <= NETCHESSZX_SESSION_EVENT_RESTORE_RA)
+#endif
+        ) &&
         (payload_flags & SPECTRUM_LINK_PAYLOAD_GAME_ROUTE) == 0u) {
         out->event = NETCHESSZX_SESSION_EVENT_UNKNOWN;
         out->retained = 0u;

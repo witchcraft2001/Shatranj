@@ -54,7 +54,7 @@
 ; S8 step 8b: NET (id 3) is the first overlay on a SECOND WIN3 page
 ; (tools/make_sprinter_overlay_page.py's LAYOUT2), because page 1's own
 ; 3929 bytes of slack are fragmented across five slots and carving NET's
-; ~2816 bytes out of it would zero every remaining margin (measured
+; ~3072 bytes out of it would zero every remaining margin (measured
 ; 2026-08-14 recon). This is the point the loader's own header called out:
 ; ovl_win3_page stops being the single global every mode-1 id reads and
 ; becomes ovl_atlas_page_table below -- one cell ADDRESS per id, so ids on
@@ -68,8 +68,8 @@
 ; S9's NETWORK SETUP pass (editable DIRECT host/port, 2026-08-18) grows NET
 ; from 8192 to 10240 bytes, absorbing the rest of what RESERVE2 used to be;
 ; INPUT_EDIT and ABOUT shift up by the same 2048 bytes, budgets unchanged:
-;     #C000  NET         (id 3, page 2)   12288 bytes
-;     #F000  INPUT_EDIT  (id 9, page 2)   3072 bytes
+;     #C000  NET         (id 3, page 2)   12544 bytes
+;     #F100  INPUT_EDIT  (id 9, page 2)   2816 bytes
 ;     #FC00  ABOUT       (id 12, page 2)  1024 bytes
 ;
 ; Id 14 (CONTROL) stays mode 0: src/spectrum/overlay/control_ovl.c, embedded
@@ -100,7 +100,7 @@ OVL_WIN3_RESTORE_ORG  EQU 0xDD00
 OVL_WIN3_FILEUI_ORG   EQU 0xE900
 OVL_WIN3_MENU_CONFIG_ORG EQU 0xFA00
 OVL_WIN3_NET_ORG      EQU 0xC000  ; page 2's own first slot, restarts at WIN3_BASE
-OVL_WIN3_INPUT_EDIT_ORG EQU 0xF000 ; page 2, after the 12 KiB NET slot
+OVL_WIN3_INPUT_EDIT_ORG EQU 0xF100 ; page 2, after the 12.25 KiB NET slot
 OVL_WIN3_ABOUT_ORG    EQU 0xFC00 ; page 2, after the 3 KiB INPUT_EDIT slot
 
 ovl_atlas_table:

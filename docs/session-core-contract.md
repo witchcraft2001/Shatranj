@@ -528,6 +528,13 @@ RESTORE remains core session policy for both DIRECT and MQTT:
 RQ/RY/RN/RS00/RS01/RA are parsed and sequenced by the reducer. File I/O,
 snapshot encoding/decoding, and applying the delivered snapshot remain domain
 work reported through `EV_GAME_RESULT`.
+
+A host may request RESTORE on a fresh READY link before starting a game.
+A successful restore establishes the snapshot's phase and ply in that
+session. Adapters enter the restored game through RESTORE completion.
+The ordinary START path remains available after a declined or safely
+cancelled offer while the peer is still ready. An uncertain transfer follows
+the existing link-failure path and can be retried on a fresh link.
 The host's local request phase/value and the guest's accepted game-result
 phase/value keep `SessionState.phase` and `SessionState.current_ply`
 synchronized with the restored board. While a local restore waits for RY/RA,

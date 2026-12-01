@@ -929,6 +929,7 @@ void net_drop(const char *why) {
     sprinter_recovery_detach();
     net_active = direct_host.enabled;
     direct_host.restart = direct_host.enabled;
+    direct_host.start_pending = 0u;
     net_peer_known = 0u;
     pending_local_clear();
     control_pending_clear();
@@ -1581,6 +1582,12 @@ static void net_handle_event(unsigned char event, const char *payload,
        continue). */
     if (!net_peer_known) {
         if (event == NETCHESSZX_SESSION_EVENT_BYE) net_drop("Opponent left");
+        else if (netchesszx_session_peer_ready_state && !retained &&
+                 direct_host.start_pending != SPRINTER_START_SENT &&
+                 event >= NETCHESSZX_SESSION_EVENT_RESTORE_RQ &&
+                 event <= NETCHESSZX_SESSION_EVENT_RESTORE_RA) {
+            sprinter_net_restore_event(event, payload);
+        }
         return;
     }
     if (event == NETCHESSZX_SESSION_EVENT_MOVE) {
@@ -2166,7 +2173,9 @@ void net_poll_once(void) {
         net_drop(net_link_down_why());
         return;
     }
-    if (status == NETCHESSZX_SESSION_POLL_EVENT) {
+    if (status == NETCHESSZX_SESSION_POLL_PEER_LOST) {
+        net_mqtt_peer_lost("Opponent lost");
+    } else if (status == NETCHESSZX_SESSION_POLL_EVENT) {
         net_handle_event((unsigned char)poll.event, payload, poll.retained);
     }
 }

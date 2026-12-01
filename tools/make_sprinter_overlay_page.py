@@ -31,7 +31,7 @@ S8 step 8b adds a SECOND 16384-byte page carrying the NET overlay
 (SPECTRUM_OVL_NET_CONNECT=3u) -- the existing page 1's own 3929 bytes of
 slack are fragmented across five slots (measured, 2026-08-14 recon: RULES
 420/BOARD 300/SAVELOAD 667/RESTORE 242/FILEUI 1788/RESERVE 512), and
-carving NET's ~2816 bytes out of it would zero every remaining margin AND
+carving NET's ~3072 bytes out of it would zero every remaining margin AND
 S9's own headroom (SETUP/ABOUT/MENU_CONFIG are large UI overlays that would
 hit the same wall immediately). A second WIN3 page costs nothing extra to
 map -- asm/sprinter/buffers.asm's ovl_win3_page2 cell and
@@ -75,8 +75,8 @@ Direct HOST moves handshake/setup into NET and reallocates page 2 without
 changing page count, WIN2 buffers, or the stack.
 
 Slot layout, page 2:
-    #C000  NET         (SPECTRUM_OVL_NET_CONNECT=3u)  12288 bytes
-    #F000  INPUT_EDIT  (SPECTRUM_OVL_INPUT_EDIT=9u)   3072 bytes
+    #C000  NET         (SPECTRUM_OVL_NET_CONNECT=3u)  12544 bytes
+    #F100  INPUT_EDIT  (SPECTRUM_OVL_INPUT_EDIT=9u)   2816 bytes
     #FC00  ABOUT       (SPECTRUM_OVL_ABOUT=12u)       1024 bytes
 
 S9 About pass takes the first half of what was left of RESERVE2. ABOUT is
@@ -123,8 +123,8 @@ LAYOUT = [
 ]
 
 LAYOUT2 = [
-    ("NET", 12288),
-    ("INPUT_EDIT", 3072),
+    ("NET", 12544),
+    ("INPUT_EDIT", 2816),
     ("ABOUT", 1024),
 ]
 

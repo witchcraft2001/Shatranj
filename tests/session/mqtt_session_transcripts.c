@@ -1498,7 +1498,7 @@ static const MqttTranscriptStep restore_local_active_steps[] = {
 };
 
 static const MqttTranscriptStep restore_remote_fresh_steps[] = {
-    GUEST_ACTIVE_PREFIX,
+    GUEST_READY_PREFIX,
     {
         "remote restore request asks application",
         EV_RX("RQ", SESSION_ROUTE_GAME, SESSION_RX_LIVE, 1u),

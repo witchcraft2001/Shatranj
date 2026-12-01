@@ -257,51 +257,84 @@ static uint8_t scan_step(uint8_t slot, manifest_t *record, uint8_t keep, uint8_t
     return MORE;
 }
 
-static uint8_t complete_scan(uint8_t slot, manifest_t *record, uint8_t keep)
-{
-    uint8_t result;
+enum { QUERY_IDLE, QUERY_SCAN, QUERY_PICK, QUERY_READ, QUERY_REPLAY };
+static uint8_t query, query_slot, query_bad, query_begin;
 
-    do {
-        result = scan_step(slot, record, keep, 0u);
-    } while (result == MORE);
-    if (opened && handle_call(DSS_CLOSE, 0, 0u, 0)) {
+static uint8_t query_done(uint8_t result)
+{
+    query = QUERY_IDLE;
+    scan_phase = READ_HEADER_OPEN;
+    if (opened) {
         phase = CLEANUP;
         sprinter_recovery_working = 1u;
     }
     return result;
 }
 
-static uint8_t recover_candidate(uint8_t action, sprinter_recovery_info_t *info)
+static uint8_t query_step(uint8_t stage, sprinter_recovery_info_t *info)
 {
-    uint8_t result, slot, rejected = 0u;
-    manifest_t record;
+    uint8_t result, mode;
+    char wire[NETCHESSZX_SAVE_WIRE_B64_SIZE];
 
-    if (phase != IDLE || opened || sprinter_stj_pending) return SPRINTER_RECOVERY_BUSY;
-    valid = initialized = 0u;
-    for (slot = 0u; slot != 2u; ++slot) {
-        result = complete_scan(slot, &slots[slot], 0u);
-        if (result == SPRINTER_RECOVERY_IO) return result;
-        if (result == SPRINTER_RECOVERY_INVALID) rejected = 1u;
-        if (result == SPRINTER_RECOVERY_OK || result == SPRINTER_RECOVERY_RETIRED) valid |= 1u << slot;
-    }
-    while ((slot = selected_slot()) != NONE) {
-        result = complete_scan(slot, &record, 1u);
-        if (result == SPRINTER_RECOVERY_RETIRED || result == SPRINTER_RECOVERY_IO) return result;
-        if (result == SPRINTER_RECOVERY_OK &&
-            sprinter_stj_recovery_history((const char *)record.bytes + WIRE,
-                get_word(record.bytes + COUNT), (uint8_t)!(record.bytes[FLAGS] & SPRINTER_RECOVERY_PARTIAL),
-                action == SPRINTER_RECOVERY_STAGE)) {
-            info->sequence = get_word(record.bytes + SEQUENCE);
-            info->instance = get_word(record.bytes + INSTANCE);
-            info->count = get_word(record.bytes + COUNT);
-            info->flags = record.bytes[FLAGS];
-            memcpy(info->snapshot, record.bytes + WIRE, sizeof(info->snapshot));
-            return SPRINTER_RECOVERY_OK;
+    switch (query) {
+    case QUERY_IDLE:
+        if (phase != IDLE || opened || sprinter_stj_pending) return SPRINTER_RECOVERY_BUSY;
+        valid = initialized = query_bad = query_slot = 0u;
+        query = QUERY_SCAN;
+        break;
+    case QUERY_SCAN:
+        result = scan_step(query_slot, &slots[query_slot], 0u, 0u);
+        if (result == MORE) break;
+        if (result == SPRINTER_RECOVERY_IO) return query_done(result);
+        if (result == SPRINTER_RECOVERY_INVALID) query_bad = 1u;
+        if (result == SPRINTER_RECOVERY_OK || result == SPRINTER_RECOVERY_RETIRED) {
+            valid |= 1u << query_slot;
         }
-        rejected = 1u;
-        valid &= (uint8_t)~(1u << slot);
+        if (++query_slot == 2u) query = QUERY_PICK;
+        break;
+    case QUERY_PICK:
+        query_slot = selected_slot();
+        if (query_slot == NONE) {
+            return query_done(query_bad ? SPRINTER_RECOVERY_INVALID : SPRINTER_RECOVERY_ABSENT);
+        }
+        query = QUERY_READ;
+        break;
+    case QUERY_READ:
+        result = scan_step(query_slot, &candidate, 1u, 0u);
+        if (result == MORE) break;
+        if (result == SPRINTER_RECOVERY_RETIRED || result == SPRINTER_RECOVERY_IO) {
+            return query_done(result);
+        }
+        /* The manifest may have changed since selecting the generation. */
+        if (result == SPRINTER_RECOVERY_OK &&
+            !memcmp(candidate.bytes, slots[query_slot].bytes, HEADER_SIZE)) {
+            query_begin = SPRINTER_STJ_HISTORY_BEGIN;
+            query = QUERY_REPLAY;
+            break;
+        }
+        goto reject;
+    default:
+        memcpy(wire, candidate.bytes + WIRE, sizeof(wire));
+        mode = query_begin | (stage ? SPRINTER_STJ_HISTORY_STAGE : 0u);
+        query_begin = 0u;
+        result = sprinter_stj_recovery_history(wire, get_word(candidate.bytes + COUNT),
+                    (uint8_t)!(candidate.bytes[FLAGS] & SPRINTER_RECOVERY_PARTIAL), mode);
+        if (result == 2u) break;
+        if (!result) goto reject;
+        info->sequence = get_word(candidate.bytes + SEQUENCE);
+        info->instance = get_word(candidate.bytes + INSTANCE);
+        info->count = get_word(candidate.bytes + COUNT);
+        info->flags = candidate.bytes[FLAGS];
+        memcpy(info->snapshot, wire, sizeof(wire));
+        return query_done(SPRINTER_RECOVERY_OK);
     }
-    return rejected ? SPRINTER_RECOVERY_INVALID : SPRINTER_RECOVERY_ABSENT;
+    return MORE;
+
+reject:
+    query_bad = 1u;
+    valid &= (uint8_t)~(1u << query_slot);
+    query = QUERY_PICK;
+    return MORE;
 }
 
 static uint8_t fail_step(void)
@@ -531,14 +564,25 @@ static uint8_t step(void)
 
 uint8_t sprinter_recovery_io(uint8_t action, sprinter_recovery_info_t *info)
 {
-    if (action == SPRINTER_RECOVERY_STEP) return step();
-    if (info == 0 || action > SPRINTER_RECOVERY_STAGE) return SPRINTER_RECOVERY_INVALID;
-    return recover_candidate(action, info);
+    uint8_t result;
+
+    if (action == SPRINTER_RECOVERY_STEP) {
+        return query == QUERY_IDLE ? step() : SPRINTER_RECOVERY_BUSY;
+    }
+    if (action == SPRINTER_RECOVERY_CANCEL) {
+        if (query != QUERY_IDLE) query_done(SPRINTER_RECOVERY_ABSENT);
+        return SPRINTER_RECOVERY_OK;
+    }
+    if (info == 0 || action > SPRINTER_RECOVERY_STAGE_TICK) return SPRINTER_RECOVERY_INVALID;
+    do {
+        result = query_step(action & 1u ? 0u : 1u, info);
+    } while (result == MORE && action <= SPRINTER_RECOVERY_STAGE);
+    return result;
 }
 
 #ifdef NETCHESSZX_HOST_TEST
 void sprinter_recovery_test_reboot(void)
 {
-    valid = initialized = phase = scan_phase = opened = instance_known = 0u;
+    valid = initialized = phase = scan_phase = opened = instance_known = query = 0u;
 }
 #endif

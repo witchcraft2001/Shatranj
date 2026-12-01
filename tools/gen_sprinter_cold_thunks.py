@@ -246,23 +246,27 @@ COLD_THUNK_SYMBOLS = [
     "restore_send_chunks",
 ]
 
-SETUP_PAGE_ENTRIES = {"setup_init": 0xC000, "setup_open": 0xC003, "setup_key": 0xC006, "input_poll": 0xC009, "input_stop": 0xC00C, "local_erase_game": 0xC00F, "confirm_key": 0xC015, "setup_startup": 0xC012}
+SETUP_PAGE_ENTRIES = {"setup_init": 0xC000, "setup_open": 0xC003, "setup_key": 0xC006, "input_poll": 0xC009, "input_stop": 0xC00C, "confirm_key": 0xC015, "setup_startup": 0xC012}
 
 SETUP_PAGE_ENTRIES.update({
-    "local_save_game": 0xC018,
-    "local_load_game": 0xC01B,
-    "sprinter_net_restore_event": 0xC01E,
     "sprinter_journal_reset": 0xC021,
     "sprinter_journal_undo": 0xC024,
     "sprinter_journal_move": 0xC027,
     "sprinter_journal_transfer": 0xC02A,
-    "sprinter_capture_save": 0xC02D,
     "sprinter_log_import": 0xC030,
+    "sprinter_recovery_changed": 0xC033, "sprinter_recovery_detach": 0xC036,
+    "sprinter_recovery_end": 0xC039, "sprinter_recovery_retry": 0xC03C,
 })
 
-STJ_PAGE_ENTRIES = {"sprinter_stj_io": 0xC000, "sprinter_recovery_io": 0xC003}
+STJ_PAGE_ENTRIES = {
+    "sprinter_stj_io": 0xC000, "sprinter_stj_recovery_history": 0xC003,
+    "local_save_game": 0xC006, "local_load_game": 0xC009, "local_erase_game": 0xC00C,
+    "sprinter_net_restore_event": 0xC00F, "sprinter_capture_save": 0xC012,
+    "sprinter_resume_snapshot": 0xC015,
+}
+RECOVERY_PAGE_ENTRIES = {"sprinter_recovery_io": 0xC000, "sprinter_resume_tick": 0xC003}
 
-COLD_THUNK_SYMBOLS += [n for n in SETUP_PAGE_ENTRIES | STJ_PAGE_ENTRIES if n not in COLD_THUNK_SYMBOLS]
+COLD_THUNK_SYMBOLS += [n for n in SETUP_PAGE_ENTRIES | STJ_PAGE_ENTRIES | RECOVERY_PAGE_ENTRIES if n not in COLD_THUNK_SYMBOLS]
 
 SECOND_PAGE_ENTRIES = {"render_board_full": 0xC00C}
 
@@ -340,7 +344,14 @@ cold_call:
     jr nz,cold_existing_page
     bit 6,h
     jr nz,cold_setup_page
+    bit 5,h
+    jr z,cold_file_page
+    res 5,h
+    ld a,($4024)             ; HDR asset index 28, recovery bank
+    jr cold_file_selected
+cold_file_page:
     ld a,($4023)             ; HDR asset index 27, FILE save bank
+cold_file_selected:
     set 6,h
     jr cold_boot_asset
 cold_setup_page:
@@ -485,13 +496,13 @@ def render_entry_table(names: list[str]) -> str:
         "",
     ]
     for name in names:
-        if name not in (SECOND_PAGE_ENTRIES | SETUP_PAGE_ENTRIES | STJ_PAGE_ENTRIES):
+        if name not in (SECOND_PAGE_ENTRIES | SETUP_PAGE_ENTRIES | STJ_PAGE_ENTRIES | RECOVERY_PAGE_ENTRIES):
             lines.append(f"    EXTERN _{name}")
     lines.append("")
     for index, name in enumerate(names):
         lines.append(f"    PUBLIC _cold_e_{name}")
         lines.append(f"_cold_e_{name}:            ; ${entry_addr(index):04X}")
-        lines.append("    jp 0" if name in (SECOND_PAGE_ENTRIES | SETUP_PAGE_ENTRIES | STJ_PAGE_ENTRIES) else f"    jp _{name}")
+        lines.append("    jp 0" if name in (SECOND_PAGE_ENTRIES | SETUP_PAGE_ENTRIES | STJ_PAGE_ENTRIES | RECOVERY_PAGE_ENTRIES) else f"    jp _{name}")
     lines.append("")
     return "\n".join(lines)
 
@@ -522,6 +533,8 @@ def render_thunks(names: list[str]) -> str:
         target = entry_addr(index)
         if name in STJ_PAGE_ENTRIES:
             target = STJ_PAGE_ENTRIES[name] - 0xC000
+        elif name in RECOVERY_PAGE_ENTRIES:
+            target = RECOVERY_PAGE_ENTRIES[name] - 0xA000
         elif name in SETUP_PAGE_ENTRIES:
             target = SETUP_PAGE_ENTRIES[name] - 0x8000
         elif name in SECOND_PAGE_ENTRIES:
@@ -598,7 +611,7 @@ def verify(symbols: dict[str, int], names: list[str]) -> None:
         )
     bodies = [
         name for name in names
-        if name not in (SECOND_PAGE_ENTRIES | SETUP_PAGE_ENTRIES | STJ_PAGE_ENTRIES) and name in symbols and not 0xC000 <= symbols[name] <= 0xFFFF
+        if name not in (SECOND_PAGE_ENTRIES | SETUP_PAGE_ENTRIES | STJ_PAGE_ENTRIES | RECOVERY_PAGE_ENTRIES) and name in symbols and not 0xC000 <= symbols[name] <= 0xFFFF
     ]
     if bodies:
         raise ColdThunksError(
@@ -644,7 +657,7 @@ def self_test() -> None:
         raise SystemExit("[ERR] cold-thunks self-test: rendering is not deterministic")
     if thunks.count("    jp cold_call") != len(COLD_THUNK_SYMBOLS):
         raise SystemExit("[ERR] cold-thunks self-test: wrong stub count")
-    if table.count("    jp _") != len(COLD_THUNK_SYMBOLS) - len(SECOND_PAGE_ENTRIES) - len(SETUP_PAGE_ENTRIES) - len(STJ_PAGE_ENTRIES):
+    if table.count("    jp _") != len(COLD_THUNK_SYMBOLS) - len(SECOND_PAGE_ENTRIES) - len(SETUP_PAGE_ENTRIES) - len(STJ_PAGE_ENTRIES) - len(RECOVERY_PAGE_ENTRIES):
         raise SystemExit("[ERR] cold-thunks self-test: wrong entry-table count")
     if "PUBLIC _render_board_full" not in thunks:
         raise SystemExit("[ERR] cold-thunks self-test: underscored name missing")

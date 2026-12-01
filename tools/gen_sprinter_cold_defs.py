@@ -364,7 +364,7 @@ def self_test() -> None:
 
     import gen_sprinter_cold_thunks as thunks
 
-    both = sorted(set(COLD_RESIDENT_SYMBOLS) & (set(thunks.COLD_THUNK_SYMBOLS) - set(thunks.SETUP_PAGE_ENTRIES)))
+    both = sorted(set(COLD_RESIDENT_SYMBOLS) & (set(thunks.COLD_THUNK_SYMBOLS) - set(thunks.SETUP_PAGE_ENTRIES | thunks.STJ_PAGE_ENTRIES | thunks.RECOVERY_PAGE_ENTRIES)))
     if both:
         raise SystemExit(
             "[ERR] cold-defs self-test: symbol(s) claimed by BOTH images "

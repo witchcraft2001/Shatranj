@@ -42,45 +42,68 @@ static uint16_t record_at(uint16_t *cache, uint16_t *cached, uint16_t index, uin
     return cache[index & 31u];
 }
 
-uint8_t sprinter_stj_replay(uint16_t count,
-                            const spectrum_board_snapshot_t *snapshot,
-                            uint16_t *window, uint8_t *visible, uint16_t base)
+/* The manual FILE path runs this iterator to completion. Recovery can
+ * yield between reverse blocks and between groups of rule checks. */
+uint8_t sprinter_stj_replay_step(uint16_t count,
+                               const spectrum_board_snapshot_t *snapshot,
+                               uint16_t *window, uint8_t *visible,
+                               uint16_t base, uint8_t begin)
 {
-    uint16_t index = count;
-    uint16_t undos = 0u;
+    static uint16_t index, undos;
+    static uint8_t forward;
     uint16_t record, cache[32];
     uint16_t cached = 0xffffu;
-    uint8_t bit;
+    uint8_t budget;
 
-    memset(discarded, 0, (count + 7u) / 8u);
-    *visible = 0u;
-    while (index != 0u) {
-        --index;
-        record = record_at(cache, &cached, index, base);
-        if (record == NETCHESSZX_JOURNAL_UNDO_ONE) {
-            ++undos;
-        } else if (undos != 0u) {
-            --undos;
-        } else {
-            if (*visible < VISIBLE_PLIES) {
-                window[*visible] = record;
-                ++*visible;
-            }
-            continue;
-        }
-        bit = (uint8_t)(1u << (index & 7u));
-        discarded[index >> 3] |= bit;
+    if (begin) {
+        index = count;
+        undos = 0u;
+        forward = 0u;
+        memset(discarded, 0, (count + 7u) / 8u);
+        *visible = 0u;
     }
-    sprinter_stj_replay_reset();
-    for (index = 0u; index < count; ++index) {
-        if ((index & 31u) == 0u) spectrum_net_background_drain();
+    if (!forward) {
+        for (budget = 32u; budget && index; --budget) {
+            --index;
+            record = record_at(cache, &cached, index, base);
+            if (record == NETCHESSZX_JOURNAL_UNDO_ONE) {
+                ++undos;
+            } else if (undos != 0u) {
+                --undos;
+            } else {
+                if (*visible < VISIBLE_PLIES) {
+                    window[*visible] = record;
+                    ++*visible;
+                }
+                continue;
+            }
+            discarded[index >> 3] |= (uint8_t)(1u << (index & 7u));
+        }
+        if (!index) {
+            sprinter_stj_replay_reset();
+            forward = 1u;
+        }
+        return 2u;
+    }
+    for (budget = 4u; budget && index < count; --budget, ++index) {
         if (discarded[index >> 3] & (1u << (index & 7u))) continue;
         record = record_at(cache, &cached, index, base);
         if (!sprinter_stj_replay_move(NETCHESSZX_JOURNAL_FROM(record),
                                       NETCHESSZX_JOURNAL_TO(record),
-                                      "\0qrbn"[NETCHESSZX_JOURNAL_PROMO(record)])) {
-            return 0u;
-        }
+                                      "\0qrbn"[NETCHESSZX_JOURNAL_PROMO(record)])) return 0u;
     }
-    return sprinter_stj_replay_matches(snapshot);
+    return index < count ? 2u : sprinter_stj_replay_matches(snapshot);
+}
+
+uint8_t sprinter_stj_replay(uint16_t count,
+                          const spectrum_board_snapshot_t *snapshot,
+                          uint16_t *window, uint8_t *visible, uint16_t base)
+{
+    uint8_t result = sprinter_stj_replay_step(count, snapshot, window, visible, base, 1u);
+
+    while (result == 2u) {
+        spectrum_net_background_drain();
+        result = sprinter_stj_replay_step(count, snapshot, window, visible, base, 0u);
+    }
+    return result;
 }

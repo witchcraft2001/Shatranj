@@ -2,6 +2,7 @@
  * Strings passed through a rendering thunk must be staged in WIN2. */
 #include <string.h>
 #include "spectrum/ui/gui.h"
+#include "spectrum/config/session.h"
 #include "spectrum/overlay/overlay_context.h"
 #include "sprinter/setup_sprinter.h"
 #include "sprinter/game_snapshot.h"
@@ -68,8 +69,11 @@ void confirm_key(uint8_t key) __z88dk_fastcall
         return;
     }
     if (key == 'y' || key == 'Y') {
+        if (action == SPRINTER_CONFIRM_RESUME_WAIT) return;
         confirm_action = 0u;
-        if (action == SPRINTER_CONFIRM_EXIT) {
+        if (action == SPRINTER_CONFIRM_RESUME) {
+            sprinter_resume_state = SPRINTER_RESUME_STAGE;
+        } else if (action == SPRINTER_CONFIRM_EXIT) {
             exit_now();
         } else if (action == SPRINTER_CONFIRM_DISCONNECT) {
             handle_menu_action(SPECTRUM_GUI_KEY_MENU_DISCC);
@@ -84,6 +88,8 @@ void confirm_key(uint8_t key) __z88dk_fastcall
     } else if (key == 'n' || key == 'N' ||
                (key == 0x8au && action >= SPRINTER_CONFIRM_OVERWRITE)) {
         confirm_action = 0u;
+        if (action == SPRINTER_CONFIRM_RESUME) sprinter_resume_state = SPRINTER_RESUME_DECLINED;
+        if (action == SPRINTER_CONFIRM_RESUME_WAIT) sprinter_resume_state = SPRINTER_RESUME_CANCEL_REQUEST;
         text[0] = '\0';
         spectrum_gui_notify(text, 0u);
     } else {
@@ -91,6 +97,8 @@ void confirm_key(uint8_t key) __z88dk_fastcall
 
         if (action == SPRINTER_CONFIRM_EXIT) prompt = "Exit to DSS? Y/N";
         else if (action == SPRINTER_CONFIRM_DISCONNECT) prompt = "Disconnect? Y/N";
+        else if (action == SPRINTER_CONFIRM_RESUME) prompt = "Resume last game? Y/N";
+        else if (action == SPRINTER_CONFIRM_RESUME_WAIT) prompt = "Waiting for peer. N cancels";
         else if (action == SPRINTER_CONFIRM_ERASE) prompt = "Erase save? Y/N";
         else prompt = "Overwrite save? Y/N";
         /* Network events can replace the notice while a prompt is active. */
@@ -99,4 +107,37 @@ void confirm_key(uint8_t key) __z88dk_fastcall
             spectrum_gui_notify(text, 1u);
         }
     }
+}
+
+static uint8_t recovery_played;
+
+void sprinter_recovery_changed(void)
+{
+    sprinter_recovery_ack_wait = 0u;
+    sprinter_recovery_seat = 0u;
+    if (net_active) {
+        sprinter_recovery_seat = SPRINTER_RECOVERY_NETWORK |
+            (netchesszx_session_is_host() ? SPRINTER_RECOVERY_HOST : 0u) |
+            (netchesszx_local_is_white() ? 0u : SPRINTER_RECOVERY_BLACK);
+    }
+    recovery_played = 1u;
+    sprinter_recovery_events |= SPRINTER_RECOVERY_DIRTY;
+}
+
+void sprinter_recovery_retry(void)
+{
+    if (recovery_played) sprinter_recovery_events |= SPRINTER_RECOVERY_DIRTY;
+}
+
+void sprinter_recovery_detach(void)
+{
+    recovery_played = 0u;
+    sprinter_recovery_ack_wait = 0u;
+    sprinter_recovery_events &= SPRINTER_RECOVERY_RETIRE;
+}
+
+void sprinter_recovery_end(void)
+{
+    if (recovery_played) sprinter_recovery_events = SPRINTER_RECOVERY_RETIRE;
+    sprinter_recovery_detach();
 }

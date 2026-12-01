@@ -3,6 +3,7 @@
 import argparse
 from pathlib import Path
 from gen_sprinter_overlay_defs import parse_map
+from make_sprinter_overlay_page import LAYOUT2
 
 NAMES = ('host_listen', 'host_status', 'host_unlisten', 'host_rx_pause', 'host_rx_resume', 'ng_getinfo_ip')
 ENTRIES = ('net_mqtt_connect_start_ovl', 'net_mqtt_activate_side_ovl',
@@ -13,7 +14,7 @@ ENTRIES = ('net_mqtt_connect_start_ovl', 'net_mqtt_activate_side_ovl',
 def check(blob, symbols):
     table_end = 1 + 2 * len(ENTRIES)
     assert len(blob) >= table_end, 'truncated NET entry table'
-    assert len(blob) <= 12288, 'NET exceeds its slot'
+    assert len(blob) <= dict(LAYOUT2)["NET"], 'NET exceeds its slot'
     assert blob[0] == len(ENTRIES), 'NET table must be first, with the expected entry count'
     for i, name in enumerate(ENTRIES):
         address = int.from_bytes(blob[1+2*i:3+2*i], 'little')
@@ -45,6 +46,7 @@ def main():
                      'resign_pending', 'resign_confirm', 'game_over',
                      'netchesszx_session_peer_ready_state', 'spectrum_overlay_exec_cached',
                      'net_status_idle', 'spectrum_gui_game_timer_stop',
+                     'sprinter_recovery_detach', 'sprinter_recovery_end',
                      'spectrum_gui_reset_chat', 'spectrum_gui_notify')
             text += ''.join(f'host_cold_{n}: EQU ${cold[n]:04X}\n' for n in names)
         Path(args.defs).write_text(text)

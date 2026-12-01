@@ -102,7 +102,8 @@ class ColdThunkGenerationTest(unittest.TestCase):
                          len(thunks.COLD_THUNK_SYMBOLS))
         self.assertEqual(self.table.count("    jp _"),
                          len(thunks.COLD_THUNK_SYMBOLS) - len(thunks.SECOND_PAGE_ENTRIES)
-                         - len(thunks.SETUP_PAGE_ENTRIES) - len(thunks.STJ_PAGE_ENTRIES))
+                         - len(thunks.SETUP_PAGE_ENTRIES) - len(thunks.STJ_PAGE_ENTRIES)
+                         - len(thunks.RECOVERY_PAGE_ENTRIES))
 
     def test_the_two_halves_agree_slot_for_slot(self):
         # The one failure mode neither the linker nor the runtime can
@@ -116,6 +117,8 @@ class ColdThunkGenerationTest(unittest.TestCase):
                 target = thunks.SETUP_PAGE_ENTRIES[name] - 0x8000
             if name in thunks.STJ_PAGE_ENTRIES:
                 target = thunks.STJ_PAGE_ENTRIES[name] - 0xC000
+            if name in thunks.RECOVERY_PAGE_ENTRIES:
+                target = thunks.RECOVERY_PAGE_ENTRIES[name] - 0xA000
             self.assertIn(f"ld hl,${target:04X}   ; cold entry {index}", self.thunks)
             self.assertIn(f"_cold_e_{name}:            ; ${addr:04X}", self.table)
 
@@ -219,7 +222,7 @@ class ColdDefsTest(unittest.TestCase):
 
     def test_no_symbol_is_claimed_by_both_images(self):
         both = set(colddefs.COLD_RESIDENT_SYMBOLS) & (
-            set(thunks.COLD_THUNK_SYMBOLS) - set(thunks.SETUP_PAGE_ENTRIES)
+            set(thunks.COLD_THUNK_SYMBOLS) - set(thunks.SETUP_PAGE_ENTRIES | thunks.STJ_PAGE_ENTRIES | thunks.RECOVERY_PAGE_ENTRIES)
         )
         self.assertEqual(both, set(),
                          "symbol is both a cold-page entry and a resident defc")
@@ -282,7 +285,7 @@ class ColdPageSourceAgreementTest(unittest.TestCase):
         c_side.update(("sprinter_timer_snapshot", "sprinter_timer_restore"))
         for source in ("setup_sprinter.c", "setup_moved.c",
                        "game_snapshot.c", "game_journal.c", "stj_save.c",
-                       "recovery_store.c"):
+                       "recovery_store.c", "resume_sprinter.c"):
             setup_source = (ROOT / "src/sprinter" / source).read_text()
             c_side.update(re.findall(r"^void\s+(\w+)\s*\(", setup_source, re.M))
             c_side.update(re.findall(r"^uint8_t\s+(\w+)\s*\(", setup_source, re.M))

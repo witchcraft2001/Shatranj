@@ -237,7 +237,7 @@ static unsigned char rtc_pass_counter;
    several video frames. GAME and TURN sample the full IM2 counter in
    gui.c so input and network commits can account for time at the boundary. */
 extern unsigned char frame_counter;
-static unsigned char gui_tick_last_frame;
+unsigned char gui_tick_last_frame;
 
 /* Board cursor / selection state, shared with render_core.asm (see the
    comment on selected_row there): the renderer owns the cells because the
@@ -358,41 +358,10 @@ unsigned char control_retry_count;
 unsigned char restore_rx_mask;
 unsigned char sprinter_stj_pending;
 
-uint8_t sprinter_recovery_events, sprinter_recovery_working;
+uint8_t sprinter_recovery_events, sprinter_recovery_working, sprinter_resume_state;
 uint8_t sprinter_recovery_ack_wait, sprinter_recovery_seat;
 uint16_t sprinter_recovery_epoch;
-static uint8_t recovery_played, recovery_delay;
-
-void sprinter_recovery_changed(void)
-{
-    sprinter_recovery_ack_wait = 0u;
-    sprinter_recovery_seat = 0u;
-    if (net_active) {
-        sprinter_recovery_seat = SPRINTER_RECOVERY_NETWORK |
-            (netchesszx_session_is_host() ? SPRINTER_RECOVERY_HOST : 0u) |
-            (netchesszx_local_is_white() ? 0u : SPRINTER_RECOVERY_BLACK);
-    }
-    recovery_played = 1u;
-    sprinter_recovery_events |= SPRINTER_RECOVERY_DIRTY;
-}
-
-void sprinter_recovery_retry(void)
-{
-    if (recovery_played) sprinter_recovery_events |= SPRINTER_RECOVERY_DIRTY;
-}
-
-void sprinter_recovery_detach(void)
-{
-    recovery_played = 0u;
-    sprinter_recovery_ack_wait = 0u;
-    sprinter_recovery_events &= SPRINTER_RECOVERY_RETIRE;
-}
-
-void sprinter_recovery_end(void)
-{
-    if (recovery_played) sprinter_recovery_events = SPRINTER_RECOVERY_RETIRE;
-    sprinter_recovery_detach();
-}
+static uint8_t recovery_delay;
 
 unsigned char restore_chunk_have, restore_prompt_pending;
 unsigned char game_over;
@@ -961,7 +930,6 @@ void main(void) {
        boot placeholder at the exact same screen cell (render_core.asm's
        own comment on that pair) -- both still exist, only one is visible
        from here on. */
-    spectrum_gui_game_timer_start();
     spectrum_gui_set_status("HOT SEAT");
     net_set_turn_label_from_side();
     spectrum_info_show_game();
@@ -1010,7 +978,8 @@ void main(void) {
        already be installed for the ordinary game fade/frame synchronization. */
     HDR_BOOT_FINISH();
     setup_startup();
-    handle_menu_action(SPECTRUM_GUI_KEY_MENU_DISCC);
+    saveload_full_redraw();
+    sprinter_resume_state = SPRINTER_RESUME_LOCAL;
 
     /* First slice of real input handling (S5 substep 3): key_poll()
        (im2_s1.asm) does a non-blocking DSS keyboard poll every frame,
@@ -1051,7 +1020,7 @@ void main(void) {
        browser is open it owns every keypress outright and neither the
        menu-tab layer nor the board cursor/select layer ever sees it. */
     /* Seed the real-frame tick accounting from the counter's CURRENT value:
-       boot (splash, preflight, the NET screen) has already run for an
+       boot (splash, preflight, controller setup) has already run for an
        unknown number of frames, and starting from 0 would make the first
        pass tick that whole stale delta at once -- eating the notice line
        and jumping the clock. */
@@ -1084,17 +1053,26 @@ void main(void) {
             key_poll();
             if (!key_code) {
                 key_code = input_poll();
-                if (confirm_action && key_code == KEY_SELECT) key_code = 'y';
+                if ((confirm_action || restore_prompt_pending) && key_code == KEY_SELECT) key_code = 'y';
             }
             key = key_code;
             pad_cancel = key == SPRINTER_PAD_CANCEL;
-            if (pad_cancel) key_code = key = confirm_action ? 'n' : KEY_CANCEL;
+            if (pad_cancel) {
+                key = KEY_CANCEL;
+                if (confirm_action || restore_prompt_pending) key = 'n';
+                key_code = key;
+            }
             if (key != 0u) {
                 if (confirm_action) {
                     /* Consume all keys while confirming. A repeated Esc
                        must not cancel a prompt opened by the same key. */
                     key_code = 0u;
                     confirm_key(key);
+                } else if (restore_prompt_pending) {
+                    key_code = 0u;
+                    net_control_key(key == KEY_CANCEL ? 'n' : key);
+                } else if (sprinter_resume_state && !net_active) {
+                    key_code = 0u;
                 } else if (spectrum_gui_fileui_visible()) {
                     key_code = 0u;
                     if (about_screen == 2u) {
@@ -1244,8 +1222,10 @@ void main(void) {
                     }
                 }
             }
-            board_cursor_move();
-            board_select_or_move();
+            if (!sprinter_resume_state) {
+                board_cursor_move();
+                board_select_or_move();
+            }
             if (key == 0u) {
                 break;                  /* keyboard queue empty */
             }
@@ -1321,7 +1301,9 @@ void main(void) {
         }
         /* Delay new disk calls during a burst of input, including tab navigation. */
         if (keys_left != KEY_BURST_MAX && recovery_delay < 10u) recovery_delay = 10u;
-        if (recovery_delay != 0u) {
+        if (sprinter_resume_state || direct_host.start_pending == SPRINTER_START_DEFERRED) {
+            sprinter_resume_tick();
+        } else if (recovery_delay != 0u) {
             --recovery_delay;
         } else if ((sprinter_recovery_events || sprinter_recovery_working) &&
                    !sprinter_stj_pending && !spectrum_gui_fileui_visible() &&

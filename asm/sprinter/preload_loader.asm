@@ -101,10 +101,10 @@ LOADER_START:
         ; Read them first via Move_FP, then return to the resident payload.
         ; The STM1 v2 format and physical page order are unchanged.
         ld a,(l_asset_pages)
-        cp STJ_ASSET_INDEX+1
+        cp RECOVERY_ASSET_INDEX+1
         jp nz,l_fail
         ld a,(l_page_count)
-        sub BOOT_ASSET_PAGES+1
+        sub BOOT_ASSET_PAGES+2
         ld (l_main_pages),a
         ld (l_page_index),a
         ; Move_FP uses HL:IX (high:low), B=1 relative to current position.

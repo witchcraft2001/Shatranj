@@ -92,6 +92,7 @@ uint8_t spectrum_net_send_text(const char *s) {
 void net_session_begin(void) {net_peer_known=1;++sessions;}
 void net_drop(const char *s) {(void)s;++drops;net_active=0;}
 uint8_t netchesszx_session_peer_ready_state;
+uint8_t restore_rx_mask, restore_prompt_pending;
 void netchesszx_session_peer_reset(void) {netchesszx_session_peer_ready_state=0;}
 void netchesszx_session_peer_mark_ready(void) {netchesszx_session_peer_ready_state=1;}
 uint16_t ng_c_recv_max;
@@ -117,6 +118,14 @@ static void reset(void) {
 }
 /* The common transcript runner is the oracle: no Sprinter-specific expected
  * wire values. Auto-START is an application request after HELLO readiness. */
+static void allow_start(void) {
+    assert(direct_host.start_pending == SPRINTER_START_DEFERRED);
+    unsigned before = sends;
+    assert(net_hello_tick_ovl() && sends == before);
+    direct_host.start_pending = SPRINTER_START_QUEUED;
+    net_hello_wait = 0u;
+    assert(net_hello_tick_ovl() && sends == before + 1u);
+}
 static void check_reference_handshake(unsigned color, unsigned host) {
     DirectParityScenario scenario = host ? direct_parity_start_host : direct_parity_guest_smoke;
     DirectParityStep steps[6];
@@ -135,9 +144,9 @@ static void check_reference_handshake(unsigned color, unsigned host) {
     if(!host)netchesszx_host_color_ready=0;
     net_prepare_ovl();assert(net_hello_tick_ovl());
     strcpy(payload,(const char *)steps[1].payload);assert(net_hello_ovl()==1);
-    if(host) {strcpy(payload,"ACK GAME START");assert(net_hello_ovl()==1);}
+    if(host) {allow_start();strcpy(payload,"ACK GAME START");assert(net_hello_ovl()==1);}
     strcpy(payload,(const char *)steps[1].payload);assert(net_hello_ovl()==1);
-    assert(sessions==1);
+    assert(sessions==host);
     strcpy(payload,(const char *)steps[count+1].payload);assert(net_hello_ovl()==1);
     for(i=0;i<trace.count;++i) {
         const DirectParityObservation *o=&trace.observations[i];
@@ -160,7 +169,8 @@ static void check_mqtt_start(void) {
     assert(net_hello_tick_ovl() && room_announcements == 2);
     assert(!net_mqtt_start_ovl(&event) && direct_host.start_pending);
     assert(last_announcement == SPECTRUM_LINK_MQTT_SETUP_LIVE);
-    assert(net_hello_tick_ovl() && !strcmp(wire, "GAME START"));
+    allow_start();
+    assert(!strcmp(wire, "GAME START"));
     event = NETCHESSZX_SESSION_EVENT_ACK_GAME_START;
     assert(net_mqtt_start_ovl(&event) && !direct_host.start_pending);
     assert(!net_mqtt_start_ovl(&event));
@@ -207,7 +217,8 @@ int main(void) {
         assert(strstr(calls,"ICL"));assert(calls[call_count-1]=='U');
         assert(sends==0);assert(nc_queue_count()==2);
         net_prepare_ovl();assert(nc_queue_count()==2);
-        assert(nc_line_pop(payload,sizeof(payload))>0);assert(net_hello_ovl()==1);assert(sends==2);
+        assert(nc_line_pop(payload,sizeof(payload))>0);assert(net_hello_ovl()==1);assert(sends==1);
+        allow_start();
         assert(strstr(first_wire,color ? "WHITE=GUEST" : "WHITE=HOST"));
         assert(net_hello_ovl()==1);assert(sends==2);
         assert(!net_peer_known);assert(direct_host.start_pending);
@@ -264,6 +275,7 @@ int main(void) {
     assert(sends==SESSION_DIRECT_HELLO_RETRIES+2); /* HELLOs plus BYE */
     reset();netchesszx_session_configure(0,0,0);net_prepare_ovl();
     strcpy(payload,"HELLO DIRECT GUEST");assert(net_hello_ovl());
+    allow_start();
     for(i=0;i<1000;++i) {++frame_counter;if(net_hello_tick_ovl()==2)break;}
     assert(i<1000);assert(drops==0);
     assert(sends==SESSION_DIRECT_REPLY_RETRIES+3); /* HELLO + START/retries + BYE */

@@ -8,38 +8,20 @@
     org $C000
     EXTERN _sprinter_stj_io
     jp _sprinter_stj_io
-    EXTERN _sprinter_recovery_io
-    jp _sprinter_recovery_io
+    EXTERN _sprinter_stj_recovery_history, _sprinter_resume_snapshot
+    EXTERN _local_save_game, _local_load_game, _local_erase_game
+    EXTERN _sprinter_net_restore_event, _sprinter_capture_save
+    jp _sprinter_stj_recovery_history
+    jp _local_save_game
+    jp _local_load_game
+    jp _local_erase_game
+    jp _sprinter_net_restore_event
+    jp _sprinter_capture_save
+    jp _sprinter_resume_snapshot
 start:
     halt
     jr start
     INCLUDE "crt/classic/crt_runtime_selection.inc"
     INCLUDE "crt/classic/crt_section.inc"
 
-    SECTION code_user
-    PUBLIC _sprinter_stj_dss
-    EXTERN dfio_dss
-; Fastcall HL = request (fn, argument, HL input, DE input, DE output).
-; Return 0 on success or the DSS error code on carry.
-_sprinter_stj_dss:
-    push ix
-    push hl
-    pop ix
-    ld c,(ix+0)
-    ld a,(ix+1)
-    ld l,(ix+2)
-    ld h,(ix+3)
-    ld e,(ix+4)
-    ld d,(ix+5)
-    call dfio_dss
-    ld (ix+6),e
-    ld (ix+7),d
-    ld l,a
-    jr c,stj_dss_error
-    ld (ix+1),a
-    ld l,0
-stj_dss_error:
-    ld h,0
-    pop ix
-    ei
-    ret
+    INCLUDE "asm/sprinter/zcc/stj_dss.inc"

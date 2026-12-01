@@ -13,7 +13,7 @@ for name in ("snap", "cfg", "nvram", "diff"):
 
 resident = symbols(build / "resident_c.map")
 platform = symbols(build / "platform_primitives.sym")
-bank = symbols(build / "stj_image.map")
+bank = symbols(build / "recovery_image.map")
 cold = symbols(build / "cold_page_image.map")
 source = (root / "tools/test_sprinter_piece_mame.py").read_text()
 lua = ast.literal_eval("'''" + source.split("    lua = '''", 1)[1].split("'''", 1)[0] + "'''")
@@ -28,11 +28,18 @@ addresses = {
     "PROBE": platform["OVL_SLOT_ADDR"],
     "RECOVERY": resident["_sprinter_recovery_io"],
     "WORKING": resident["_sprinter_recovery_working"],
+    "RESUME": resident["_sprinter_resume_state"],
+    "READY": resident["_netchesszx_session_peer_ready_state"],
+    "START_PENDING": platform["LOWRAM_DIRECT_HOST_ADDR"] + 10,
+    "RESTORE_PROMPT": resident["_restore_prompt_pending"],
+    "JOURNAL_COUNT": symbols(build / "setup_image.map")["_sprinter_journal_count"],
+    "JOURNAL_PARTIAL": symbols(build / "setup_image.map")["_sprinter_journal_partial"],
     "EVENTS": resident["_sprinter_recovery_events"],
     "PENDING": resident["_sprinter_stj_pending"],
     "PHASE": bank["_phase"],
     "NET_EVENT": cold["_net_handle_event"],
     "COLD_PAGE": platform["cold_win3_page"],
+    "NET_SETUP_PAGE": platform["ovl_win3_page2"],
     "NET_ACTIVE": resident["_net_active"],
     "NET_POLL": resident["_net_poll_once"],
     "NET_RETRY": resident["_net_retry_tick"],
@@ -52,6 +59,8 @@ events = [line.strip().split(" ")[0].rstrip(",") for line in event_source.splitl
           if line.startswith("    NETCHESSZX_SESSION_EVENT_")]
 addresses["MOVE"] = events.index("NETCHESSZX_SESSION_EVENT_MOVE")
 addresses["TAKEBACK"] = events.index("NETCHESSZX_SESSION_EVENT_TAKEBACK")
+for name in ("RQ", "RY", "RS", "RA"):
+    addresses[name] = events.index("NETCHESSZX_SESSION_EVENT_RESTORE_" + name)
 lua += "\n" + "\n".join(f"local {name}={value}" for name, value in addresses.items()) + "\n"
 lua += r'''
 local io=cpu.spaces["io"]
@@ -68,6 +77,10 @@ local function bytes(address,n)
  return table.concat(value)
 end
 local function board(row,col) return string.char(mem:read_u8(BOARD+row*8+col)) end
+local function journal_count()
+ local page=mem:read_u8(0x401c)
+ return bank_byte(page,JOURNAL_COUNT)+256*bank_byte(page,JOURNAL_COUNT+1)
+end
 local function idle()
  return mem:read_u8(WORKING)==0 and mem:read_u8(EVENTS)==0
 end
@@ -77,18 +90,24 @@ local function until_true(limit,predicate,description)
   frames(1)
  end
  error(description.." notice="..bytes(NOTICE,26).." DSS="..mem:read_u8(DSS_ERROR)
-       .." phase="..bank_byte(mem:read_u8(0x4023),PHASE))
+       .." phase="..bank_byte(mem:read_u8(0x4024),PHASE))
 end
 local function wait_checkpoint()
  until_true(1000,idle,"checkpoint did not finish")
 end
-local function dismiss_setup()
- press("Enter"); frames(25); press("Esc"); frames(100)
-end
-local function launch()
+local function relaunch()
+ machine:soft_reset(); frames(2200)
  line("b:\\shatranj.exe"); frames(3500)
- dismiss_setup()
  assert(mem:read_u16(PLY)==0 and board(6,4)=="P","boot changed the starting game")
+end
+local function local_resume_offer()
+ press("Enter")
+ until_true(1500,function()
+  assert(not network_setup_open(NET_SETUP_PAGE),"Network Setup opened before the local offer")
+  return bytes(NOTICE,21)=="Resume last game? Y/N"
+ end,"local resume offer")
+ frames(2)
+ screen:snapshot("01-startup-resume.png")
 end
 local function play_e2e4()
  press("Down"); press("Down"); press("Space")
@@ -135,8 +154,10 @@ local function probe(action)
  return mem:read_u8(result),mem:read_u16(payload+4),bytes(payload+7,60)
 end
 
-dismiss_setup()
+press("Enter")
+dismiss_startup_network_setup(NET_SETUP_PAGE)
 local canary=mem:read_u16(CANARY)
+until_true(1000,function() return mem:read_u8(RESUME)==0 end,"fresh startup recovery scan")
 assert(probe(1)==1,"clean disk unexpectedly has a recovery file")
 frames(100)
 play_e2e4()
@@ -153,22 +174,34 @@ press("Up"); press("Up"); press("Up"); press("Space")
 press("Down"); press("Down"); press("Space")
 until_true(180,function() return board(3,4)=="p" and mem:read_u16(PLY)==2 end,"e7e5 did not land")
 until_true(1000,function()
- return bank_byte(mem:read_u8(0x4023),PHASE)==10 -- VERIFY_OPEN
+ return bank_byte(mem:read_u8(0x4024),PHASE)==10 -- VERIFY_OPEN
 end,"second checkpoint did not reach journal verification")
-machine:soft_reset()
-frames(2200)
-launch()
-local after,records,snapshot=probe(2)
-assert(after==0 and records==1 and snapshot==wire,"restart did not stage the verified checkpoint")
-assert(mem:read_u8(PENDING)==1,"recovery candidate did not claim staging")
-assert(mem:read_u16(PLY)==0 and board(6,4)=="P","staging changed the live game")
+relaunch()
+local_resume_offer()
+local after,records,snapshot=probe(1)
+assert(after==0 and records==1 and snapshot==wire,"restart did not find the verified checkpoint")
+assert(mem:read_u16(PLY)==0 and board(6,4)=="P","initial offer changed the live game")
+press("N")
+dismiss_startup_network_setup(NET_SETUP_PAGE)
+assert(mem:read_u16(PLY)==0 and board(6,4)=="P","decline did not leave a fresh board")
+assert(probe(1)==0,"decline erased the checkpoint")
+relaunch()
+local_resume_offer()
+press("Y")
+until_true(1500,function()
+ assert(not network_setup_open(NET_SETUP_PAGE),"acceptance opened Network Setup instead of resuming")
+ return mem:read_u16(PLY)==1 and mem:read_u8(RESUME)==0
+end,"local resume")
+assert(board(4,4)=="P" and journal_count()==1,"local resume did not adopt the complete position")
 assert(mem:read_u16(CANARY)==canary,"recovery overwrote the stack canary")
-mem:write_u8(PENDING,0) -- release the staged candidate as a future caller would
-
--- Start a new game and verify that an explicit reset leaves a tombstone.
-play_e2e4()
 wait_checkpoint()
-assert(probe(1)==0,"new game failed to checkpoint")
+press("Up"); press("Up"); press("Up"); press("Space")
+press("Down"); press("Down"); press("Space")
+until_true(180,function() return mem:read_u16(PLY)==2 end,"first local move after resume")
+assert(board(3,4)=="p" and journal_count()==2,"local resume did not continue the saved history")
+wait_checkpoint()
+print("LOCAL RESUME ACCEPTANCE PASS: offer before Network Setup, decline opens Setup, accept resumes directly")
+-- An explicit reset retires the resumed instance.
 menu(2); wait_checkpoint()
 assert(mem:read_u16(PLY)==0 and probe(1)==3,"explicit RESET did not retire the checkpoint")
 assert(mem:read_u16(CANARY)==canary,"retirement overwrote the stack canary")
@@ -232,7 +265,7 @@ assert(latest==0 and records_after_undo==3,"accepted takeback is missing from th
 incoming_move(2,"e7e6",1)
 start=machine.time:as_double()
 until_true(1000,function()
- return bank_byte(mem:read_u8(0x4023),PHASE)==4 -- APPEND_COMPARE
+ return bank_byte(mem:read_u8(0x4024),PHASE)==4 -- APPEND_COMPARE
 end,"new move did not open the inactive journal for append")
 wait_checkpoint()
 elapsed=machine.time:as_double()-start
@@ -245,6 +278,83 @@ local after_loss,records_after_loss,wire_after_loss=probe(1)
 assert(after_loss==0 and records_after_loss==4 and wire_after_loss==appended_wire,
        "silent link loss retired the checkpoint")
 assert(mem:read_u16(CANARY)==canary,"network checkpoint overwrote the stack canary")
+-- A fresh host link can decline the offer, then use the same durable
+-- checkpoint on a subsequent verified link before any GAME START.
+local function ready_host()
+ local start=machine.time:as_double()
+ mem:write_u8(NET_ACTIVE,1); mem:write_u8(PEER_KNOWN,0)
+ mem:write_u8(READY,1); mem:write_u8(START_PENDING,2)
+ mem:write_u8(ROLE,0); mem:write_u8(LOCAL_COLOR,0)
+ until_true(1800,function() return mem:read_u8(RESUME)==3 end,"ready host resume offer")
+ print(string.format("RESUME ready-to-offer %.3f s",machine.time:as_double()-start))
+ assert(mem:read_u8(START_PENDING)==2 and mem:read_u8(PEER_KNOWN)==0,
+        "GAME START ran before the host decision")
+end
+local function event(kind,text)
+ message(text)
+ invoke(NET_EVENT,{kind,payload,0},mem:read_u8(COLD_PAGE))
+end
+
+ready_host()
+message("Link down")
+invoke(NET_DROP,{payload})
+until_true(180,function() return mem:read_u8(RESUME)==0 end,"lost peer left a recovery prompt")
+assert(mem:read_u8(START_PENDING)==0 and probe(1)==0,
+       "lost peer retained the deferred start or erased the checkpoint")
+ready_host()
+press("N")
+until_true(180,function() return mem:read_u8(START_PENDING)==3 end,"decline did not queue normal START")
+assert(probe(1)==0,"decline erased the checkpoint")
+ready_host()
+press("Y")
+until_true(1800,function() return mem:read_u8(RESUME)==5 end,"resume request did not stage")
+press("N")
+until_true(180,function() return mem:read_u8(START_PENDING)==3 end,"pre-RY cancel did not queue START")
+assert(probe(1)==0,"pre-RY cancel erased the checkpoint")
+mem:write_u8(TRANSPORT,0)
+ready_host()
+mem:write_u16(PLY,0)
+mem:write_u8(sent,0)
+start=machine.time:as_double()
+press("Y")
+until_true(1800,function() return mem:read_u8(RESUME)==5 end,"host did not request RESTORE")
+print(string.format("RESUME host-confirm-to-RQ %.3f s",machine.time:as_double()-start))
+assert(mem:read_u8(sent)==string.byte("R") and mem:read_u16(PLY)==0,
+       "host applied a position before RA")
+event(RY,"RY")
+assert(mem:read_u8(PEER_KNOWN)==0,"host was playable before RA")
+event(RA,"RA")
+until_true(180,function() return mem:read_u8(RESUME)==0 end,"host resume did not finish")
+assert(mem:read_u8(PEER_KNOWN)==1 and mem:read_u8(START_PENDING)==0 and
+       mem:read_u16(PLY)==2 and journal_count()==4,"host failed to adopt the staged history")
+wait_checkpoint()
+event(RA,"RA")
+assert(idle(),"a duplicate RA queued another checkpoint")
+
+message("Link down")
+invoke(NET_DROP,{payload})
+mem:write_u8(NET_ACTIVE,1); mem:write_u8(PEER_KNOWN,0)
+mem:write_u8(READY,1); mem:write_u8(START_PENDING,0)
+mem:write_u8(TRANSPORT,1)
+mem:write_u8(ROLE,1); mem:write_u8(LOCAL_COLOR,1)
+mem:write_u16(PLY,0)
+event(RQ,"RQ")
+assert(mem:read_u8(RESTORE_PROMPT)==1,"READY guest ignored the host's recovery offer")
+press("Y")
+assert(mem:read_u8(sent)==string.byte("R"),"guest declined to send RY")
+event(RS,"RS01 "..appended_wire:sub(31,60))
+assert(mem:read_u16(PLY)==0,"guest applied an incomplete snapshot")
+event(RS,"RS00 "..appended_wire:sub(1,30))
+assert(mem:read_u16(PLY)==2 and mem:read_u8(PEER_KNOWN)==1 and
+       bank_byte(mem:read_u8(0x401c),JOURNAL_PARTIAL)==1 and journal_count()==0,
+       "guest did not enter the restored game with partial history")
+event(RS,"RS00 "..appended_wire:sub(1,30))
+assert(mem:read_u16(PLY)==2 and journal_count()==0,"duplicate chunk applied twice")
+wait_checkpoint()
+incoming_move(3,"g1f3",1)
+assert(mem:read_u16(PLY)==3 and board(5,5)=="N" and journal_count()==1,
+       "guest did not continue from the recovered ply")
+print("NETWORK RESUME ACCEPTANCE PASS: host decline and cancel, Direct host and MQTT guest before START")
 print("RECOVERY ACK ACCEPTANCE PASS: Direct busy/retry and duplicate, MQTT MOVE/takeback and silent loss")
 print("RECOVERY ACCEPTANCE PASS: actual disk, interrupted generation, reboot, staging and retirement")
 machine:exit()

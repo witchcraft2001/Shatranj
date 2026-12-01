@@ -28,6 +28,7 @@ addresses = {
     "BOARD": platform["LOWRAM_CHESS_BOARD_ADDR"],
     "MOVES": platform["LOWRAM_MOVE_LOG_ADDR"],
     "COLD_PAGE": platform["cold_win3_page"],
+    "NET_SETUP_PAGE": platform["ovl_win3_page2"],
     "TIMERS": cold["_elapsed_timers"],
     "VIEW": cold["_spectrum_gui_board_flipped"],
     "COUNT": setup["_sprinter_journal_count"],
@@ -50,6 +51,7 @@ addresses = {
     "TRANSPORT": resident["_netchesszx_transport"],
     "RECOVERY_WORK": resident["_sprinter_recovery_working"],
     "RECOVERY_EVENTS": resident["_sprinter_recovery_events"],
+    "RESUME": resident["_sprinter_resume_state"],
 }
 lua += "\n" + "\n".join(f"local {name}={value}" for name, value in addresses.items()) + "\n"
 event_source = (root / "src/spectrum/session/event.h").read_text().split("} netchesszx_session_event_t", 1)[0]
@@ -151,7 +153,7 @@ local function activate(index)
 end
 
 -- Dismiss the controller/confirm screen from a clean smoke disk.
-press("Enter"); frames(25); press("Esc"); frames(100)
+press("Enter"); dismiss_startup_network_setup(NET_SETUP_PAGE,RESUME)
 local canary=mem:read_u16(CANARY)
 assert(mem:read_u16(PLY)==0,"initial ply")
 press("Down"); press("Down"); press("Space")
@@ -229,7 +231,7 @@ frames(170)
 press("Esc"); frames(80)
 press("Esc"); press("Y"); frames(1600)
 line("b:\\shatranj.exe"); frames(3500)
-press("Enter"); frames(25); press("Esc"); frames(100)
+press("Enter"); dismiss_startup_network_setup(NET_SETUP_PAGE,RESUME)
 focus=0
 activate(0)
 press("Enter")
