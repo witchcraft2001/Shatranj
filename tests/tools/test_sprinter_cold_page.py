@@ -238,7 +238,7 @@ class ColdDefsTest(unittest.TestCase):
 class ColdPageSourceAgreementTest(unittest.TestCase):
     def _asm_publics(self) -> set[str]:
         names: set[str] = set()
-        for path in (RENDER_CORE, RENDER_CORE_COLD):
+        for path in (RENDER_CORE, RENDER_CORE_COLD, RENDER_CORE_COLD.with_name("render_panel.asm")):
             for line in path.read_text(encoding="utf-8").splitlines():
                 match = re.match(r"\s*PUBLIC\s+_(\S+)\s*$", line)
                 if match:
@@ -285,7 +285,8 @@ class ColdPageSourceAgreementTest(unittest.TestCase):
         c_side.update(("sprinter_timer_snapshot", "sprinter_timer_restore"))
         for source in ("setup_sprinter.c", "setup_moved.c",
                        "game_snapshot.c", "game_journal.c", "stj_save.c",
-                       "recovery_store.c", "resume_sprinter.c", "identity.c"):
+                       "recovery_store.c", "resume_sprinter.c", "identity.c",
+                       "game_stats_sprinter.c"):
             setup_source = (ROOT / "src/sprinter" / source).read_text()
             c_side.update(re.findall(r"^void\s+(\w+)\s*\(", setup_source, re.M))
             c_side.update(re.findall(r"^uint8_t\s+(\w+)\s*\(", setup_source, re.M))

@@ -136,36 +136,3 @@ void confirm_key(uint8_t key) __z88dk_fastcall
         }
     }
 }
-
-static uint8_t recovery_played;
-
-void sprinter_recovery_changed(void)
-{
-    sprinter_recovery_ack_wait = 0u;
-    sprinter_recovery_seat = 0u;
-    if (net_active) {
-        sprinter_recovery_seat = SPRINTER_RECOVERY_NETWORK |
-            (netchesszx_session_is_host() ? SPRINTER_RECOVERY_HOST : 0u) |
-            (netchesszx_local_is_white() ? 0u : SPRINTER_RECOVERY_BLACK);
-    }
-    recovery_played = 1u;
-    sprinter_recovery_events |= SPRINTER_RECOVERY_DIRTY;
-}
-
-void sprinter_recovery_retry(void)
-{
-    if (recovery_played) sprinter_recovery_events |= SPRINTER_RECOVERY_DIRTY;
-}
-
-void sprinter_recovery_detach(void)
-{
-    recovery_played = 0u;
-    sprinter_recovery_ack_wait = 0u;
-    sprinter_recovery_events &= SPRINTER_RECOVERY_RETIRE;
-}
-
-void sprinter_recovery_end(void)
-{
-    if (recovery_played) sprinter_recovery_events = SPRINTER_RECOVERY_RETIRE;
-    sprinter_recovery_detach();
-}

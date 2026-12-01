@@ -22,10 +22,10 @@ reuse and validate them under `build/zxnext/roms/`:
 Both inputs have pinned checksums. They are runtime dependencies, not committed
 release artifacts. The startup script populates the Next's 48K ROM slot and
 runs its real RESET to initialise BASIC system variables and IM1 handling.
-After five emulated seconds, it loads the NEX through MAME's snapshot device,
-clears the previous HALT state and disables interrupts until the program enables
-them. The standalone profile leaves DivMMC automapping disabled because no
-DivMMC ROM or SD system is mounted.
+After five emulated seconds, it installs a no-disk response for esxDOS calls
+and loads the NEX through MAME's snapshot device. The no-disk response lets
+Shatranj use its default configuration when the standalone session has no
+NextZXOS or SD card. The profile uses the real 48K ROM interrupt handler.
 
 ## Build and select the emulator
 
@@ -61,7 +61,7 @@ can be passed through `ZXNEXT_EXTRA`; for a bounded smoke run:
 
 ```sh
 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
-  make zxnext ZXNEXT_EXTRA='-seconds_to_run 30 -video none -sound none'
+  make zxnext ZXNEXT_EXTRA='-seconds_to_run 45 -video none -sound none'
 ```
 
 ## Test network play
@@ -69,7 +69,9 @@ SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
 The launch option `-rs232_esp esp8266_at,bios=at13` selects the ESP-AT 1.3
 firmware profile. The emulator routes the module's TCP connections through
 host sockets. The startup check should reach `UART OK`, `ESP OK`, `WIFI OK`
-and `IP OK` before the game shows its connection menu.
+and `IP OK` before the game shows its connection menu. In the standalone
+profile, Shatranj can display `CLOCK WAIT` until the clock check times out.
+It then opens Connection Setup.
 
 - **Direct TCP**. Host on Next and enter `127.0.0.1` and the game's Direct
   port in a desktop guest on the same computer. For a guest on another

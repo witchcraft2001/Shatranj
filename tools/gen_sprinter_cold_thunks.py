@@ -254,8 +254,6 @@ SETUP_PAGE_ENTRIES.update({
     "sprinter_journal_move": 0xC027,
     "sprinter_journal_transfer": 0xC02A,
     "sprinter_log_import": 0xC030,
-    "sprinter_recovery_changed": 0xC033, "sprinter_recovery_detach": 0xC036,
-    "sprinter_recovery_end": 0xC039, "sprinter_recovery_retry": 0xC03C,
     "spectrum_info_show_game": 0xC03F, "net_status_refresh": 0xC042,
     "sprinter_identity_reset": 0xC045, "sprinter_identity_receive": 0xC048,
     "sprinter_identity_tick": 0xC04B,
@@ -266,8 +264,14 @@ STJ_PAGE_ENTRIES = {
     "local_save_game": 0xC006, "local_load_game": 0xC009, "local_erase_game": 0xC00C,
     "sprinter_net_restore_event": 0xC00F, "sprinter_capture_save": 0xC012,
     "sprinter_resume_snapshot": 0xC015,
+    "spectrum_render_fileui_frame": 0xC018, "spectrum_render_ikkle_at": 0xC01B,
 }
-RECOVERY_PAGE_ENTRIES = {"sprinter_recovery_io": 0xC000, "sprinter_resume_tick": 0xC003}
+RECOVERY_PAGE_ENTRIES = {
+    "sprinter_recovery_io": 0xC000, "sprinter_resume_tick": 0xC003,
+    "sprinter_recovery_changed": 0xC006, "sprinter_recovery_detach": 0xC009,
+    "sprinter_recovery_end": 0xC00C, "sprinter_recovery_retry": 0xC00F,
+    "sprinter_stats_event": 0xC012,
+}
 
 COLD_THUNK_SYMBOLS += [n for n in SETUP_PAGE_ENTRIES | STJ_PAGE_ENTRIES | RECOVERY_PAGE_ENTRIES if n not in COLD_THUNK_SYMBOLS]
 

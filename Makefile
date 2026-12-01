@@ -3140,6 +3140,7 @@ $(SPRINTER_SETUP_PAGE): $(SPRINTER_SETUP_IMAGE) tools/make_sprinter_cold_page.py
 		--layout-header src/sprinter/game_journal.h
 
 SPRINTER_STJ_SRC := src/sprinter/stj_save.c src/sprinter/stj_format.c src/sprinter/stj_replay.c \
+                    asm/sprinter/zcc/render_panel.asm \
                     src/sprinter/game_snapshot.c \
                     src/common/savegame/journal.c \
                     $(SPRINTER_COMPAT_DIR)/spectrum/overlay/board_apply_ovl.c asm/sprinter/zcc/board_helpers_sprinter.c
@@ -3153,7 +3154,9 @@ $(SPRINTER_BUILD_DIR)/stj_image.bin: $(SPRINTER_STJ_SRC) $(SPRINTER_C_HEADERS) a
 $(SPRINTER_BUILD_DIR)/stj_page.bin: $(SPRINTER_BUILD_DIR)/stj_image.bin tools/make_sprinter_cold_page.py
 	$(PYTHON) tools/make_sprinter_cold_page.py --image $< --output $@
 
-SPRINTER_RECOVERY_SRC := src/sprinter/recovery_store.c src/sprinter/resume_sprinter.c src/common/savegame/journal.c src/sprinter/stj_format.c
+SPRINTER_RECOVERY_SRC := src/sprinter/recovery_store.c src/sprinter/resume_sprinter.c \
+                         src/common/savegame/journal.c src/sprinter/stj_format.c \
+                         src/sprinter/game_stats_sprinter.c src/common/chess/game_stats.c
 $(SPRINTER_BUILD_DIR)/recovery_defs.asm: tools/gen_sprinter_stj_defs.py tools/gen_sprinter_cold_defs.py $(SPRINTER_RESIDENT_C_BIN)
 	$(PYTHON) tools/gen_sprinter_stj_defs.py recovery $(SPRINTER_RESIDENT_C_MAP) $@
 $(SPRINTER_BUILD_DIR)/recovery_image.bin: $(SPRINTER_RECOVERY_SRC) $(SPRINTER_C_HEADERS) asm/sprinter/zcc/recovery_crt0.asm asm/sprinter/zcc/stj_dss.inc $(SPRINTER_BUILD_DIR)/recovery_defs.asm $(SPRINTER_PLATFORM_DEFS_ASM)

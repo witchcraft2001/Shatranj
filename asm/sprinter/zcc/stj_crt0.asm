@@ -18,6 +18,9 @@
     jp _sprinter_net_restore_event
     jp _sprinter_capture_save
     jp _sprinter_resume_snapshot
+    EXTERN _spectrum_render_fileui_frame, _spectrum_render_ikkle_at
+    jp _spectrum_render_fileui_frame
+    jp _spectrum_render_ikkle_at
 start:
     halt
     jr start

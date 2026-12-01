@@ -158,6 +158,7 @@ COLD_RESIDENT_SYMBOLS = [
     "game_over",
     "restore_chunk_have",
     "restore_prompt_pending",
+    "sprinter_stats_event",
     "sprinter_journal_reset",
     "sprinter_journal_move",
     "sprinter_net_restore_event",

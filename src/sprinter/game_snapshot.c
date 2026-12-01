@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "sprinter/game_snapshot.h"
+#include "sprinter/game_stats_sprinter.h"
 #include "sprinter/recovery.h"
 #include "sprinter/direct_host.h"
 #include "sprinter/stj_save.h"
@@ -112,6 +113,7 @@ static void apply_snapshot(const spectrum_board_snapshot_t *snapshot,
         sprinter_journal_reset(meta->ply, 1u);
         sprinter_log_restored(meta->ply);
     }
+    sprinter_stats_event(SPRINTER_STATS_RESTORE, meta->ply, 0, 0);
     sprinter_stj_pending = 0u;
     spectrum_gui_reset_chat();
     saveload_full_redraw();

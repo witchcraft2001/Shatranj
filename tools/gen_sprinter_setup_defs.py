@@ -2,7 +2,7 @@
 """Bridge the Setup page only to its always-mapped resident entry points."""
 import sys
 from gen_sprinter_cold_defs import parse_map, render
-names = """spectrum_render_fileui_frame spectrum_render_ikkle_at spectrum_gui_notify
+names = """sprinter_stats_event sprinter_recovery_end spectrum_render_fileui_frame spectrum_render_ikkle_at spectrum_gui_notify
 local_save_game local_load_game local_erase_game sprinter_net_restore_event sprinter_capture_save
 sprinter_resume_state
 spectrum_gui_set_status pad_isa_read net_active handle_menu_action confirm_action

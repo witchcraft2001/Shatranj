@@ -19,6 +19,7 @@ resident = symbols(build / "resident_c.map")
 platform = symbols(build / "platform_primitives.sym")
 cold = symbols(build / "cold_page_image.map")
 setup = symbols(build / "setup_image.map")
+recovery = symbols(build / "recovery_image.map")
 source = (root / "tools/test_sprinter_piece_mame.py").read_text()
 lua = ast.literal_eval("'''" + source.split("    lua = '''", 1)[1].split("'''", 1)[0] + "'''")
 lua = lua.replace("pieces40_review", "snapshot_review")
@@ -32,6 +33,7 @@ addresses = {
     "TIMERS": cold["_elapsed_timers"],
     "VIEW": cold["_spectrum_gui_board_flipped"],
     "COUNT": setup["_sprinter_journal_count"],
+    "STATS": recovery["_stats"],
     "BASE": setup["_sprinter_journal_base_ply"],
     "PARTIAL": setup["_sprinter_journal_partial"],
     "CANARY": platform["CANARY_ADDR"],
@@ -40,6 +42,21 @@ addresses = {
     "FRAME_WAIT": platform["frame_wait"],
     "PROBE": platform["OVL_SLOT_ADDR"],
     "NET_EVENT": resident["_sprinter_net_restore_event"],
+    "GAME_EVENT": cold["_net_handle_event"],
+    "NET_CONTROL_KEY": resident["_net_control_key"],
+    "NET_PEER_KNOWN": platform["LOWRAM_DIRECT_HOST_ADDR"] + 2,
+    "NET_ACTIVE": resident["_net_active"],
+    "LOCAL_COLOR": resident["_netchesszx_local_color"],
+    "NET_POLL": resident["_net_poll_once"],
+    "NET_RETRY": resident["_net_retry_tick"],
+    "NET_STATUS": resident["_net_status_refresh"],
+    "MODAL": resident["_about_screen"],
+    "STATS_RESULT": recovery["_result"],
+    "GAME_OVER": resident["_game_over"],
+    "PENDING_PLY": resident["_pending_local_ply"],
+    "PENDING_MOVE": resident["_pending_local_move"],
+    "TAKEBACK_PLY": cold["_takeback_pending_ply"],
+    "CONTROL_STATE": cold["_control_pending"],
     "STJ_IO": resident["_sprinter_stj_io"],
     "STJ_PENDING": resident["_sprinter_stj_pending"],
     "SEND": resident["_spectrum_net_send_text"],
@@ -59,6 +76,8 @@ events = [line.strip().split(" ")[0].rstrip(",") for line in event_source.splitl
           if line.startswith("    NETCHESSZX_SESSION_EVENT_")]
 for event in ("RQ", "RY", "RN", "RS", "RA"):
     lua += f"local {event}={events.index('NETCHESSZX_SESSION_EVENT_RESTORE_' + event)}\n"
+for event in ("RESET", "CANCEL_RESET", "ACK_MOVE", "MOVE", "RESIGN"):
+    lua += f"local {event}={events.index('NETCHESSZX_SESSION_EVENT_' + event)}\n"
 
 # Save v1 fixture for e2e4, flipped view and GAME/TURN 43/7 seconds.
 pieces = ".PNBRQK?pnbrqk"
@@ -129,6 +148,13 @@ end
 local function journal(address,word)
  return bank_read(mem:read_u8(0x401c),address,word)
 end
+local function assert_partial_stats(ply)
+ local page=mem:read_u8(0x4024)
+ assert(bank_read(page,STATS+16,true)==ply and bank_read(page,STATS+18)==1,
+        "statistics did not begin a partial sample at the restored ply")
+ assert(bank_read(page,STATS,true)==0 and bank_read(page,STATS+8,true)==0,
+        "restored statistics contain old timing samples")
+end
 local function board(row,col) return string.char(mem:read_u8(BOARD+row*8+col)) end
 local function read_text(address, n)
  local text={}
@@ -197,6 +223,7 @@ assert(board(4,4)=="P" and board(6,4)==".","FILE LOAD did not restore position")
 assert(mem:read_u16(PLY)==1 and mem:read_u8(VIEW)==1,"FILE LOAD lost ply or orientation")
 assert(journal(COUNT,true)==1 and journal(BASE,true)==0 and journal(PARTIAL)==0,
        "FILE LOAD did not restore a complete journal")
+assert_partial_stats(1)
 local restored_game,restored_turn=clock(0),clock(3)
 assert(restored_game>=min_game and restored_game<=max_game+1,
        "restored GAME outside save time window: "..restored_game)
@@ -302,7 +329,7 @@ put(send_stub,{0x21,2,0,0x39,0x5e,0x23,0x56,0xeb,0x11,txl,txh,0x01,2,0,
                0xed,0xb0,0x21,1,0,0xc9})
 local send_lo,send_hi=word(send_stub)
 put(SEND,{0xc3,send_lo,send_hi})
-local function invoke(target,args,payload)
+local function invoke(target,args,payload,bank)
  local code={0xf5,0xc5,0xd5,0xe5,0xdd,0xe5,0xfd,0xe5}
  local function emit(...)
   for _,v in ipairs({...}) do code[#code+1]=v end
@@ -311,6 +338,7 @@ local function invoke(target,args,payload)
   local lo,hi=word(FRAME_WAIT+i)
   emit(0x3e,mem:read_u8(FRAME_WAIT+i),0x32,lo,hi)
  end
+ if bank then emit(0xdb,0xe2,0xf5,0x3e,bank,0xd3,0xe2) end
  local fnlo,fnhi=word(target)
  local waitlo,waithi=word(FRAME_WAIT)
  for _,arg in ipairs(args) do
@@ -319,6 +347,7 @@ local function invoke(target,args,payload)
  end
  emit(0xcd,fnlo,fnhi)
  for _=1,#args do emit(0xe1) end
+ if bank then emit(0xf1,0xd3,0xe2) end
  emit(0x3e,0x5a,0x32,txl+2,txh)
  emit(0xfd,0xe1,0xdd,0xe1,0xe1,0xd1,0xc1,0xf1,0xc3,waitlo,waithi)
  write_text(rx,payload)
@@ -351,6 +380,7 @@ mem:write_u8(RESTORE_STATE,2)
 event(RA,"RA")
 assert(mem:read_u16(PLY)==20 and journal(COUNT,true)==22 and journal(PARTIAL)==0,
        "host RA did not adopt the disk journal")
+assert_partial_stats(20)
 for transport=0,1 do
  local fixture=transport==0 and WHITE_SNAPSHOT or BLACK_SNAPSHOT
  mem:write_u8(TRANSPORT,transport)
@@ -380,6 +410,7 @@ for transport=0,1 do
         "receiver applied the wrong position")
  assert(mem:read_u8(VIEW)==0,"receiver's orientation changed")
  assert(journal(BASE,true)==1 and journal(PARTIAL)==1,"receiver journal base")
+ assert_partial_stats(1)
  mem:write_u16(PLY,2)
  assert(event(RS,c0)=="RA" and mem:read_u16(PLY)==2,"exact duplicate reapplied")
  assert(event(RS,c0:sub(1,5).."A"..c0:sub(7))=="RN","conflict was not rejected")
@@ -391,6 +422,7 @@ for transport=0,1 do
  for i=1,#fixture do mem:write_u8(RESTORE_WIRE+i-1,fixture:byte(i)) end
  assert(event(RA,"RA")=="--" and mem:read_u16(PLY)==1,"sender did not apply on RA")
  assert(mem:read_u8(VIEW)==1,"sender did not restore saved orientation")
+ assert_partial_stats(1)
  mem:write_u16(PLY,2)
  event(RA,"RA")
  assert(mem:read_u16(PLY)==2,"duplicate RA applied again")
@@ -411,6 +443,92 @@ frames(65)
 assert(mem:read_u16(PLY)==1 and clock(0)==43 and clock(3)==7,"finished clocks did not stay stopped")
 assert(mem:read_u16(CANARY)==canary,"stack canary changed during RESTORE")
 print("RESTORE ACCEPTANCE PASS: Direct and MQTT roles, consent, chunks, duplicate and sender commit")
+
+-- Old peers can send an unsolicited rematch after ending the game.
+local cold_bank=mem:read_u8(COLD_PAGE)
+local function restart_event(kind,message)
+ return invoke(GAME_EVENT,{kind,rx,0},message,cold_bank)
+end
+mem:write_u8(TRANSPORT,1)
+mem:write_u8(NET_PEER_KNOWN,1)
+assert(restart_event(RESET,"RESET")=="--","legacy restart was ACKed without consent")
+assert(mem:read_u16(PLY)==1 and mem:read_u8(GAME_OVER)==3,"legacy restart erased final position")
+assert_partial_stats(1)
+assert(restart_event(RESET,"RESET")=="--","duplicate restart bypassed consent")
+restart_event(CANCEL_RESET,"CANCEL RESET")
+assert(bank_read(cold_bank,CONTROL_STATE)==0 and mem:read_u16(PLY)==1,"restart cancellation")
+assert(restart_event(RESET,"RESET")=="--","restart re-offer bypassed consent")
+invoke(NET_CONTROL_KEY,{string.byte("y")},"")
+assert(mem:read_u16(PLY)==0 and mem:read_u8(GAME_OVER)==0,"consented restart did not start")
+print("FINISHED SESSION PASS: replayed RESET, cancel and explicit consent")
+-- Seed TURN for this synthetic session so ACK accounting has a known sample.
+local old_page=io:read_u8(0xe2)
+io:write_u8(0xe2,cold_bank)
+mem:write_u8(TIMERS+5,17)
+io:write_u8(0xe2,old_page)
+mem:write_u16(PENDING_PLY,1)
+write_text(PENDING_MOVE,"e2e4")
+restart_event(ACK_MOVE,"ACK 1")
+local stats_page=mem:read_u8(0x4024)
+local completed=bank_read(stats_page,STATS,true)
+assert(mem:read_u16(PLY)==1 and board(4,4)=="P" and completed>=17,
+       string.format("local ACK statistics: ply=%d board=%s time=%d pending=%d peer=%d notice=%s",
+           mem:read_u16(PLY),board(4,4),completed,mem:read_u16(PENDING_PLY),
+           mem:read_u8(NET_PEER_KNOWN),read_text(NOTICE,26)))
+restart_event(ACK_MOVE,"ACK 1")
+assert(mem:read_u16(PLY)==1 and bank_read(stats_page,STATS,true)==completed,"duplicate ACK counted")
+old_page=io:read_u8(0xe2)
+io:write_u8(0xe2,cold_bank)
+mem:write_u16(TAKEBACK_PLY,1)
+io:write_u8(0xe2,old_page)
+restart_event(ACK_MOVE,"ACK 1")
+assert(mem:read_u16(PLY)==0 and board(6,4)=="P" and bank_read(stats_page,STATS,true)==0,
+       "accepted takeback left its timing contribution")
+print("NETWORK STATS PASS: committed ACK, duplicate ACK and accepted takeback")
+
+-- Play both sides through the session handler with a controlled peer.
+mem:write_u8(NET_POLL,0xc9)
+mem:write_u8(NET_RETRY,0xc9)
+mem:write_u8(NET_ACTIVE,1)
+mem:write_u8(LOCAL_COLOR,0)
+invoke(NET_STATUS,{},"")
+local function set_turn(ply)
+ local page=io:read_u8(0xe2)
+ io:write_u8(0xe2,cold_bank)
+ mem:write_u8(TIMERS+5,25-3*ply)
+ io:write_u8(0xe2,page)
+end
+local function local_move(ply,coords)
+ set_turn(ply)
+ mem:write_u16(PENDING_PLY,ply)
+ write_text(PENDING_MOVE,coords)
+ restart_event(ACK_MOVE,"ACK "..ply)
+ assert(mem:read_u16(PLY)==ply,"local move in statistics example")
+end
+local function remote_move(ply,coords)
+ set_turn(ply)
+ assert(restart_event(MOVE,"MOVE "..ply.." "..coords)=="AC","remote ACK in statistics example")
+ assert(mem:read_u16(PLY)==ply,"remote move in statistics example")
+end
+local_move(1,"e2e4")
+remote_move(2,"d7d5")
+local_move(3,"e4d5")
+remote_move(4,"d8d5")
+local_move(5,"b1c3")
+remote_move(6,"d5d2")
+local_move(7,"c1d2")
+assert(bank_read(stats_page,STATS+28)==0x21 and bank_read(stats_page,STATS+32)==1,
+       "statistics example needs a queen and pawns")
+assert(restart_event(RESIGN,"RESIGN")=="AC" and mem:read_u8(GAME_OVER)==3,
+       "resignation did not finish the example game")
+assert(bank_read(stats_page,STATS_RESULT)==2,"remote resignation must be a local win")
+press("S"); frames(130)
+assert(mem:read_u8(MODAL)==3,"S after remote resignation")
+screen:snapshot("shatranj-sprinter-stats-network.png")
+press("Esc"); frames(130)
+assert(mem:read_u8(MODAL)==0 and mem:read_u16(PLY)==7 and board(6,3)=="B",
+       "closing network statistics did not recover the final board")
+print("CAPTURE DISPLAY PASS: queen and pawns, local win and final board")
 machine:exit()
 end)
 emu.register_frame_done(function()

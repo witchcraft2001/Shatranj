@@ -68,6 +68,7 @@
 #include "spectrum/ui/gui.h"
 #include "spectrum/ui/info_panel.h"
 #include "sprinter/game_snapshot.h"
+#include "sprinter/game_stats_sprinter.h"
 #include "sprinter/recovery.h"
 #include "sprinter/identity.h"
 #include "spectrum/restore/restore.h"
@@ -260,61 +261,20 @@ void net_drop(const char *why);
 void net_send_failed(void);
 static const char *net_link_down_why(void);
 
-/* S8 step 4 (app.c's CONTROL_PENDING_*, reduced): a local RESET request or
-   DRAW offer we are waiting on, or a DRAW offer the peer sent us that we
-   have not answered yet. docs/session-core-contract.md's one-operation
-   invariant ("only one control operation may be pending... a fresh RESET
-   or DRAW which would create a second operation is NACKed BUSY") is what
-   makes a single flag enough -- the same invariant pending_local_ply
-   itself already relies on. board_select_or_move needs control_pending in
-   scope too: app.c's own send_local_move refuses to send a MOVE while any
-   control op is pending, and this port matches that.
-
-   Deliberately NOT ported from app.c: CONTROL_PENDING_RESET_WAIT/
-   _DRAW_WAIT (a long silent second wait tier after the retry budget is
-   spent, ~150s, before finally cancelling) and the crossed-RESIGN/
-   crossed-DRAW tie-break arithmetic (both need RESIGN's own game-over
-   state, which does not exist on Sprinter yet). This port retries
-   CONTROL_REPLY_RETRIES times at SPRINTER_RETRY_TICKS apart, then cancels
-   outright -- simpler, and it tells the player something within ~12s
-   rather than leaving them in limbo for two and a half minutes; recorded
-   as a deliberate reduction, not an oversight. Incoming RESET is still
-   auto-accepted unconditionally, exactly as it already was before S8 --
-   that pre-existing behaviour is not a contract violation (nothing in the
-   contract mandates a confirmation prompt, only correct wire semantics)
-   and changing it is out of this step's scope. */
+/* One pending RESET, DRAW or post-game restart decision at a time.
+   A restart offer leaves the final position available until consent. */
 #define CONTROL_PENDING_NONE 0u
 #define CONTROL_PENDING_RESET 1u
 #define CONTROL_PENDING_DRAW_SENT 2u
 #define CONTROL_PENDING_DRAW_INCOMING 3u
-/* app.c's own CONTROL_REPLY_RETRIES. */
+#define CONTROL_PENDING_RESTART_INCOMING 4u
 #define CONTROL_REPLY_RETRIES 5u
+/* The same 120-frame retry cadence, with a player's 60-second decision. */
+#define RESTART_REPLY_RETRIES 24u
 static unsigned char control_pending;
 extern unsigned char control_retry_count;
 
-/* S9 local resign (docs/session-core-contract.md:251-270, app.c's
-   resign_pending/game_over/last_control_accept==CONTROL_ACCEPT_RESIGN,
-   reduced to what this port actually needs -- no save/restore round trip
-   through NETCHESSZX_SAVE_FLAG_GAME_OVER, no local_action_ready's own
-   check/checkmate/stalemate branches, since none of that exists on
-   Sprinter yet either).
-
-   resign_pending: RESIGN sent, retransmitting until ACK RESIGN -- deliberately
-   NOT folded into control_pending: the one-operation invariant still holds
-   (net_op_busy below gates a fresh RESET/DRAW/takeback/RESTORE while this is
-   set), but the contract's own preemption rule (":264-270") makes RESIGN the
-   ONE local control allowed to fire with a MOVE already in flight, which
-   control_pending's existing three states never had to accommodate.
-
-   game_over: latched once EITHER side's resignation has been accepted
-   (locally sent and ACKed, or a peer RESIGN applied) -- gates board_select_
-   or_move/net_draw_offer/net_takeback_request until the automatic rematch
-   RESET lands (net_apply_reset already clears it, see below). This port
-   does not distinguish which side's resignation set it (app.c's own
-   last_control_accept==CONTROL_ACCEPT_RESIGN does, to tell "you already
-   resigned" apart from "the opponent resigned" in its own error message --
-   S9 budget valve: this port folds both into one "Game already over"
-   notice instead, needing no extra state to pick between them). */
+/* RESIGN can preempt a local MOVE and waits for its own acknowledgement. */
 static unsigned char resign_pending;
 /* Set by net_resign_request, answered by net_control_key's 'y'/'n' layer
    (below) -- the local "Resign? Y/N" prompt, distinct from control_pending's
@@ -329,7 +289,10 @@ static unsigned char resign_confirm;
    can fire while a RESIGN is still in flight, its own retry budget spent)
    but ending up 0 either way is correct: there is nothing left pending
    once the session/game is over. */
+static uint8_t draw_agreed;
+
 static void resign_clear(void) {
+    draw_agreed = 0u;
     resign_pending = 0u;
     game_over = 0u;
     resign_confirm = 0u;
@@ -843,18 +806,7 @@ static void control_pending_clear(void) {
     control_retry_count = 0u;
 }
 
-/* Shared by both reset paths: a peer-initiated RESET (auto-accepted) and a
-   locally-initiated one once the peer's ACK RESET arrives -- both sides
-   always end up here, whichever one asked. This is also the rematch RESET
-   that always follows a resignation (docs/session-core-contract.md:253-
-   256), so it clears game_over (via resign_clear) here rather than needing
-   a separate reset at each of the three RESIGN-adjacent call sites in
-   net_handle_event above -- the same "one shared reset function" reasoning
-   pending_local_clear/control_pending_clear/takeback_clear/restore_net_
-   clear already follow. resign_clear's own resign_pending/resign_confirm
-   zeroing here is redundant with what every caller above already did at
-   its own point (the resign is over by the time any of them decide to
-   reset) -- harmless, not worth a narrower helper just to avoid it. */
+/* Shared by local RESET, accepted peer RESET and a new hot-seat game. */
 static void net_apply_reset(void) {
     sprinter_recovery_end();
     pending_local_clear();
@@ -868,16 +820,12 @@ static void net_apply_reset(void) {
     render_cursor_marker();
     spectrum_gui_reset_move_log();
     sprinter_journal_reset(0u, 0u);
+    sprinter_stats_event(SPRINTER_STATS_NEW, 0u, 0, 0);
     spectrum_gui_game_timer_start();
     net_set_turn_label_from_side();
     spectrum_gui_notify_persistent("New game");
 }
 
-/* Shared by net_handle_event's RESET branch: two of its four outcomes
-   (resign_pending's automatic-rematch-RESET acceptance, and the plain
-   "nothing else pending" auto-accept) apply the reset and ACK it the
-   exact same way (S9 budget valve: one copy instead of two identical
-   four-line blocks). */
 static void net_apply_reset_ack(void) {
     net_apply_reset();
     if (!netchesszx_session_send_ack_reset()) {
@@ -885,12 +833,6 @@ static void net_apply_reset_ack(void) {
     }
 }
 
-/* Shared rematch-RESET arming, one copy instead of one per caller (S9
-   budget valve, plan section 5 tier 2): net_handle_event's ACK_DRAW branch
-   (we offered, peer accepted), its crossed-DRAW branch (both offered --
-   see NETCHESSZX_SESSION_EVENT_DRAW's own comment), and S9's own crossed-
-   RESIGN/ACK_RESIGN branches all arm the exact same CONTROL_PENDING_RESET
-   send -- only the notice text differs. */
 /* Every "just sent a fresh outgoing control/move request" site rearms the
    same two-cell retry state (S9 budget valve: one copy instead of six). */
 void arm_retry(void) {
@@ -898,7 +840,7 @@ void arm_retry(void) {
     pending_retry_timer = SPRINTER_RETRY_TICKS;
 }
 
-static void net_start_rematch(const char *notice) {
+static void net_request_reset(const char *notice) {
     control_pending = CONTROL_PENDING_RESET;
     arm_retry();
     spectrum_gui_notify_persistent(notice);
@@ -906,6 +848,14 @@ static void net_start_rematch(const char *notice) {
         net_send_failed();
     }
 }
+
+static void net_draw_finish(void)
+{
+    control_pending_clear();
+    draw_agreed = 1u;
+    sprinter_stats_event(SPRINTER_STATS_DRAW, 0u, 0, 0);
+}
+
 
 /* S8 step 5 (app.c's apply_takeback_snapshot, reduced): unwind the single
    most recent move via its captured undo record. Caller's responsibility
@@ -1102,7 +1052,9 @@ void net_retry_tick(void) {
         return;
     }
     pending_retry_timer = SPRINTER_RETRY_TICKS;
-    if (control_retry_count >= CONTROL_REPLY_RETRIES) {
+    if (control_retry_count >=
+        (game_over && control_pending == CONTROL_PENDING_RESET ?
+         RESTART_REPLY_RETRIES : CONTROL_REPLY_RETRIES)) {
         net_give_up_pending();
         return;
     }
@@ -1266,6 +1218,7 @@ void net_session_begin(void) {
     render_cursor_marker();
     spectrum_gui_reset_move_log();
     sprinter_journal_reset(0u, 0u);
+    sprinter_stats_event(SPRINTER_STATS_NEW, 0u, 0, 0);
     spectrum_gui_game_timer_start();
     net_status_refresh();
     if (!spectrum_gui_fileui_visible()) spectrum_info_show_game();
@@ -1698,43 +1651,26 @@ static void net_handle_event(unsigned char event, const char *payload,
             spectrum_gui_add_chat(netchesszx_remote_side_char(), text);
         }
     } else if (event == NETCHESSZX_SESSION_EVENT_RESET) {
-        /* S8 step 4 (app.c's own guard order): a RESET crossed with our own
-           pending RESET, or arriving while a MOVE is in flight, is BUSY --
-           the board must not move out from under either. A RESET crossed
-           with a pending DRAW gets a plain NACK (no BUSY reason -- app.c's
-           own distinction: DRAW/RESET-vs-RESET are the "really busy" case,
-           a bare NACK just says "not right now"). Otherwise: still
-           auto-accepted unconditionally, unchanged from before S8 (this
-           section's own header explains why that stays as-is).
-           S9: a RESET arriving while resign_pending is the automatic
-           rematch this side's own ACK RESIGN handler (below) is itself
-           waiting to send OR just sent -- the peer only ever sends RESET
-           after it has ACKed our RESIGN (docs/session-core-contract.md:
-           253-254), so its arrival is proof enough even if our own copy of
-           that ACK RESIGN never made it back (lost packet, or this side
-           is about to retransmit RESIGN into a peer that already moved on).
-           Accepted unconditionally, bypassing the MOVE/RESET-pending BUSY
-           checks above -- there is no move to protect once the game is
-           over, and resign_pending firing this path IS what unblocks it. */
-        if (resign_pending) {
-            resign_pending = 0u;
-            net_apply_reset_ack();
-        } else if (control_pending == CONTROL_PENDING_RESET ||
-                   pending_local_ply != 0u || SPRINTER_RESTORE_BUSY()) {
+        if (control_pending == CONTROL_PENDING_RESTART_INCOMING) {
+            return; /* A repeated offer leaves the existing prompt in place. */
+        }
+        if (control_pending == CONTROL_PENDING_RESET ||
+            pending_local_ply != 0u || SPRINTER_RESTORE_BUSY()) {
             (void)netchesszx_session_send_nack_reset_busy();
-        } else if (control_pending != CONTROL_PENDING_NONE) {
+        } else if (control_pending != CONTROL_PENDING_NONE || resign_pending) {
             (void)netchesszx_session_send_nack_reset();
+        } else if (game_over) {
+            control_pending = CONTROL_PENDING_RESTART_INCOMING;
+            spectrum_gui_notify_persistent("Restart? Y/N   S:Stats");
         } else {
             net_apply_reset_ack();
         }
+    } else if (event == NETCHESSZX_SESSION_EVENT_CANCEL_RESET) {
+        if (control_pending == CONTROL_PENDING_RESTART_INCOMING) {
+            control_pending_clear();
+            notify_info("Restart cancelled - S:Stats");
+        }
     } else if (event == NETCHESSZX_SESSION_EVENT_ACK_RESET) {
-        /* Our own RESET request was accepted -- both sides now reset,
-           whichever one asked (net_apply_reset is shared). A stray
-           ACK_RESET with nothing of ours pending is ignored. S9: the
-           rematch RESET this side sent after its own ACK RESIGN (below)
-           is a CONTROL_PENDING_RESET exactly like any other -- no separate
-           branch needed, net_apply_reset already clears game_over via
-           resign_clear (see its own comment). */
         if (control_pending == CONTROL_PENDING_RESET) {
             net_apply_reset();
         }
@@ -1744,65 +1680,27 @@ static void net_handle_event(unsigned char event, const char *payload,
             notify_error("Reset rejected");
         }
     } else if (event == NETCHESSZX_SESSION_EVENT_RESIGN) {
-        /* RESIGN is unilateral and idempotent (docs/session-core-contract.
-           md:251-253): every received RESIGN is ACKed, including a
-           retransmit of one already applied -- crossed is when THIS side
-           also has its own resign_pending outstanding, resolved by the
-           immutable-role tie-break below. ACK goes out through net_send_
-           failed like every other control-ACK in this file (S9: this used
-           to be the one bare `(void)` in the file -- a lost ACK under
-           NERR_BUSY would have let the peer retransmit RESIGN until it
-           gave up and dropped the link, since nothing here re-armed a
-           retry for an ACK that never left). */
-        unsigned char crossed = resign_pending;
-
         if (!netchesszx_session_send_ack_resign()) {
             net_send_failed();
             return;
         }
-        resign_pending = 0u;
         if (!game_over) {
-            sprinter_recovery_end();
             pending_local_clear();
             control_pending_clear();
             takeback_clear();
             restore_net_clear();
-            spectrum_gui_notify_persistent("Opponent resigned");
-            spectrum_gui_game_timer_stop();
-            game_over = NETCHESSZX_SAVE_FLAG_ACTIVE | NETCHESSZX_SAVE_FLAG_GAME_OVER;
-        }
-        /* docs/session-core-contract.md:257-264: only HOST drives the
-           automatic rematch RESET on a crossed RESIGN (both sides
-           resigned at once) -- GUEST waits to accept it, preventing two
-           simultaneous rematch requests from colliding. A normal
-           (non-crossed) RESIGN case leaves the rematch entirely to
-           whichever side's own ACK RESIGN (below) or explicit menu_
-           reset_game eventually fires. */
-        if (crossed && netchesszx_session_is_host()) {
-            net_start_rematch("Restarting game");
+            sprinter_stats_event(SPRINTER_STATS_WON, 0u, 0, 0);
         }
     } else if (event == NETCHESSZX_SESSION_EVENT_ACK_RESIGN) {
-        /* Our own RESIGN was accepted -- drive the automatic rematch RESET
-           (docs/session-core-contract.md:253-256), same shared helper as
-           the crossed-RESIGN case just above and DRAW's own ACK_DRAW/
-           crossed-DRAW branches below. A stray ACK_RESIGN with nothing of
-           ours pending (already handled by the RESET path above, or a
-           plain duplicate) is ignored. */
         if (resign_pending) {
             resign_pending = 0u;
-            net_start_rematch("Restarting game");
+            sprinter_stats_event(SPRINTER_STATS_LOST, 0u, 0, 0);
         }
     } else if (event == NETCHESSZX_SESSION_EVENT_DRAW) {
-        /* app.c's own crossed-DRAW rule: "crossed DRAW is ACKed and
-           advances to RESET" -- if we ALSO have a draw offer outstanding,
-           accept this one and drive the rematch ourselves (send_reset=1
-           in app.c's shape; ACK_DRAW below does the same for the
-           non-crossed accepted-offer case). A retransmit of an offer we
-           have not answered yet is a no-op (still incoming, still
-           waiting). Anything else pending -> decline outright: this port
-           has no confirm-queueing, so a second simultaneous request is
-           simply refused rather than staged (S9 scope, if ever). */
-        if (control_pending == CONTROL_PENDING_DRAW_INCOMING) {
+        /* Re-ACK an accepted draw if the peer did not receive its ACK. */
+        if (game_over && draw_agreed) {
+            (void)netchesszx_session_send_ack_move("DRAW");
+        } else if (control_pending == CONTROL_PENDING_DRAW_INCOMING) {
             /* still waiting on the player's y/n -- nothing to do */
         } else if (control_pending == CONTROL_PENDING_DRAW_SENT) {
             control_pending_clear();
@@ -1810,8 +1708,7 @@ static void net_handle_event(unsigned char event, const char *payload,
                 net_send_failed();
                 return;
             }
-            sprinter_recovery_end();
-            net_start_rematch("Draw agreed - new game");
+            net_draw_finish();
         } else if (game_over || net_op_busy()) {
             (void)netchesszx_session_send_nack_move("DRAW");
         } else {
@@ -1819,12 +1716,8 @@ static void net_handle_event(unsigned char event, const char *payload,
             notify_info("Opponent offers a draw: Y/N");
         }
     } else if (event == NETCHESSZX_SESSION_EVENT_ACK_DRAW) {
-        /* Our own offer was accepted -- this side drives the rematch
-           (app.c's start_draw_rematch(1u) for the ACK_DRAW case; the
-           accepting side, net_draw_reply below, does not). */
         if (control_pending == CONTROL_PENDING_DRAW_SENT) {
-            sprinter_recovery_end();
-            net_start_rematch("Draw agreed - new game");
+            net_draw_finish();
         }
     } else if (event == NETCHESSZX_SESSION_EVENT_NACK_DRAW) {
         if (control_pending == CONTROL_PENDING_DRAW_SENT) {
@@ -1988,8 +1881,7 @@ static void net_draw_reply(unsigned char accept) {
         /* app.c's own asymmetry: the accepting side does not drive the
            rematch RESET -- the offering side does, once our ACK reaches
            it (this file's ACK_DRAW branch above). */
-        sprinter_recovery_end();
-        spectrum_gui_notify_persistent("Draw agreed - new game");
+        net_draw_finish();
     } else {
         (void)netchesszx_session_send_nack_move("DRAW");
         notify_info("Draw declined");
@@ -2094,8 +1986,37 @@ static unsigned char key_yn(unsigned char key) {
     return KEY_YN_NONE;
 }
 
+static void menu_reset_game(void);
+static void menu_network(void);
+
 void net_control_key(unsigned char key) {
     unsigned char yn;
+
+    if (game_over && !resign_pending) {
+        if (key == 's' || key == 'S') {
+            key_code = 0u;
+            if (control_pending != CONTROL_PENDING_RESET) {
+                sprinter_stats_event(SPRINTER_STATS_SHOW, 0u, 0, 0);
+            }
+            return;
+        }
+        yn = key_yn(key);
+        if (yn != KEY_YN_NONE) {
+            if (control_pending == CONTROL_PENDING_RESTART_INCOMING) {
+                if (yn) net_apply_reset_ack();
+                else {
+                    control_pending_clear();
+                    (void)netchesszx_session_send_nack_reset();
+                    menu_network();
+                }
+            } else if (yn) {
+                menu_reset_game();
+            } else if (net_active && control_pending == CONTROL_PENDING_NONE) {
+                menu_network();
+            }
+            return;
+        }
+    }
 
     if (key == 'h' || key == 'H') {
         key_code = 0u;
@@ -2212,21 +2133,13 @@ void net_poll_once(void) {
    flight via the usual guard. */
 static void menu_reset_game(void) {
     if (net_active) {
-        if (net_op_busy_reject()) {
-            return;
+        if ((!game_over || netchesszx_session_is_host()) && !net_op_busy_reject()) {
+            net_request_reset("Reset requested");
         }
-        if (!spectrum_link_send_text(NETCHESS_PROTO_RESET)) {
-            net_send_failed();
-            return;
-        }
-        control_pending = CONTROL_PENDING_RESET;
-        arm_retry();
-        notify_info("Reset requested");
-        return;
+    } else {
+        net_apply_reset();
     }
-    net_apply_reset();
 }
-
 
 /* NET opens network setup offline and tears down an active session after
    confirmation. The Setup page also uses this teardown on exit to DSS. */

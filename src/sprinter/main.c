@@ -516,6 +516,7 @@ static void net_apply_pending_local_move(void) {
     spectrum_gui_add_move("", pending_local_move);
     pending_local_clear();
     takeback_snapshot_save(applied_ply, 1u);
+    sprinter_recovery_changed();
 }
 
 /* "TAKEBACK <ply>" -- byte-for-byte app.c's own send_takeback_wire shape,
@@ -590,7 +591,7 @@ static void fileui_close(void) {
  * ticking) while About is on screen -- a blocking wait would stall the
  * session and could drop it.
  */
-static unsigned char about_screen;
+unsigned char about_screen;
 
 static void about_open(void) {
     /* Fade the game screen out, swap the whole screen behind a black

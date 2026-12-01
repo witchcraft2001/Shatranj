@@ -28,8 +28,7 @@ A king under attack is in check. You must move the king to safety,
 block the attack or capture the attacking piece. A move that leaves
 your own king in check is illegal. If there is no escape, it is
 checkmate. If it is your turn and you have no legal move but your king
-is safe, it is stalemate and the game is drawn. On Sprinter the players
-judge checkmate and stalemate themselves.
+is safe, it is stalemate and the game is drawn.
 
 To castle, move your king two squares towards a rook. The rook crosses
 over and lands next to the king. Both must be on their starting squares
@@ -144,6 +143,16 @@ Enter again. The same line also accepts these commands.
   /draw       offer a draw
   /takeback   ask your opponent to take back the last move
   /resign     resign the game
+
+After the game
+--------------
+Press S after checkmate, stalemate, an agreed draw or resignation to
+see both sides' completed-turn times and captured material. Press any
+key to return to the final position. A loaded or recovered game's
+statistics start at the loaded position and are marked Partial sample.
+
+For a new network game, the host presses Y or selects RESET, and the
+guest accepts with Y. In a local game press Y or select RESET.
 
 Shatranj by M. Ignacio Monge Garcia
 Sprinter port by Dmitry Mikhalchenkov

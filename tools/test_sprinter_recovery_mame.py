@@ -184,6 +184,8 @@ assert(probe(1)==1,"clean disk unexpectedly has a recovery file")
 frames(100)
 play_e2e4()
 local start=machine.time:as_double()
+-- A visible ply can precede the post-move rules check and checkpoint handoff.
+until_true(180,function() return not idle() end,"first checkpoint was never scheduled")
 wait_checkpoint()
 local elapsed=machine.time:as_double()-start
 local result,count,wire=probe(1)

@@ -9,6 +9,13 @@
     EXTERN _sprinter_recovery_io, _sprinter_resume_tick
     jp _sprinter_recovery_io
     jp _sprinter_resume_tick
+    EXTERN _sprinter_recovery_changed, _sprinter_recovery_detach
+    EXTERN _sprinter_recovery_end, _sprinter_recovery_retry, _sprinter_stats_event
+    jp _sprinter_recovery_changed
+    jp _sprinter_recovery_detach
+    jp _sprinter_recovery_end
+    jp _sprinter_recovery_retry
+    jp _sprinter_stats_event
 start:
     halt
     jr start

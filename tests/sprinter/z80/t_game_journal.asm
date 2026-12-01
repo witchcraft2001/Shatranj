@@ -19,6 +19,8 @@ start:
     ld (setup_spectrum_gui_log_ply_get+1),hl
     ld a,#c9
     ld (setup_spectrum_gui_log_ply_get+3),a
+    ; This flat harness drives the Setup journal without bank switching.
+    ld (setup_sprinter_stats_event),a
 
     ld hl,0
     ld de,0

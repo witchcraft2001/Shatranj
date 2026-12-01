@@ -4,6 +4,8 @@
 /* Attributes consumed by the Sprinter panel row renderer. */
 #define SPRINTER_UI_ATTR_FOCUS 0x15u
 #define SPRINTER_UI_ATTR_SECTION 0x16u
+#define SPRINTER_UI_ATTR_STATS_VALUE 0x17u
+#define SPRINTER_UI_ATTR_STATS_PIECE 0x18u
 #define SPRINTER_CARET_HALF_PERIOD 25u
 
 /* Additional FILEUI entry in the Sprinter overlay's own table. */

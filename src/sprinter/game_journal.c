@@ -1,6 +1,7 @@
 #include <string.h>
 
 #include "sprinter/game_journal.h"
+#include "sprinter/game_stats_sprinter.h"
 #include "sprinter/stj_save.h"
 #include "sprinter/game_snapshot.h"
 #include "sprinter/recovery.h"
@@ -71,6 +72,7 @@ void sprinter_journal_move(const spectrum_board_undo_t *undo,
         captured = side_to_move ? 'p' : 'P';
     }
     record = NETCHESSZX_JOURNAL_PACK_MOVE(from, to, promotion);
+    sprinter_stats_event(SPRINTER_STATS_MOVE, ply, timers + 3u, captured);
     append_record(record, ply);
     sprinter_last_committed_move.ply = ply;
     sprinter_last_committed_move.record = record;
@@ -83,6 +85,7 @@ void sprinter_journal_undo(void)
 {
     uint16_t ply = spectrum_gui_log_ply_get();
 
+    sprinter_stats_event(SPRINTER_STATS_UNDO, ply, 0, sprinter_last_committed_move.captured);
     sprinter_last_committed_move.ply = 0u;
     if (ply < sprinter_journal_base_ply) {
         sprinter_journal_reset(ply, 1u);
