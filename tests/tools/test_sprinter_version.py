@@ -1,13 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for tools/gen_sprinter_version.py (S4 banner version include).
-
-CLAUDE.md rule 5 makes VERSION the only source of the version string. Two
-callers render this include -- the Makefile's $(SPRINTER_VERSION_INC) rule
-and tools/run_sprinter_z80_tests.sh -- so the properties that matter are
-that the rendered text actually carries VERSION's contents, that it keeps
-the guard/label shape asm/sprinter/scene_s4.asm INCLUDEs, and that it is a
-pure function of the input.
-"""
+"""Unit tests for the generated Sprinter version caption."""
 
 from __future__ import annotations
 
@@ -20,7 +12,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import gen_sprinter_version as gsv
 
-VERSION_FILE = ROOT / "VERSION"
+VERSION_FILE = ROOT / "src/sprinter/VERSION"
 
 
 class GenSprinterVersionTests(unittest.TestCase):
@@ -29,19 +21,17 @@ class GenSprinterVersionTests(unittest.TestCase):
         self.assertTrue(version)
         self.assertEqual(version, VERSION_FILE.read_text(encoding="utf-8").strip())
 
-    def test_rendered_inc_has_the_guard_and_label_scene_s4_expects(self) -> None:
+    def test_rendered_inc_has_the_guard_and_label(self) -> None:
         inc = gsv.render_inc("9.9")
         self.assertIn("IFNDEF SPRINTER_VERSION_INC", inc)
         self.assertIn("DEFINE SPRINTER_VERSION_INC", inc)
         self.assertIn("ENDIF", inc)
-        self.assertIn('sprinter_banner_msg: DB "SHATRANJ v9.9",0', inc)
+        self.assertIn('sprinter_banner_msg: DB "SHATRANJ v.9.9",0', inc)
 
-    # scene_s4.asm (the S1-S4 stand's banner renderer) was removed in S5
-    # (plan D4, port.md section 3.10): the banner's real home is render.c/
-    # render_core.asm from substep 3 onward, which doesn't exist yet. This
-    # generator has no INCLUDE consumer in the tree for that gap -- a
-    # cross-file "does X still include sprinter_version.inc" check belongs
-    # back here once that file exists again.
+    def test_about_caption_exports_the_version(self) -> None:
+        inc = gsv.render_inc(gsv.read_version(VERSION_FILE), "z80asm")
+        self.assertIn("PUBLIC sprinter_banner_msg", inc)
+        self.assertIn('defm "SHATRANJ v.' + gsv.read_version(VERSION_FILE) + '"\n        defb 0', inc)
 
     def test_deterministic(self) -> None:
         self.assertEqual(gsv.render_inc("1.1"), gsv.render_inc("1.1"))

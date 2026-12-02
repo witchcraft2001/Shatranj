@@ -51,10 +51,9 @@ python3 "$repo_root/tools/gen_sprinter_palette.py" \
   --themes-inc-out "$generated_dir/theme_squares.inc" \
   --theme-bin-out "$build_dir/theme_table.bin" >/dev/null
 
-# preload_loader.asm's boot banner. Same generator the Makefile's
-# $(SPRINTER_VERSION_INC) rule uses -- the template must not exist twice.
+# Generate the Sprinter version include in the test build directory.
 python3 "$repo_root/tools/gen_sprinter_version.py" \
-  --version-file "$repo_root/VERSION" \
+  --version-file "$repo_root/src/sprinter/VERSION" \
   --inc-out "$generated_dir/sprinter_version.inc" >/dev/null
 
 # The WIN3 cold-page trampoline, in sjasmplus dialect, for t_cold_thunk.asm.

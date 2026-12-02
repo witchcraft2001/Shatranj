@@ -30,7 +30,7 @@ class SprinterExeHeaderTests(unittest.TestCase):
         self.assertEqual(int.from_bytes(exe[16:18], "little"), mse.LD_ADDR)
         self.assertEqual(int.from_bytes(exe[18:20], "little"), mse.PC_REG)
         self.assertEqual(int.from_bytes(exe[20:22], "little"), mse.SP_REG)
-        self.assertIn(b"v9.9.9", exe[22:mse.EXE_HEADER_SIZE])
+        self.assertIn(b"v.9.9.9", exe[22:mse.EXE_HEADER_SIZE])
 
         body = exe[mse.EXE_HEADER_SIZE:]
         self.assertEqual(body[:len(loader)], loader)

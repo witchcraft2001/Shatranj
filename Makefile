@@ -1960,6 +1960,7 @@ SPRINTER_ARTIST_ASSETS_INPUTS := $(SPRINTER_ARTIST_ASSETS_DOC) \
                                 $(SPRINTER_MARKER_DOT_PNG) $(SPRINTER_MARKER_RING_PNG) \
                                 $(SPRINTER_FRAME_CURSOR_PNG) $(SPRINTER_FRAME_SELECT_PNG)
 
+SPRINTER_VERSION_FILE := src/sprinter/VERSION
 SPRINTER_VERSION_INC := $(SPRINTER_GENERATED_DIR)/sprinter_version.inc
 
 sprinter-deps-check: tools/check_sprinter_deps.py
@@ -2100,19 +2101,17 @@ $(SPRINTER_THEME_BIN): tools/gen_sprinter_palette.py $(SPRINTER_PALETTE_JSON) | 
 		--themes-inc-out $(SPRINTER_GENERATED_DIR)/theme_squares.inc \
 		--piece-sets-inc-out $(SPRINTER_GENERATED_DIR)/piece_set_palettes.inc
 
-# VERSION is the single source of truth (CLAUDE.md rule 5: no version
-# literals in code). Keep the shared stand/tooling template in the generator;
-# the startup announcement itself is the requested version-free message.
-$(SPRINTER_VERSION_INC): tools/gen_sprinter_version.py VERSION | $(SPRINTER_GENERATED_DIR)
-	$(PYTHON) tools/gen_sprinter_version.py --version-file VERSION \
+# Keep the Sprinter release number independent of the root VERSION.
+$(SPRINTER_VERSION_INC): tools/gen_sprinter_version.py $(SPRINTER_VERSION_FILE) | $(SPRINTER_GENERATED_DIR)
+	$(PYTHON) tools/gen_sprinter_version.py --version-file $(SPRINTER_VERSION_FILE) \
 		--inc-out $(SPRINTER_VERSION_INC)
 
 # Same string, z88dk-z80asm dialect, for the ABOUT overlay's caption (the
 # overlays under asm/sprinter/zcc are not assembled by sjasmplus).
 SPRINTER_VERSION_INC_Z80ASM := $(SPRINTER_GENERATED_DIR)/sprinter_version_z80asm.asm
 
-$(SPRINTER_VERSION_INC_Z80ASM): tools/gen_sprinter_version.py VERSION | $(SPRINTER_GENERATED_DIR)
-	$(PYTHON) tools/gen_sprinter_version.py --version-file VERSION \
+$(SPRINTER_VERSION_INC_Z80ASM): tools/gen_sprinter_version.py $(SPRINTER_VERSION_FILE) | $(SPRINTER_GENERATED_DIR)
+	$(PYTHON) tools/gen_sprinter_version.py --version-file $(SPRINTER_VERSION_FILE) \
 		--mode z80asm --inc-out $(SPRINTER_VERSION_INC_Z80ASM)
 
 $(SPRINTER_LOADER_BIN): $(SPRINTER_ASM_DIR)/preload_loader.asm $(SPRINTER_ASM_DIR)/dss.inc \
@@ -2856,7 +2855,7 @@ $(SPRINTER_EXE): $(SPRINTER_BUILD_DIR)/recovery_page.bin $(SPRINTER_BUILD_DIR)/s
                  $(SPRINTER_ABOUT_PAGE0) $(SPRINTER_ABOUT_PAGE1) \
                  $(SPRINTER_ABOUT_PAGE2) $(SPRINTER_ABOUT_PAGE3) \
                  $(SPRINTER_PIECE_PAGE3) $(SPRINTER_PIECE_PAGE4) \
-                 tools/make_sprinter_exe.py $(SPRINTER_LAYOUT_JSON) VERSION $(SPRINTER_DLLS)
+                 tools/make_sprinter_exe.py $(SPRINTER_LAYOUT_JSON) $(SPRINTER_VERSION_FILE) $(SPRINTER_DLLS)
 	mkdir -p $(SPRINTER_RELEASE_DIR)
 	$(PYTHON) tools/make_sprinter_exe.py --loader $(SPRINTER_LOADER_BIN) \
 		--resident $(SPRINTER_RESIDENT_BIN) --assets $(SPRINTER_ASSETS_PAGE) \
@@ -2871,7 +2870,7 @@ $(SPRINTER_EXE): $(SPRINTER_BUILD_DIR)/recovery_page.bin $(SPRINTER_BUILD_DIR)/s
 		--assets $(SPRINTER_BUILD_DIR)/stj_page.bin \
 		--assets $(SPRINTER_BUILD_DIR)/recovery_page.bin \
 		--layout $(SPRINTER_LAYOUT_JSON) \
-		--version-file VERSION --output $(SPRINTER_EXE)
+		--version-file $(SPRINTER_VERSION_FILE) --output $(SPRINTER_EXE)
 	cp $(SPRINTER_DLLS) $(SPRINTER_RELEASE_DIR)/
 
 exe: sprinter-deps-check sprinter-layout-check $(SPRINTER_EXE)

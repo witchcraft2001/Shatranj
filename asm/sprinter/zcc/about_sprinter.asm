@@ -18,7 +18,7 @@
 ;     visibly offsets the smaller palette on this artwork;
 ;   - text_print is a 640-only routine (afnt640 lineage, 320-byte row edge),
 ;     so this mode is the only one where the version caption can be drawn
-;     live from VERSION instead of being baked into the picture, which
+;     live from src/sprinter/VERSION instead of being baked into the picture, which
 ;     CLAUDE.md rule 5 forbids;
 ;   - 512x256 at 4bpp is 4 asset pages, one FEWER than mode #81 needed.
 ; The cost is 16 colours instead of 256: the dark gradients posterise.

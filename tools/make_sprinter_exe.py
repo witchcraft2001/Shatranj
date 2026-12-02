@@ -142,7 +142,7 @@ def build_exe(loader: bytes, resident: bytes, version: str,
     header[18:20] = PC_REG.to_bytes(2, "little")
     header[20:22] = SP_REG.to_bytes(2, "little")
 
-    info = f"Shatranj for Sprinter (Estex DSS) v{version}"
+    info = f"Shatranj for Sprinter (Estex DSS) v.{version}"
     info_bytes = info.encode("ascii")
     if len(info_bytes) > EXE_HEADER_SIZE - 22:
         raise SystemExit("make_sprinter_exe: info text does not fit the header")
@@ -162,7 +162,7 @@ def main() -> int:
     parser.add_argument("--layout", type=Path,
                         default=Path("src/sprinter/fixed_layout.json"))
     parser.add_argument("--version-file", required=True, type=Path,
-                        help="project VERSION file (single source of truth)")
+                        help="Sprinter VERSION file")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
 
