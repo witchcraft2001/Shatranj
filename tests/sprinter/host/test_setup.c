@@ -12,6 +12,7 @@ uintptr_t esx_buf;
 static char disk[160];
 static int exists, create_error, write_error, close_error, polls, stops, notices;
 static uint16_t sample, device;
+static uint8_t hardware[CHOICE_COUNT];
 uint8_t netchesszx_local_color, netchesszx_transport, netchesszx_session_peer_ready_state, net_send_busy;
 static uint8_t link_flags, modal, sends, redraws, sent_ok;
 static char sent[24], headers[3][NETCHESS_PLAYER_NAME_SIZE];
@@ -36,9 +37,20 @@ const char *spectrum_platform_save_dir(void) { return "C:\\CHESS\\"; }
 void spectrum_render_fileui_frame(void) {}
 void spectrum_render_ikkle_at(const char *s) { assert(strlen(s+3)<57); }
 void spectrum_gui_notify(const char *s,uint8_t e) { (void)s; (void)e; ++notices; }
-uint16_t pad_read(uint16_t d) { ++polls; device=d; return sample; }
+uint16_t pad_read(uint16_t d) {
+    uint8_t option = (uint8_t)d + (d >> 8);
+    ++polls;
+    device = d;
+    return sample | ((uint16_t)hardware[option] << 8);
+}
 void pad_stop(void) { ++stops; }
-static uint8_t tick(uint16_t s) { sample=s; ++frame_counter; return input_poll(); }
+static uint8_t tick(uint16_t s) {
+    uint8_t key;
+    sample=s; ++frame_counter;
+    key=input_poll();
+    sample=0;
+    return key;
+}
 
 static void test_mqtt_identity_packets(void)
 {
@@ -136,15 +148,22 @@ int main(void) {
     strcpy(text,"version=1\ncontroller=sega_lpt\nisa_slot=1\nisa_port=2\nname=broken name\n");
     assert(settings_parse(text,&actual) && actual.controller==INPUT_LPT && !*actual.name);
     setup_init(); assert(active.controller==0); tick(0xffff); assert(!polls);
-    setup_open(); setup_key('>'); assert(draft.controller==1 && active.controller==0);
+    setup_open(); setup_key('>'); assert(choice==0 && available==1);
+    hardware[1]=1; hardware[6]=2;
+    setup_open(); setup_key('>'); assert(choice==1 && active.controller==0);
     assert(setup_key(0x8a)); setup_open(); assert(draft.controller==0);
     setup_key('>'); setup_key(0x82); assert(focus==NAME);
     setup_key(0x82); setup_key(0x82); assert(focus==APPLY); assert(setup_key(13));
     assert(active.controller==1 && !exists);
     setup_init(); assert(active.controller==0);
-    setup_open(); setup_key('<'); assert(draft.controller==3);
-    setup_key(0x82); assert(focus==1); setup_key('>');
-    setup_key(0x82); setup_key('>'); setup_key(0x82);
+    setup_open(); setup_key('<'); assert(choice==6);
+    setup_key(0x82); setup_key(0x82); setup_key(0x82);
+    assert(focus==APPLY);
+    hardware[6]=0;
+    assert(!setup_key(13) && choice==0 && active.controller==0);
+    hardware[6]=2;
+    setup_open(); setup_key('<'); assert(choice==6);
+    setup_key(0x82);
     assert(focus==NAME && !setup_key(13));
     assert(!setup_key('z') && !setup_key(0x8a) && !*draft.name);
     assert(!setup_key(13) && !setup_key('z') && !setup_key('x') && !setup_key(8));
@@ -165,7 +184,9 @@ int main(void) {
     assert(tick(0x0101)==0x84);
     for(c=0;c<14;++c) assert(tick(0x0101)==0);
     assert(tick(0x0101)==0x84);
+    hardware[6]=0;
     assert(tick(0)==0); assert(tick(0x0140)==0); tick(0x0100); assert(tick(0x0140)==32);
+    setup_open(); assert(active.controller==0 && choice==0 && !strcmp(draft.name,"Z8-_"));
     strcpy(disk,"version=1\ncontroller=broken\nisa_slot=1\nisa_port=1\n"); setup_init(); assert(active.controller==0 && notices);
     test_identity();
     test_mqtt_identity_packets();

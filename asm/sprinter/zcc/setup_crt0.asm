@@ -24,9 +24,9 @@ ENDIF
     jp _input_poll
     jp _input_stop
     jp _local_erase_game
-    EXTERN _confirm_key, _setup_startup
+    EXTERN _setup_startup
     jp _setup_startup
-    jp _confirm_key
+    defs 3
     EXTERN _local_save_game, _local_load_game, _sprinter_net_restore_event
     EXTERN _sprinter_journal_reset, _sprinter_journal_undo, _sprinter_journal_move
     jp _local_save_game

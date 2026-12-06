@@ -245,7 +245,7 @@ COLD_THUNK_SYMBOLS = [
     "restore_send_chunks",
 ]
 
-SETUP_PAGE_ENTRIES = {"setup_init": 0xC000, "setup_open": 0xC003, "setup_key": 0xC006, "input_poll": 0xC009, "input_stop": 0xC00C, "confirm_key": 0xC015, "setup_startup": 0xC012}
+SETUP_PAGE_ENTRIES = {"setup_init": 0xC000, "setup_open": 0xC003, "setup_key": 0xC006, "input_poll": 0xC009, "input_stop": 0xC00C, "setup_startup": 0xC012}
 
 SETUP_PAGE_ENTRIES.update({
     "sprinter_journal_reset": 0xC021,
@@ -285,6 +285,7 @@ STJ_PAGE_ENTRIES = {
     "spectrum_render_chat_scroll": 0xC054,
 }
 RECOVERY_PAGE_ENTRIES = {
+    "confirm_key": 0xC015,
     "sprinter_recovery_io": 0xC000, "sprinter_resume_tick": 0xC003,
     "sprinter_recovery_changed": 0xC006, "sprinter_recovery_detach": 0xC009,
     "sprinter_recovery_end": 0xC00C, "sprinter_recovery_retry": 0xC00F,

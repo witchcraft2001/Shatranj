@@ -3124,7 +3124,6 @@ SPRINTER_SETUP_DEFS := $(SPRINTER_GENERATED_DIR)/setup_defs.asm
 $(SPRINTER_SETUP_DEFS): tools/gen_sprinter_setup_defs.py tools/gen_sprinter_cold_defs.py tools/gen_sprinter_platform_defs.py $(SPRINTER_RESIDENT_C_BIN)
 	$(PYTHON) tools/gen_sprinter_setup_defs.py $(SPRINTER_RESIDENT_C_MAP) $@
 SPRINTER_SETUP_SRC := src/sprinter/setup_sprinter.c src/sprinter/setup_model.c \
-                      src/sprinter/setup_moved.c \
                       src/sprinter/game_journal.c asm/sprinter/zcc/setup_input.asm \
                       $(SPRINTER_COMPAT_DIR)/common/protocol/platform_protocol.c src/sprinter/identity.c \
                       asm/sprinter/zcc/player_headers.asm
@@ -3153,7 +3152,7 @@ $(SPRINTER_BUILD_DIR)/stj_image.bin: $(SPRINTER_STJ_SRC) $(SPRINTER_C_HEADERS) a
 $(SPRINTER_BUILD_DIR)/stj_page.bin: $(SPRINTER_BUILD_DIR)/stj_image.bin tools/make_sprinter_cold_page.py
 	$(PYTHON) tools/make_sprinter_cold_page.py --image $< --output $@
 
-SPRINTER_RECOVERY_SRC := src/sprinter/recovery_store.c src/sprinter/resume_sprinter.c \
+SPRINTER_RECOVERY_SRC := src/sprinter/recovery_store.c src/sprinter/resume_sprinter.c src/sprinter/setup_moved.c \
                          src/common/savegame/journal.c src/sprinter/stj_format.c \
                          src/sprinter/game_stats_sprinter.c src/common/chess/game_stats.c
 $(SPRINTER_BUILD_DIR)/recovery_defs.asm: tools/gen_sprinter_stj_defs.py tools/gen_sprinter_cold_defs.py $(SPRINTER_RESIDENT_C_BIN)

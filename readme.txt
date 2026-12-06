@@ -45,8 +45,9 @@ Your first game on Sprinter
 ---------------------------
 Unpack the archive into one directory. Keep the three DLLs alongside
 SHATRANJ.EXE and run it from DSS. At Select Controller, use Left and
-Right to choose your keyboard or joystick, then press Enter. The game
-offers to resume an interrupted local game when one is available.
+Right to choose Keyboard or a detected joystick, then press Enter.
+Connected SprinterJoy ports appear as separate choices with their ISA slots.
+The game offers to resume an interrupted local game when one is available.
 For a new game, Network Setup opens. Press Esc there to share one
 Sprinter and take turns at the board.
 

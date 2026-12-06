@@ -16,6 +16,8 @@
     jp _sprinter_recovery_end
     jp _sprinter_recovery_retry
     jp _sprinter_stats_event
+    EXTERN _confirm_key
+    jp _confirm_key
 start:
     halt
     jr start

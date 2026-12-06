@@ -1,4 +1,4 @@
-/* Infrequent resident utilities, relocated to the Setup page for WIN1 space.
+/* Infrequent resident utilities, linked into the recovery page.
  * Strings passed through a rendering thunk must be staged in WIN2. */
 #include <string.h>
 #include "spectrum/ui/gui.h"
@@ -15,32 +15,6 @@ extern unsigned char net_active;
 extern void frame_wait(void), exit_stand(void), input_stop(void);
 extern void handle_menu_action(unsigned char);
 
-
-/* Rebuild the status band and turn label from the current association. */
-extern void net_set_turn_label_from_side(void), net_status_idle(void);
-void net_status_refresh(void) {
-    char direct_status[8];
-
-    if (!net_active) {
-        net_status_idle();
-    } else if (net_peer_known) {
-        spectrum_gui_set_connected(2u);
-        if (netchesszx_transport_is_mqtt()) {
-            spectrum_gui_set_status(sprinter_room_status);
-        } else {
-            strcpy(direct_status, netchesszx_local_side_name());
-            spectrum_gui_set_status(direct_status);
-        }
-    } else if (netchesszx_transport_is_mqtt()) {
-        spectrum_gui_set_connected(1u);
-        spectrum_gui_set_status(sprinter_room_status + SPRINTER_SIDE_WIDTH + 1u);
-    } else {
-        spectrum_gui_set_connected(2u);
-        strcpy(direct_status, "WAITING");
-        spectrum_gui_set_status(direct_status);
-    }
-    net_set_turn_label_from_side();
-}
 
 static void recovery_flush(char *text)
 {

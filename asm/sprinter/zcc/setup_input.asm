@@ -6,7 +6,7 @@ EXTERN _pad_isa_read
 _pad_read:
     ld a,l
     cp 3
-    jp z,_pad_isa_read
+    jp z,isa_read
     ld (connection),a
     di
     cp 2
@@ -118,6 +118,29 @@ constant:
     ret
 absent:
     ld hl,0
+    ret
+; SJTEST reports U,D,L,R. Convert just the directions into R,L,D,U.
+isa_read:
+    call _pad_isa_read
+    ld a,l
+    and $F0
+    bit 0,l
+    jr z,isa_down
+    or $08
+isa_down:
+    bit 1,l
+    jr z,isa_left
+    or $04
+isa_left:
+    bit 2,l
+    jr z,isa_right
+    or $02
+isa_right:
+    bit 3,l
+    jr z,isa_done
+    or $01
+isa_done:
+    ld l,a
     ret
 lpt_start:
     ld a,$CF

@@ -7,6 +7,10 @@
 #include "spectrum/lowram_map.h"
 #include "spectrum/ui/gui.h"
 #include <string.h>
+#ifndef SPRINTER_HOST_TEST
+#include "spectrum/config/session.h"
+#include "sprinter/direct_host.h"
+#endif
 extern uint8_t esx_handle;
 extern uint16_t esx_count, esx_result;
 #ifdef SPRINTER_HOST_TEST
@@ -32,11 +36,56 @@ static char stage[160];
 #define stage ((char *)NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR)
 #endif
 static sprinter_settings active, draft;
-enum { CONTROLLER, SLOT, PORT, NAME, SAVE, APPLY, CANCEL, FIELD_COUNT };
+enum { CONTROLLER, NAME, SAVE, APPLY, CANCEL, FIELD_COUNT };
+#define CHOICE_COUNT 7u
+static uint8_t choice, available;
 static uint8_t focus, last_frame, held, repeat, armed, startup, editing;
 static char previous_name[NETCHESS_PLAYER_NAME_SIZE];
 static char path[84];
-static const char *labels[] = {"Keyboard", "Sega / Kempston port", "Sega / LPT", "ISA SprinterJoy"};
+static const char *const labels[] = {
+    "Keyboard", "Sega / Kempston port", "Sega / LPT",
+    "SprinterJoy 1", "SprinterJoy 2", "SprinterJoy 1", "SprinterJoy 2"
+};
+
+static uint16_t pad_address(uint8_t option)
+{
+    if (option < INPUT_ISA) return option;
+    option -= INPUT_ISA;
+    return INPUT_ISA | ((uint16_t)option << 8);
+}
+
+static uint8_t controller_choice(void)
+{
+    if (active.controller != INPUT_ISA) return active.controller;
+    return INPUT_ISA + active.slot + (active.port << 1);
+}
+
+static uint8_t detect_type(uint8_t option)
+{
+    uint8_t type = pad_read(pad_address(option)) >> 8;
+
+    /* A constant five-bit Kempston reading cannot prove a pad is present. */
+    return type < 3u ? type : 0u;
+}
+
+static void scan_controllers(void)
+{
+    uint8_t option, types[CHOICE_COUNT];
+#ifndef SPRINTER_HOST_TEST
+    extern void frame_wait(void);
+#endif
+
+    for (option = 1u; option < CHOICE_COUNT; ++option) types[option] = detect_type(option);
+#ifndef SPRINTER_HOST_TEST
+    frame_wait();
+#endif
+    available = 1u;
+    for (option = 1u; option < CHOICE_COUNT; ++option) {
+        if (types[option] && types[option] == detect_type(option)) available |= 1u << option;
+    }
+    if (!(available & (1u << controller_choice()))) active.controller = INPUT_KEYBOARD;
+}
+
 static void row(uint8_t n, const char *text, uint8_t selected) {
     stage[0] = n+5; stage[1] = 1; stage[2] = selected ? SPRINTER_UI_ATTR_FOCUS : 6;
     strcpy(stage+3, text);
@@ -46,12 +95,13 @@ static void paint(void) {
     spectrum_render_fileui_frame();
     row(0, startup ? "SELECT CONTROLLER" : "SETUP", 0);
     row(2, "Controller", 0);
-    strcpy(stage+64, "< "); strcat(stage+64, labels[draft.controller]); strcat(stage+64, " >");
-    row(3, stage+64, focus == 0);
-    if (draft.controller == INPUT_ISA) {
-        row(5, draft.slot ? "ISA slot          < 2 >" : "ISA slot          < 1 >", focus == 1);
-        row(6, draft.port ? "Controller port   < 2 >" : "Controller port   < 1 >", focus == 2);
+    strcpy(stage+64, available == 1u ? "" : "< ");
+    strcat(stage+64, labels[choice]);
+    if (choice >= INPUT_ISA) {
+        strcat(stage+64, choice & 1u ? " (ISA 1)" : " (ISA 2)");
     }
+    if (available != 1u) strcat(stage+64, " >");
+    row(3, stage+64, focus == 0);
     if (!startup) {
         strcpy(stage+64, "Name  <");
         strcat(stage+64, draft.name);
@@ -87,7 +137,16 @@ void setup_init(void) {
     strcpy(stage, "Invalid settings: Keyboard");
     spectrum_gui_notify(stage, 1);
 }
-void setup_open(void) { draft = active; focus = CONTROLLER; editing = 0; paint(); }
+void setup_open(void)
+{
+    scan_controllers();
+    input_stop();
+    draft = active;
+    choice = controller_choice();
+    focus = CONTROLLER;
+    editing = 0;
+    paint();
+}
 
 /* The name is copied while the Setup page is mapped. Its caller supplies
  * a buffer in always-mapped RAM or in this page. */
@@ -147,15 +206,31 @@ uint8_t setup_key(uint8_t key) __z88dk_fastcall {
     if (key == 0x8a || key == 0x90) return 1;
     if (key == 0x81 || key == 0x82) {
         do { focus = key == 0x81 ? (focus ? focus-1 : CANCEL) : (focus+1)%FIELD_COUNT; }
-        while ((draft.controller != INPUT_ISA && (focus == SLOT || focus == PORT)) ||
-               (startup && focus == NAME));
+        while (startup && focus == NAME);
     } else if (key == '<' || key == '>' || key == 0x83 || key == 0x84) {
-        if (!focus) draft.controller = (draft.controller + ((key == '<' || key == 0x83) ? 3 : 1))%4;
-        else if (focus == 1) draft.slot ^= 1;
-        else if (focus == 2) draft.port ^= 1;
+        if (focus == CONTROLLER) {
+            uint8_t step = (key == '<' || key == 0x83) ? CHOICE_COUNT - 1u : 1u;
+            do { choice = (choice + step) % CHOICE_COUNT; }
+            while (!(available & (1u << choice)));
+        }
     } else if (key == 13 || key == 32) {
         if (focus == CANCEL) return 1;
-        if (startup && focus < NAME) { apply(); return 1; }
+        if (focus == SAVE || focus == APPLY || (startup && focus == CONTROLLER)) {
+            scan_controllers();
+            if (!(available & (1u << choice))) {
+                choice = controller_choice();
+                focus = CONTROLLER;
+                paint();
+                row(14, "Controller disconnected", 0);
+                return 0;
+            }
+            draft.controller = choice < INPUT_ISA ? choice : INPUT_ISA;
+            if (choice >= INPUT_ISA) {
+                draft.slot = (choice - INPUT_ISA) & 1u;
+                draft.port = (choice - INPUT_ISA) >> 1;
+            }
+            if (startup && focus == CONTROLLER) { apply(); return 1; }
+        }
         if (focus == NAME) {
             strcpy(previous_name, draft.name);
             editing = 1u;
@@ -181,7 +256,7 @@ uint8_t input_poll(void) {
     now = frame_counter; elapsed = now-last_frame;
     if (!elapsed) return 0;
     last_frame = now;
-    raw = pad_read(active.controller | ((uint16_t)(active.slot | (active.port<<1))<<8));
+    raw = pad_read(pad_address(controller_choice()));
     buttons = (uint8_t)raw;
     if (!(raw >> 8)) { held = repeat = armed = 0; return 0; }
     if (!armed) { if (!buttons) armed = 1; held = buttons; return 0; }
@@ -202,3 +277,32 @@ uint8_t input_poll(void) {
     if ((pressed & 3) == 1) return 0x84;
     return 0;
 }
+
+#ifndef SPRINTER_HOST_TEST
+extern uint8_t net_active;
+/* Rebuild the status band and turn label from the current association. */
+extern void net_set_turn_label_from_side(void), net_status_idle(void);
+void net_status_refresh(void) {
+    char direct_status[8];
+
+    if (!net_active) {
+        net_status_idle();
+    } else if (net_peer_known) {
+        spectrum_gui_set_connected(2u);
+        if (netchesszx_transport_is_mqtt()) {
+            spectrum_gui_set_status(sprinter_room_status);
+        } else {
+            strcpy(direct_status, netchesszx_local_side_name());
+            spectrum_gui_set_status(direct_status);
+        }
+    } else if (netchesszx_transport_is_mqtt()) {
+        spectrum_gui_set_connected(1u);
+        spectrum_gui_set_status(sprinter_room_status + SPRINTER_SIDE_WIDTH + 1u);
+    } else {
+        spectrum_gui_set_connected(2u);
+        strcpy(direct_status, "WAITING");
+        spectrum_gui_set_status(direct_status);
+    }
+    net_set_turn_label_from_side();
+}
+#endif

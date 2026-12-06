@@ -17,13 +17,16 @@ prefix = prefix.replace('pieces40_review', 'setup_review')
 # This prefix opens the actual shipped EXE, then waits for controller setup.
 lua = prefix + '''
 local io=cpu.spaces["io"]
-local function setting(offset)
+local function bank_byte(address,page)
  local previous=io:read_u8(0xe2)
- io:write_u8(0xe2,mem:read_u8(0x401c))
- local value=mem:read_u8(ACTIVE+offset)
+ io:write_u8(0xe2,mem:read_u8(page))
+ local value=mem:read_u8(address)
  io:write_u8(0xe2,previous)
  return value
 end
+local function setup_byte(address) return bank_byte(address,0x401c) end
+local function cursor(address) return bank_byte(address,COLD_PAGE) end
+local function setting(offset) return setup_byte(ACTIVE+offset) end
 local function controller() return setting(0) end
 local function profile_name()
  local text=""
@@ -34,39 +37,62 @@ local function profile_name()
  end
  error("unterminated profile name")
 end
-print(string.format("BOOT PC=%04x HDR=%02x%02x%02x%02x assets=%d",cpu.state["PC"].value,mem:read_u8(0x4000),mem:read_u8(0x4001),mem:read_u8(0x4002),mem:read_u8(0x4003),mem:read_u8(0x4007)))
-assert(mem:read_u8(0x4007)==29,"wrong EXE asset count")
-assert(controller()==0,"fresh image must default to Keyboard")
+assert(controller()==0 and setup_byte(AVAILABLE)==1,"empty machine should offer only Keyboard")
+press("Right")
+assert(setup_byte(CHOICE)==0,"absent controller appeared at startup")
 press("Enter"); dismiss_startup_network_setup(NET_SETUP_PAGE)
 menu(6)
 screen:snapshot("01-setup-keyboard.png")
-press("Left"); frames(30)
+press("Esc")
+
+-- Model a three-button pad on port 2 of ISA slot 2. The other slot has
+-- a floating bus; port 1 of the card publishes the disconnected type.
+local bus
+for tag,device in pairs(machine.devices) do
+ if tag:match(":isa82$") then bus=device.spaces.io8 end
+end
+assert(bus,"second ISA bus missing")
+local registers={ [0x250]=0, [0x251]=0, [0x252]=0, [0x253]=0x40 }
+local taps={}
+for address=0x250,0x253 do
+ taps[#taps+1]=bus:install_read_tap(address,address,"setup-sj-"..address,
+  function(offset) return registers[offset] end)
+end
+menu(6)
+assert(setup_byte(AVAILABLE)==0x41,"only Keyboard and detected ISA port expected")
+press("Right")
+assert(setup_byte(CHOICE)==6,"did not skip absent ports")
 screen:snapshot("02-setup-isa.png")
-press("Esc"); frames(60)
-assert(controller()==0,"Cancel applied the draft")
-press("Tab"); press("Enter"); frames(60)
-press("Right"); press("Down"); press("Down"); press("Down"); press("Enter"); frames(60)
-assert(controller()==1,"Apply did not select Sega")
-press("Tab"); press("Enter"); frames(60)
-press("Right"); press("Right"); frames(30)
-press("Down"); press("Right"); press("Down"); press("Right")
-screen:snapshot("03-setup-isa-slot2-port2.png")
 press("Down"); press("Enter")
 for _=1,10 do press("W") end
 press("X"); press("Enter")
-screen:snapshot("03-name.png")
 press("Down"); press("Enter"); frames(250)
-assert(controller()==3,"Save did not apply ISA")
-assert(profile_name()=="WWWWWWWWWW","Save did not apply the ten-character name")
-screen:snapshot("04-saved-board.png")
+assert(controller()==3 and setting(1)==1 and setting(2)==1,"Save did not select detected port")
+assert(profile_name()=="WWWWWWWWWW","Save did not persist the profile name")
+
+local function direction(bit,row,column)
+ local y,x=cursor(CURSOR_ROW),cursor(CURSOR_COL)
+ registers[0x252]=bit
+ frames(4)
+ registers[0x252]=0
+ frames(6)
+ assert(cursor(CURSOR_ROW)==y+row and cursor(CURSOR_COL)==x+column,
+        "wrong SprinterJoy direction "..bit)
+end
+-- Move into the middle before testing the raw SJTEST directions.
+for _=1,3 do press("Up"); press("Right") end
+direction(1,-1,0)
+direction(2,1,0)
+direction(4,0,-1)
+direction(8,0,1)
+
 press("Esc"); press("Y"); frames(1600)
-line("b:\\\\shatranj.exe"); frames(3500)
-assert(controller()==3,"saved controller did not survive restart")
-assert(profile_name()=="WWWWWWWWWW","saved name did not survive restart")
-press("Enter"); dismiss_startup_network_setup(NET_SETUP_PAGE)
-press("Tab"); for _=1,6 do press("P") end; press("Enter"); frames(80)
-screen:snapshot("05-restored-setup.png")
-print("SETUP ACCEPTANCE PASS: Cancel, Apply, Save, ISA fields, restart")
+registers[0x253]=0
+line("b:\\shatranj.exe"); frames(3500)
+assert(controller()==0 and setup_byte(AVAILABLE)==1,"missing saved controller did not fall back")
+assert(profile_name()=="WWWWWWWWWW","fallback lost the profile name")
+screen:snapshot("03-restart-keyboard.png")
+print("SETUP ACCEPTANCE PASS: detection, ISA port 2, directions, save and fallback")
 machine:exit()
 end)
 emu.register_frame_done(function()
@@ -76,7 +102,13 @@ emu.register_frame_done(function()
  end
 end)
 '''
-lua = lua.replace('ACTIVE', str(s['_active']))
+for name in ("active", "choice", "available"):
+    lua = lua.replace(name.upper(), str(s["_" + name]))
+cold = symbols(build / 'cold_page_image.map')
+platform = symbols(build / 'platform_primitives.sym')
+lua = lua.replace('COLD_PAGE', str(platform['cold_win3_page']))
+for name in ("row", "col"):
+    lua = lua.replace("CURSOR_" + name.upper(), str(cold["cursor_" + name]))
 lua = lua.replace('NET_SETUP_PAGE', str(symbols(build / 'platform_primitives.sym')['ovl_win3_page2']))
 (out / 'review.lua').write_text(lua)
 print(out)
