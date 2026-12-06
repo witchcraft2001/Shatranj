@@ -753,16 +753,7 @@ static void chat_stop_clear(void) {
 
 #define CHAT_OPEN_KEY 0x0du   /* ENTER, im2_s1.asm's key_poll */
 
-/* --- exit and disconnect confirmation ---------------------------------
- *
- * ZX/Next have no exit at all (hard reset only) -- this is Sprinter-only,
- * modelled on app.c's own confirm_action Y/N pattern (a persistent
- * error-severity notice, 'y'/'n' answer it, everything else while it is
- * pending is swallowed) rather than on anything ZX/Next actually do.
- * KEY_CANCEL matches FILEUI_CLOSE_KEY's own value (im2_s1.asm's key_poll,
- * ESC) -- named separately here since this file's ESC handling is no
- * longer only about the file browser.
- */
+/* Sprinter confirmations consume input ahead of the menus and board. */
 #define KEY_CANCEL 0x8au
 
 /* How many queued keys one frame may dispatch (the frame loop's own
@@ -773,6 +764,7 @@ static void chat_stop_clear(void) {
 #define KEY_BURST_MAX 4u
 
 uint8_t confirm_action;
+uint8_t sprinter_draw_prompt;
 
 /* PRELOAD installs these gateways in the always-mapped HDR tail. */
 extern void HDR_BOOT_BEGIN(void), HDR_BOOT_STEP(void), HDR_BOOT_FINISH(void);
@@ -1020,19 +1012,17 @@ void main(void) {
             key_poll();
             if (!key_code) {
                 key_code = input_poll();
-                if ((confirm_action || restore_prompt_pending) && key_code == KEY_SELECT) key_code = 'y';
+                if (restore_prompt_pending && key_code == KEY_SELECT) key_code = 'y';
             }
             key = key_code;
             pad_cancel = key == SPRINTER_PAD_CANCEL;
             if (pad_cancel) {
                 key = KEY_CANCEL;
-                if (confirm_action || restore_prompt_pending) key = 'n';
+                if (restore_prompt_pending) key = 'n';
                 key_code = key;
             }
             if (key != 0u) {
-                if (confirm_action) {
-                    /* Consume all keys while confirming. A repeated Esc
-                       must not cancel a prompt opened by the same key. */
+                if (confirm_action | sprinter_draw_prompt) {
                     key_code = 0u;
                     confirm_key(key);
                 } else if (restore_prompt_pending) {
@@ -1263,7 +1253,7 @@ void main(void) {
         if (net_active) {
             net_retry_tick();
         }
-        if (confirm_action) {
+        if (confirm_action | sprinter_draw_prompt) {
             confirm_key(0u);
         }
         /* Delay new disk calls during a burst of input, including tab navigation. */

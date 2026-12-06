@@ -188,6 +188,7 @@ COLD_RESIDENT_SYMBOLS = [
     # COLD_THUNK_SYMBOLS, the opposite direction of this bridge).
     "net_apply_pending_local_move",
     "sprinter_decision_frame",
+    "sprinter_draw_prompt",
     # --- S8 step 8a (MQTT relief pass): src/sprinter/transport/unet_link.c
     # moved to WIN1 resident (see Makefile's SPRINTER_NET_FRAME_C_SRC
     # comment); session_sprinter.c (this cold page) reaches its link.h

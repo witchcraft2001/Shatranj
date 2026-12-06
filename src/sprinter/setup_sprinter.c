@@ -209,7 +209,8 @@ uint8_t setup_key(uint8_t key) __z88dk_fastcall {
         while (startup && focus == NAME);
     } else if (key == '<' || key == '>' || key == 0x83 || key == 0x84) {
         if (focus == CONTROLLER) {
-            uint8_t step = (key == '<' || key == 0x83) ? CHOICE_COUNT - 1u : 1u;
+            uint8_t step = 1u;
+            if (key == '<' || key == 0x83) step = CHOICE_COUNT - 1u;
             do { choice = (choice + step) % CHOICE_COUNT; }
             while (!(available & (1u << choice)));
         }

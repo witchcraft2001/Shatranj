@@ -14,6 +14,7 @@
 extern unsigned char net_active;
 extern void frame_wait(void), exit_stand(void), input_stop(void);
 extern void handle_menu_action(unsigned char);
+extern void net_control_key(unsigned char);
 
 
 static void recovery_flush(char *text)
@@ -60,12 +61,55 @@ static void exit_now(void) {
     exit_stand();          /* does not return */
 }
 
-void confirm_key(uint8_t key) __z88dk_fastcall
+static void paint_prompt(const char *prompt)
 {
     char *text = (char *)NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR;
     const char *notice = (const char *)NETCHESSZX_LOWRAM_INPUT_HISTORY_END;
+
+    /* Refresh only when focus changes or a network event replaced the notice. */
+    if (strcmp(notice, prompt) != 0) {
+        strcpy(text, prompt);
+        spectrum_gui_notify(text, 1u);
+    }
+}
+
+static uint8_t confirm_choice(uint8_t key, uint8_t *choice, uint8_t draw)
+{
+    if (key == 0x83u || key == 0x81u) *choice = SPRINTER_DRAW_YES;
+    if (key == 0x84u || key == 0x82u) *choice = SPRINTER_DRAW_NO;
+    if (key == 0x8au) return 'n';
+    if (key == 13u || key == 32u) return *choice == SPRINTER_DRAW_YES ? 'y' : 'n';
+    if (key == 'y' || key == 'Y' || key == 'n' || key == 'N') return key;
+    if (draw) {
+        paint_prompt(*choice == SPRINTER_DRAW_YES ?
+                     "Draw offer? [Yes] No (Y/N)" : "Draw offer? Yes [No] (Y/N)");
+    } else {
+        paint_prompt(*choice == SPRINTER_DRAW_YES ?
+                     "Exit to DSS? [Yes] No (Y/N)" : "Exit to DSS? Yes [No] (Y/N)");
+    }
+    return 0u;
+}
+
+void confirm_key(uint8_t key) __z88dk_fastcall
+{
+    static uint8_t exit_choice;
+    char *text = (char *)NETCHESSZX_LOWRAM_OVERLAY_SCRATCH_ADDR;
     uint8_t action = confirm_action;
 
+    if (!action) {
+        if (sprinter_draw_prompt) {
+            key = confirm_choice(key, &sprinter_draw_prompt, 1u);
+            if (key) net_control_key(key);
+        }
+        return;
+    }
+    if (action == SPRINTER_CONFIRM_EXIT) {
+        key = confirm_choice(key, &exit_choice, 0u);
+        if (!key) return;
+        exit_choice = SPRINTER_DRAW_NO;
+    } else if (key == 32u) {
+        key = 'y';
+    }
     if (action == SPRINTER_CONFIRM_DISCONNECT && !net_active) {
         confirm_action = 0u;
         return;
@@ -88,7 +132,7 @@ void confirm_key(uint8_t key) __z88dk_fastcall
             spectrum_fileui_rerender();
         }
     } else if (key == 'n' || key == 'N' ||
-               (key == 0x8au && action >= SPRINTER_CONFIRM_OVERWRITE)) {
+               key == 0x8au) {
         confirm_action = 0u;
         if (action == SPRINTER_CONFIRM_RESUME) sprinter_resume_state = SPRINTER_RESUME_DECLINED;
         if (action == SPRINTER_CONFIRM_RESUME_WAIT) sprinter_resume_state = SPRINTER_RESUME_CANCEL_REQUEST;
@@ -97,16 +141,11 @@ void confirm_key(uint8_t key) __z88dk_fastcall
     } else {
         const char *prompt;
 
-        if (action == SPRINTER_CONFIRM_EXIT) prompt = "Exit to DSS? Y/N";
-        else if (action == SPRINTER_CONFIRM_DISCONNECT) prompt = "Disconnect? Y/N";
+        if (action == SPRINTER_CONFIRM_DISCONNECT) prompt = "Disconnect? Y/N";
         else if (action == SPRINTER_CONFIRM_RESUME) prompt = "Resume last game? Y/N";
         else if (action == SPRINTER_CONFIRM_RESUME_WAIT) prompt = "Waiting for peer. N cancels";
         else if (action == SPRINTER_CONFIRM_ERASE) prompt = "Erase save? Y/N";
         else prompt = "Overwrite save? Y/N";
-        /* Network events can replace the notice while a prompt is active. */
-        if (strcmp(notice, prompt) != 0) {
-            strcpy(text, prompt);
-            spectrum_gui_notify(text, 1u);
-        }
+        paint_prompt(prompt);
     }
 }

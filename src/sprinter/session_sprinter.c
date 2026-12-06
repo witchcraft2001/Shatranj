@@ -71,6 +71,7 @@
 #include "sprinter/game_stats_sprinter.h"
 #include "sprinter/recovery.h"
 #include "sprinter/identity.h"
+#include "sprinter/setup_sprinter.h"
 #include "spectrum/restore/restore.h"
 #include "spectrum/fileui/fileui.h"
 
@@ -818,6 +819,7 @@ extern uint16_t net_parse_u16(const char *text);
 static void control_pending_clear(void) {
     control_pending = CONTROL_PENDING_NONE;
     control_retry_count = 0u;
+    sprinter_draw_prompt = 0u;
 }
 
 /* Shared by local RESET, accepted peer RESET and a new hot-seat game. */
@@ -1022,8 +1024,14 @@ static void cancel_remote_control(uint8_t reset) {
     if (matched) {
         accepted = 0u;
         control_pending_clear();
-        if (!reset && decision_expired()) draw_agreed = DRAW_DECLINED;
-        notify_info("Request cancelled");
+        if (reset) {
+            notify_info("Request cancelled");
+        } else if (decision_expired()) {
+            draw_agreed = DRAW_DECLINED;
+            spectrum_gui_notify_persistent("Draw offer expired");
+        } else {
+            spectrum_gui_notify_persistent("Draw offer withdrawn");
+        }
     }
     if (reset) {
         sent = accepted ? netchesszx_session_send_ack_reset()
@@ -1795,7 +1803,7 @@ static void net_handle_event(unsigned char event, const char *payload,
         } else {
             control_pending = CONTROL_PENDING_DRAW_INCOMING;
             sprinter_decision_frame = frame_ticks;
-            notify_info("Opponent offers a draw: Y/N");
+            sprinter_draw_prompt = SPRINTER_DRAW_NO;
         }
     } else if (event == NETCHESSZX_SESSION_EVENT_ACK_DRAW) {
         if (withdrawal == CONTROL_PENDING_DRAW_SENT ||

@@ -3179,6 +3179,7 @@ sprinter-setup-mame: sprinter-smoke-image
 	$(PYTHON) tools/test_sprinter_setup_mame.py
 	bash tools/run_sprinter_render_mame.sh setup-mame
 	@rg -q 'SETUP ACCEPTANCE PASS' $(SPRINTER_BUILD_DIR)/setup-mame/run.log
+	@rg -q 'EXIT CONFIRMATION PASS' $(SPRINTER_BUILD_DIR)/setup-mame/run.log
 
 .PHONY: sprinter-snapshot-mame
 sprinter-snapshot-mame: sprinter-smoke-image
@@ -3189,6 +3190,7 @@ sprinter-snapshot-mame: sprinter-smoke-image
 	rg -q 'FILE ACCEPTANCE PASS' $(SPRINTER_BUILD_DIR)/snapshot-mame/run.log
 	rg -q 'DECISION ACCEPTANCE PASS' $(SPRINTER_BUILD_DIR)/snapshot-mame/run.log
 	rg -q 'CAPTURE DISPLAY PASS' $(SPRINTER_BUILD_DIR)/snapshot-mame/run.log
+	rg -q 'DRAW CONFIRMATION PASS' $(SPRINTER_BUILD_DIR)/snapshot-mame/run.log
 
 .PHONY: sprinter-recovery-mame
 sprinter-recovery-mame: sprinter-smoke-image

@@ -63,6 +63,7 @@ addresses = {
     "PENDING_MOVE": resident["_pending_local_move"],
     "TAKEBACK_PLY": cold["_takeback_pending_ply"],
     "CONTROL_STATE": cold["_control_pending"],
+    "DRAW_PROMPT": resident["_sprinter_draw_prompt"],
     "STJ_IO": resident["_sprinter_stj_io"],
     "STJ_PENDING": resident["_sprinter_stj_pending"],
     "SEND": resident["_spectrum_net_send_text"],
@@ -565,12 +566,25 @@ assert(mem:read_u16(PLY)==0 and board(6,4)=="P" and bank_read(stats_page,STATS,t
        "crossed takeback ACK did not roll back exactly once")
 
 assert(restart_event(DRAW,"DRAW")=="--","early draw reply")
+local function draw_notice()
+ return read_text(NOTICE,28):match("^[^%z]*")
+end
+frames(300)
+assert(draw_notice()=="Draw offer? Yes [No] (Y/N)","draw prompt disappeared before the decision deadline")
+press("Left")
+assert(draw_notice()=="Draw offer? [Yes] No (Y/N)","Left did not select Yes")
+assert(restart_event(DRAW,"DRAW")=="--" and mem:read_u8(DRAW_PROMPT)==2,
+       "duplicate offer reset the selected answer")
+screen:snapshot("shatranj-sprinter-draw-confirmation.png")
 restart_event(CANCEL_DRAW,"CANCEL DRAW")
-assert(sent_text()=="NACK DRAW","received draw cancellation was not confirmed")
+assert(sent_text()=="NACK DRAW" and mem:read_u8(DRAW_PROMPT)==0,"received draw cancellation was not confirmed")
 assert(restart_event(DRAW,"DRAW")=="--" and bank_read(cold_bank,CONTROL_STATE)~=0,
        "a fresh draw offer was rejected after an explicit withdrawal")
+assert(mem:read_u8(DRAW_PROMPT)==1,"new draw offer reused old focus")
 decision_tick(3000)
-assert(sent_text()=="NACK DRAW","expired draw prompt not rejected")
+assert(sent_text()=="NACK DRAW" and mem:read_u8(DRAW_PROMPT)==0,"expired draw prompt not rejected")
+frames(300)
+assert(draw_notice()=="Draw offer expired","draw expiry notice disappeared")
 restart_event(DRAW,"DRAW")
 assert(sent_text()=="NACK DRAW","duplicate draw reopened an expired prompt")
 restart_event(CANCEL_TAKEBACK,"CANCEL TAKEBACK 1")
@@ -618,6 +632,20 @@ press("Esc"); frames(130)
 assert(mem:read_u8(MODAL)==0 and mem:read_u16(PLY)==7 and board(6,3)=="B",
        "closing network statistics did not recover the final board")
 print("CAPTURE DISPLAY PASS: queen and pawns, local win and final board")
+
+restart_event(RESET,"RESET")
+press("Y"); frames(40)
+assert(mem:read_u8(PLY)==0 and mem:read_u8(GAME_OVER)==0,"could not start draw reply fixture")
+restart_event(DRAW,"DRAW")
+press("Enter")
+assert(sent_text()=="NACK DRAW" and mem:read_u8(DRAW_PROMPT)==0 and mem:read_u8(GAME_OVER)==0,
+       "Enter on No did not decline the offer")
+local_move(1,"e2e4")
+restart_event(DRAW,"DRAW")
+press("Left"); press("Space")
+assert(sent_text()=="ACK DRAW" and mem:read_u8(DRAW_PROMPT)==0 and mem:read_u8(GAME_OVER)==3,
+       "Space on Yes did not agree to the draw")
+print("DRAW CONFIRMATION PASS: persistent prompt, focus and both replies")
 machine:exit()
 end)
 emu.register_frame_done(function()

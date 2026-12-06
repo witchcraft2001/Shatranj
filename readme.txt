@@ -150,6 +150,11 @@ In network play, you have 60 seconds to answer a draw, takeback, reset
 or load request. Press N to withdraw your own request while waiting
 for an answer. After a load is accepted, wait for the transfer to finish.
 
+A draw offer stays on screen while it is pending. For a draw or an exit
+to DSS, choose Yes or No with the arrows or joystick. Press Enter, Space
+or the controller select button to confirm. Y and N also work.
+The notice records when a draw offer expires or is withdrawn.
+
 After the game
 --------------
 Press S after checkmate, stalemate, an agreed draw or resignation to

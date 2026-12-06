@@ -9,6 +9,10 @@
 #define SPRINTER_CONFIRM_RESUME 5u
 #define SPRINTER_CONFIRM_RESUME_WAIT 6u
 extern uint8_t confirm_action;
+/* Incoming draw and its focused answer: zero when no offer is pending. */
+#define SPRINTER_DRAW_NO 1u
+#define SPRINTER_DRAW_YES 2u
+extern uint8_t sprinter_draw_prompt;
 void confirm_key(uint8_t key) __z88dk_fastcall;
 void setup_init(void);
 void setup_startup(void);
