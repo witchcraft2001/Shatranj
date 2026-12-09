@@ -22,6 +22,13 @@
 
 LD_ADDR            EQU #8100
 LOADER_SP          EQU #BFF0
+LOADER_INVALID     EQU #FF
+LOADER_SHORT_READ  EQU #FE
+
+        MACRO LOADER_STAGE message?
+        ld hl,message?
+        ld (l_stage),hl
+        ENDM
 
         ORG     LD_ADDR
 LOADER_START:
@@ -31,16 +38,16 @@ LOADER_START:
 
         ; Save video mode/screen and WIN1/WIN3 pages before anything else
         ; can disturb them (port.md section 3.2 step 1).
-        ld      c,DSS_GETVMOD
-        rst     RST_DSS
-        jp      c,l_fail
-        ld      (l_saved_mode),a
-        ld      a,b
-        ld      (l_saved_screen),a
         in      a,(WIN1_PORT)
         ld      (l_saved_win1),a
         in      a,(WIN3_PORT)
         ld      (l_saved_win3),a
+        ld      c,DSS_GETVMOD
+        rst     RST_DSS
+        jp      c,l_fail_code
+        ld      (l_saved_mode),a
+        ld      a,b
+        ld      (l_saved_screen),a
 
         ; Always announce loading on a text screen before any asset I/O.
         ; Keep an existing DSS text screen and its palette/buffer selection.
@@ -54,7 +61,7 @@ LOADER_START:
         pop af
         ld c,DSS_SETVMOD
         rst RST_DSS
-        jp c,l_fail
+        jp c,l_fail_code
 .banner:
         ld hl,l_banner
         ld c,DSS_PCHARS
@@ -62,13 +69,21 @@ LOADER_START:
 
         ; Step 2: read and validate the 32-byte STM1 manifest, which
         ; immediately follows this loader body in the file.
+        LOADER_STAGE l_msg_manifest
         ld      hl,l_manifest
         ld      de,MANIFEST_SIZE
         call    l_read_exact
-        jp      c,l_fail
+        jp      c,l_fail_code
         ld      hl,l_manifest
         call    manifest_validate
         jp      c,l_fail
+        ld      a,e
+        cp      RECOVERY_ASSET_INDEX+1
+        jp      nz,l_fail
+        ld      a,b
+        sub     e
+        cp      2
+        jp      nz,l_fail
         ld      a,b                     ; B = validated total page_count
         ld      (l_page_count),a
         ld      a,e                     ; E = validated asset page count
@@ -83,26 +98,27 @@ LOADER_START:
 
         ; Step 3: one GETMEM allocation for every resident page; physical
         ; pages resolved via BIOS GetMemBlkPages (port.md sections 3.1/3.2).
+        LOADER_STAGE l_msg_memory
         ld      a,(l_page_count)
         ld      b,a
+l_getmem_call:
         ld      c,DSS_GETMEM
         rst     RST_DSS
-        jp      c,l_fail
+        jp      c,l_fail_code
         ld      (l_block_handle),a
         ld      a,1
         ld      (l_block_allocated),a
+        LOADER_STAGE l_msg_pages
         ld      a,(l_block_handle)
         ld      hl,l_physical_pages
         ld      c,BIOS_GETMEMBLKPAGES
         rst     RST_BIOS
-        jp      c,l_fail
+        jp      c,l_fail_code
 
         ; The appended startup assets retain all existing HDR indices.
         ; Read them first via Move_FP, then return to the resident payload.
         ; The STM1 v2 format and physical page order are unchanged.
-        ld a,(l_asset_pages)
-        cp RECOVERY_ASSET_INDEX+1
-        jp nz,l_fail
+        LOADER_STAGE l_msg_seek_boot
         ld a,(l_page_count)
         sub BOOT_ASSET_PAGES+2
         ld (l_main_pages),a
@@ -125,10 +141,11 @@ LOADER_START:
         ld a,(l_file_handle)
         ld bc,#0115
         rst RST_DSS
-        jp c,l_fail
+        jp c,l_fail_code
+        LOADER_STAGE l_msg_boot_assets
 .boot_pages:
         call l_read_page
-        jp c,l_fail
+        jp c,l_fail_code
         ld hl,l_page_index
         inc (hl)
         ld a,(l_page_count)
@@ -136,11 +153,12 @@ LOADER_START:
         jr nz,.boot_pages
         call l_map_boot
         call #C00C                  ; black both palettes before SetVMod
+        LOADER_STAGE l_msg_video
         ld a,DSS_VMOD_G320
         ld b,0
         ld c,DSS_SETVMOD
         rst RST_DSS
-        jp c,l_fail
+        jp c,l_fail_code
         call l_map_boot
         ld a,(l_main_pages)
         inc a
@@ -153,20 +171,22 @@ LOADER_START:
         call #C000                  ; blit and fade in, progress starts empty
         ld a,1
         ld (l_splash_started),a
+        LOADER_STAGE l_msg_seek_game
         ld ix,512+LOADER_SIZE+MANIFEST_SIZE
         ld hl,0
         ld a,(l_file_handle)
         ld bc,#0015
         rst RST_DSS
-        jp c,l_fail
+        jp c,l_fail_code
 
         ; Stream the remaining resident and ordinary assets, counting only
         ; successfully completed exact reads. Startup pages are already loaded.
+        LOADER_STAGE l_msg_game_data
         xor     a
         ld      (l_page_index),a
 .page_loop:
         call l_read_page
-        jp c,l_fail
+        jp c,l_fail_code
         call l_map_boot
         call #C003                  ; one real page completed
 
@@ -306,9 +326,12 @@ l_read_exact:
         or      a
         sbc     hl,de
         ret     z
+        ld      a,LOADER_SHORT_READ
         scf
         ret
 
+l_fail_code:
+        ld (l_error),a
 l_fail:
         ei
         ld a,(l_splash_started)
@@ -317,9 +340,14 @@ l_fail:
         call l_map_boot
         call #C00F                  ; restore CBL on failed payload reads too
 .no_splash_clock:
-        ld      a,(l_saved_screen)
-        ld      b,a
+        ; Show diagnostics on the original console, or temporarily use
+        ; a text mode if the caller launched from a graphics screen.
         ld      a,(l_saved_mode)
+        bit     7,a
+        jr      z,.text
+        ld      a,DSS_VMOD_T80
+.text:  ld      hl,l_saved_screen
+        ld      b,(hl)
         ld      c,DSS_SETVMOD
         rst     RST_DSS
         ld      a,(l_saved_win1)
@@ -348,21 +376,81 @@ l_fail:
         rst     RST_DSS
 .no_block:
         ld      hl,l_fail_msg
-        ld      c,DSS_PCHARS
+        call    l_print
+        ld      hl,(l_stage)
+        call    l_print
+        ld      a,(l_error)
+        cp      LOADER_INVALID
+        jr      z,l_fail_wait
+        ld      hl,l_short_msg
+        cp      LOADER_SHORT_READ
+        jr      z,.print_detail
+        ld      hl,l_code_digits
+        push    af
+        rrca
+        rrca
+        rrca
+        rrca
+        call    l_put_hex
+        pop     af
+        call    l_put_hex
+        ld      hl,l_code_msg
+.print_detail:
+        call    l_print
+l_fail_wait:
+        ld      hl,l_wait_msg
+        call    l_print
+        ld      b,DSS_WAITKEY
+        ld      c,DSS_K_CLEAR
         rst     RST_DSS
+        ld      a,(l_saved_mode)
+        bit     7,a
+        jr      z,.exit
+        ld      hl,l_saved_screen
+        ld      b,(hl)
+        ld      c,DSS_SETVMOD
+        rst     RST_DSS
+.exit:
         ld      b,1
         ld      c,DSS_EXIT
         rst     RST_DSS
+
+l_print:
+        ld      c,DSS_PCHARS
+        rst     RST_DSS
+        ret
+
+l_put_hex:
+        and     #0F
+        add     a,'0'
+        cp      '9'+1
+        jr      c,.digit
+        add     a,'A'-'9'-1
+.digit: ld      (hl),a
+        inc     hl
+        ret
 
 l_boot_gate:
         INCBIN "../../build/sprinter/boot_gate.bin"
 l_boot_gate_end:
 l_banner: DB "Shatranj is loading...",13,10,0
-l_fail_msg: DB 13,10,"Sprinter S1 loader: boot failed.",13,10,0
+l_fail_msg: DB 13,10,"Shatranj could not start: ",0
+l_msg_video: DB "Video mode",0
+l_msg_manifest: DB "EXE manifest",0
+l_msg_memory: DB "Allocate RAM pages",0
+l_msg_pages: DB "BIOS RAM page list",0
+l_msg_seek_boot: DB "Seek to splash data",0
+l_msg_boot_assets: DB "Read splash data",0
+l_msg_seek_game: DB "Seek to game data",0
+l_msg_game_data: DB "Read game data",0
+l_short_msg: DB " (short read)",0
+l_code_msg: DB " (error #"
+l_code_digits: DB "00)",0
+l_wait_msg: DB 13,10,"Press any key to return to DSS.",13,10,0
 l_hdr_magic: DB "SHS1"
 
 l_file_handle:     DB #FF
-l_saved_mode:       DB 0
+l_saved_mode:       DB DSS_VMOD_T80
 l_saved_screen:     DB 0
 l_saved_win1:       DB 0
 l_saved_win3:       DB 0
@@ -375,6 +463,8 @@ l_page_index:       DB 0
 l_last_page_index:  DB 0
 l_main_pages:       DB 0
 l_splash_started:   DB 0
+l_stage:            DW l_msg_video
+l_error:            DB LOADER_INVALID
 l_expected:         DW 0
 l_manifest:         DS MANIFEST_SIZE, 0
 ; BIOS GetMemBlkPages documents a 256-byte buffer (FUNC_RAM_ROM_DRV.ASM):

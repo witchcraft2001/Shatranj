@@ -319,6 +319,7 @@ extern void net_retry_tick(void);
 extern void handle_menu_action(unsigned char action);
 extern void net_control_key(unsigned char key);
 extern void net_set_turn_label_from_side(void);
+extern uint8_t side_to_move;
 /* S9 About (second MAME round): the whole post-About screen rebuild, one
    call -- see about_close below for why it is over there and not here. */
 extern void about_restore_screen(void);
@@ -430,20 +431,23 @@ void net_status_idle(void) {
     spectrum_gui_set_status("HOT SEAT");
 }
 
-/* Repeated at every "a move just landed" site (7 of them across S8 steps
-   3/5/6) -- one shared call instead of the same three-line ternary each
-   time. */
+/* Refresh when the session, side to move or game result changes. */
 void net_set_turn_label_from_side(void) {
-    if (game_over) {
-        spectrum_gui_set_turn_label(SPECTRUM_GUI_TURN_CLEAR);
-    } else if (!net_active) {
-        spectrum_gui_set_turn_label(side_to_move);
-    } else if (!net_peer_known) {
-        spectrum_gui_set_turn_label(SPECTRUM_GUI_TURN_CLEAR);
-    } else {
-        spectrum_gui_set_turn_label(side_to_move == netchesszx_local_color
-            ? SPRINTER_TURN_YOURS : SPRINTER_TURN_OPPONENT);
+    uint8_t mode = SPECTRUM_GUI_TURN_CLEAR;
+
+    if (!game_over) {
+        if (!net_active) {
+            mode = side_to_move;
+        } else if (net_peer_known) {
+            /* Keep the comparison byte-wide. sccz80's generated word
+               equality included the castle-rights byte after side_to_move. */
+            mode = SPRINTER_TURN_OPPONENT;
+            if (!(uint8_t)(side_to_move ^ netchesszx_local_color)) {
+                mode = SPRINTER_TURN_YOURS;
+            }
+        }
     }
+    spectrum_gui_set_turn_label(mode);
 }
 
 static unsigned char net_send_move_wire(uint16_t ply, const char *move) {

@@ -56,6 +56,8 @@ addresses = {
     "FRAME_TICKS": platform["frame_ticks"],
     "SEND_BUSY": resident["_net_send_busy"],
     "NET_STATUS": resident["_net_status_refresh"],
+    "NET_SESSION_BEGIN": resident["_net_session_begin"],
+    "TURN_LABEL_MODE": symbols(build / "stj_image.map")["_spectrum_render_turn_label@mode"],
     "MODAL": resident["_about_screen"],
     "STATS_RESULT": recovery["_result"],
     "GAME_OVER": resident["_game_over"],
@@ -646,6 +648,43 @@ press("Left"); press("Space")
 assert(sent_text()=="ACK DRAW" and mem:read_u8(DRAW_PROMPT)==0 and mem:read_u8(GAME_OVER)==3,
        "Space on Yes did not agree to the draw")
 print("DRAW CONFIRMATION PASS: persistent prompt, focus and both replies")
+
+-- The actual renderer must receive opposite labels for the two peers.
+-- Board reset leaves the neighbouring castle-rights byte nonzero.
+local function turn_label(expected,context)
+ local actual=bank_read(mem:read_u8(0x4023),TURN_LABEL_MODE)
+ assert(actual==expected, context..": expected mode "..expected..", got "..actual)
+end
+mem:write_u8(TRANSPORT,0)
+mem:write_u8(HOST_COLOR,0)
+for seat=0,1 do
+ mem:write_u8(ROLE,seat)
+ mem:write_u8(LOCAL_COLOR,seat)
+ invoke(NET_SESSION_BEGIN,{},"")
+ turn_label(seat==0 and 5 or 6,"Direct start, seat "..seat)
+ frames(8)
+ screen:snapshot(string.format("direct-seat-%d-start.png",seat))
+ if seat==0 then local_move(1,"e2e4")
+ else remote_move(1,"e2e4") end
+ turn_label(seat==0 and 6 or 5,"Direct after e2e4, seat "..seat)
+ frames(8)
+ screen:snapshot(string.format("direct-seat-%d-after-e2e4.png",seat))
+ if seat==0 then remote_move(2,"e7e5")
+ else local_move(2,"e7e5") end
+ turn_label(seat==0 and 5 or 6,"Direct after e7e5, seat "..seat)
+ if seat==0 then
+  for i=1,#WHITE_SNAPSHOT do mem:write_u8(RESTORE_WIRE+i-1,WHITE_SNAPSHOT:byte(i)) end
+  mem:write_u8(RESTORE_STATE,2)
+  event(RA,"RA")
+ else
+  mem:write_u8(RESTORE_STATE,4)
+  event(RS,"RS00 "..WHITE_SNAPSHOT:sub(1,30))
+  assert(event(RS,"RS01 "..WHITE_SNAPSHOT:sub(31))=="RA","Direct restore was not confirmed")
+ end
+ assert(mem:read_u16(PLY)==1,"Direct restore did not return to the saved ply")
+ turn_label(seat==0 and 6 or 5,"Direct after restoring e2e4, seat "..seat)
+end
+print("DIRECT TURN LABEL PASS: both seats at start, after both moves and after restore")
 machine:exit()
 end)
 emu.register_frame_done(function()

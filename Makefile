@@ -3191,6 +3191,7 @@ sprinter-snapshot-mame: sprinter-smoke-image
 	rg -q 'DECISION ACCEPTANCE PASS' $(SPRINTER_BUILD_DIR)/snapshot-mame/run.log
 	rg -q 'CAPTURE DISPLAY PASS' $(SPRINTER_BUILD_DIR)/snapshot-mame/run.log
 	rg -q 'DRAW CONFIRMATION PASS' $(SPRINTER_BUILD_DIR)/snapshot-mame/run.log
+	rg -q 'DIRECT TURN LABEL PASS' $(SPRINTER_BUILD_DIR)/snapshot-mame/run.log
 
 .PHONY: sprinter-recovery-mame
 sprinter-recovery-mame: sprinter-smoke-image
@@ -3213,6 +3214,7 @@ sprinter-loading-mame: sprinter-smoke-image $(SPRINTER_BUILD_DIR)/preload_loader
 	$(PYTHON) tools/test_sprinter_loading_mame.py
 	SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy bash tools/run_sprinter_render_mame.sh loading-mame
 	@grep -q 'LOADING ACCEPTANCE PASS' $(SPRINTER_BUILD_DIR)/loading-mame/run.log
+	@grep -q 'LOADING DIAGNOSTICS PASS' $(SPRINTER_BUILD_DIR)/loading-mame/run.log
 
 sprinter-z80-test: $(SPRINTER_BUILD_DIR)/boot_loading.bin
 

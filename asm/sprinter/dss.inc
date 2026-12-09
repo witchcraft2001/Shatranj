@@ -58,6 +58,7 @@ DSS_OPEN_MODE_READ    EQU 1
 DSS_SYSTIME           EQU #21
 DSS_WAITKEY           EQU #30    ; blocks until a key is available, A=ASCII
 DSS_SCANKEY           EQU #31    ; Z=empty, else A=ASCII (non-blocking)
+DSS_K_CLEAR           EQU #35    ; clear pending keys, then call keyboard function B
 DSS_TESTKEY           EQU #37    ; non-consuming peek at the head
 DSS_SETWIN1           EQU #39
 DSS_SETWIN2           EQU #3A

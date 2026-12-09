@@ -43,9 +43,8 @@ automatically.
 
 Your first game on Sprinter
 ---------------------------
-Unpack the archive into one directory. Keep the three DLLs alongside
-SHATRANJ.EXE and run it from DSS. At Select Controller, use Left and
-Right to choose Keyboard or a detected joystick, then press Enter.
+Unpack the archive into one directory. Run SHATRANJ.EXE. At Select Controller,
+use Left and Right to choose Keyboard or a detected joystick, then press Enter.
 Connected SprinterJoy ports appear as separate choices with their ISA slots.
 The game offers to resume an interrupted local game when one is available.
 For a new game, Network Setup opens. Press Esc there to share one
@@ -62,11 +61,11 @@ Both players connect to the same server. This usually works through a
 home router without port forwarding. On Sprinter, bring up your network
 adapter in DSS first.
 
-1. Both players choose MQTT under Transport. One player chooses Host
-   under Role, the other chooses Join. Sprinter can host a Spectrum
-   or desktop player, and either can also host Sprinter. On Sprinter,
-   Up and Down move between rows. Left and Right change an option.
-   In a text field, Backspace erases the old value.
+1. Both players choose MQTT under Transport. Either player can host
+   the game. The host chooses Host under Role, and the other player
+   chooses Join. On Sprinter, Up and Down move between rows. Left and
+   Right change an option. In a text field, Backspace erases the old
+   value.
 
 2. Both players must use the same Broker (server address) and Port.
    Sprinter and the standard ZX 48K and Next releases all default to
@@ -89,9 +88,10 @@ adapter in DSS first.
 
 5. The host connects first, then the guest. On Sprinter, highlight
    Connect and press Enter. A Sprinter host starts when the guest joins
-   or offers to resume an eligible game. A 48K or Next host presses Space at READY - PRESS
-   START. A desktop host clicks Start Game. On Sprinter, Your turn
-   means you can move. Opponent turn means the other player is to move.
+   or offers to resume an eligible game. A 48K or Next host presses 
+   Space at READY - PRESS START. A desktop host clicks Start Game. On 
+   Sprinter, Your turn means you can move. Opponent turn means the other 
+   player is to move.
 
 If you both connect but the game does not start, compare the broker,
 port and room code, then check that one player is Host and the other

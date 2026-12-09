@@ -2,6 +2,7 @@
 """Prepare an actual EXE boot capture on the canonical smoke floppy."""
 from pathlib import Path
 import ast
+import subprocess
 from test_sprinter_piece_mame import symbols
 
 
@@ -12,6 +13,23 @@ for name in ('snap', 'cfg', 'nvram', 'diff'):
     (out/name).mkdir(parents=True, exist_ok=True)
 loader = symbols(build/'preload_loader.sym')
 boot = symbols(build/'boot_loading.sym')
+exe = (root/'release/Sprinter/SHATRANJ.EXE').read_bytes()
+subprocess.run(
+    ['mcopy', '-o', '-i', str(build/'SHATRANJ-SMOKE.IMG'), '-', '::CUTLOAD.EXE'],
+    input=exe[:-256], check=True,
+)
+# Force the same error GetMem returns when DSS has too few free pages.
+# The test ends before payload I/O, so the fixture needs only the manifest.
+manifest_end = 512 + int.from_bytes(exe[8:10], 'little') + 32
+no_memory = bytearray(exe[:manifest_end])
+getmem = 512 + loader['l_getmem_call'] - loader['LOADER_START']
+failure = loader['l_fail_code'].to_bytes(2, 'little')
+assert no_memory[getmem:getmem+3] == bytes((0x0e, 0x3d, 0xd7))
+no_memory[getmem:getmem+6] = bytes((0x3e, 0x1e, 0x37, 0xc3)) + failure
+subprocess.run(
+    ['mcopy', '-o', '-i', str(build/'SHATRANJ-SMOKE.IMG'), '-', '::NOMEM.EXE'],
+    input=no_memory, check=True,
+)
 source = (root/'tools/test_sprinter_piece_mame.py').read_text()
 prefix = source.split("    lua = '''", 1)[1].split("'''", 1)[0]
 prefix = ast.literal_eval("'''"+prefix+"'''")
@@ -147,6 +165,39 @@ lua = prefix + '''
  assert(changes>=10,"no observable real loading progression")
  assert(captured[0],"fully revealed empty splash missing")
  print("LOADING ACCEPTANCE PASS: real progress, both fades, input, About and exit")
+
+ -- A truncated last splash page must report an exact-read failure and
+ -- keep its console visible until a new keystroke.
+ line("b:\\\\cutload.exe")
+ for _=1,3500 do
+  if mem:read_u8(L_ERROR)==0xfe and mem:read_u16(L_STAGE)==L_MSG_BOOT then break end
+  frames(1)
+ end
+ assert(mem:read_u8(L_ERROR)==0xfe and mem:read_u16(L_STAGE)==L_MSG_BOOT,
+        "truncated EXE did not report a short splash read")
+ frames(300)
+ assert(mem:read_u8(L_ERROR)==0xfe and mem:read_u16(L_STAGE)==L_MSG_BOOT,
+        "loader returned before the diagnostic was acknowledged")
+ screen:snapshot("09-boot-short-read.png")
+ press("Enter"); frames(800)
+ line("b:\\\\nomem.exe")
+ for _=1,1200 do
+  if mem:read_u8(L_ERROR)==0x1e and mem:read_u8(L_CODE_DIGITS)==0x31 then break end
+  frames(1)
+ end
+ assert(mem:read_u16(L_STAGE)==L_MSG_MEMORY and mem:read_u16(L_CODE_DIGITS)==0x4531,
+        "RAM allocation diagnostic lost DSS error #1E")
+ frames(300)
+ screen:snapshot("10-boot-memory-error.png")
+ press("Enter"); frames(800)
+ line("b:\\\\shatranj.exe")
+ for _=1,3500 do
+  if mem:read_u8(0x4000)==0x53 and mem:read_u8(0x4001)==0x48 then break end
+  frames(1)
+ end
+ assert(mem:read_u8(0x4000)==0x53 and mem:read_u8(0x4001)==0x48,
+        "could not start the valid EXE after acknowledging the failure")
+ print("LOADING DIAGNOSTICS PASS: short read, DSS #1E, wait for key and successful retry")
  machine:exit()
 end)
 emu.register_frame_done(function()
@@ -159,6 +210,9 @@ end)
 replacements = {
     'NET_SETUP_PAGE': symbols(build/'platform_primitives.sym')['ovl_win3_page2'],
     'L_PAGE_COUNT': loader['l_page_count'], 'L_MAIN_PAGES': loader['l_main_pages'],
+    'L_ERROR': loader['l_error'], 'L_STAGE': loader['l_stage'],
+    'L_MSG_BOOT': loader['l_msg_boot_assets'],
+    'L_MSG_MEMORY': loader['l_msg_memory'], 'L_CODE_DIGITS': loader['l_code_digits'],
     'L_PHYSICAL': loader['l_physical_pages'], 'B_TOTAL': boot['boot_total'],
     'B_COMPLETED': boot['boot_completed'], 'B_LEVEL': boot['boot_level'],
     'B_WIDTH': boot['boot_width'],
